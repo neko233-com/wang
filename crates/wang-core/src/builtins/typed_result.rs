@@ -241,6 +241,110 @@ impl RetirementProducer {
     }
 }
 
+/// Private stock linked worker terminal, never a JoinResult or a Wang handle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StockLinkedExit { Word(i32), Cancelled, Hard }
+
+impl StockLinkedExit {
+    fn parts(self) -> (Option<TaskValue>, TaskBodyExit) {
+        match self {
+            Self::Word(word) => (Some(TaskValue::I32(word)), TaskBodyExit::Completed),
+            Self::Cancelled => (None, TaskBodyExit::Completed),
+            Self::Hard => (None, TaskBodyExit::Refused),
+        }
+    }
+}
+
+pub(crate) struct StockLinkedSlot {
+    id: i64,
+    slot: Arc<TaskSlot>,
+    flag: Arc<TaskCancellation>,
+}
+
+impl StockLinkedSlot {
+    pub(crate) fn bind(
+        root: &RetirementProducer, original: &Arc<TaskCancellation>, scheduler: u64,
+        reserved: crate::scheduler::ordinary_ownership::StockLinkedReservation,
+    ) -> Option<(Self, crate::scheduler::ordinary_ownership::BodyReceipt)> {
+        let parent_id = reserved.parent();
+        let parent = &root.slot;
+        let scope = reserved.close_signal();
+        if root.signed_shape() != Some(TypedResultShape::I32) || !parent.producer_only
+            || parent.scheduler != scheduler
+            || !parent.scope_close.as_ref().is_some_and(|ours| std::sync::Weak::ptr_eq(ours, &scope))
+            || !task_record(parent_id).is_some_and(|slot| Arc::ptr_eq(&slot, parent)) {
+            return None;
+        }
+        let id = next_task_id();
+        if id <= 0 || id == parent_id { return None; }
+        let (mut slot, flag) = task_slot_parts(None, Some(LinkedTaskParent {
+            id: parent_id, slot: parent.clone(), cancel: original.clone(),
+        }), scheduler, None, Some(scope), true);
+        let child = Arc::get_mut(&mut slot)?.state.get_mut().ok()?;
+        // Keep flag ancestry, not a TaskState edge with no charged count.
+        drop(child.parent.take()?);
+        let (body, terminal) = reserved.bind(id)?;
+        child.ordinary_terminal = Some(terminal);
+        Some((Self { id, slot, flag }, body))
+    }
+
+    pub(crate) fn id(&self) -> i64 { self.id }
+    pub(crate) fn flag(&self) -> Arc<TaskCancellation> { self.flag.clone() }
+
+    pub(crate) fn link(&mut self, root: &RetirementProducer, original: &Arc<TaskCancellation>) -> Option<()> {
+        let parent = &root.slot;
+        let edge = parent.clone();
+        let child = Arc::get_mut(&mut self.slot)?.state.get_mut().ok()?;
+        let mut state = parent.state.lock().ok()?;
+        if child.parent.is_some() || state.parent.is_some() || state.terminal.is_some()
+            || state.body_finished || state.ordinary_terminal.is_none() || state.children != 0
+            || !state.active_cancel.as_ref().is_some_and(|p| Arc::ptr_eq(p, original))
+            || !self.flag.includes(original) || original.is_cancelled() { return None; }
+        let count = state.children.checked_add(1)?;
+        // Sole after/ before switch. No allocation, callback, fallible op
+        // or destructor between these stores under the original parent gate.
+        state.children = count;
+        child.parent = Some(edge);
+        Some(())
+    }
+
+    pub(crate) fn publish(self, mut outcome: StockLinkedExit) -> StockLinkedExit {
+        if outcome == StockLinkedExit::Cancelled && !self.flag.is_cancelled() { outcome = StockLinkedExit::Hard; }
+        let (value, exit) = outcome.parts();
+        task_finish_slot_with_body(None, Some(self.slot.clone()), value, exit, |_, _| {});
+        let state = self.slot.state.lock().expect("linked terminal state");
+        match (state.terminal, &state.return_value) {
+            (Some(TaskOutcome::Completed), Some(TaskValue::I32(n))) => StockLinkedExit::Word(*n),
+            (Some(TaskOutcome::Cancelled), None) => StockLinkedExit::Cancelled,
+            _ => StockLinkedExit::Hard,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn weak_for_fixture(&self) -> std::sync::Weak<TaskSlot> { Arc::downgrade(&self.slot) }
+}
+
+impl RetirementProducer {
+    pub(crate) fn publish_linked_root(&self, id: i64, mut outcome: StockLinkedExit) {
+        if self.signed_shape() != Some(TypedResultShape::I32)
+            || !self.slot.producer_only || !task_record(id).is_some_and(|slot| Arc::ptr_eq(&slot, &self.slot)) {
+            return;
+        }
+        let flag = self.slot.active_cancellation();
+        if outcome == StockLinkedExit::Cancelled && !flag.is_some_and(|flag| flag.is_cancelled()) {
+            outcome = StockLinkedExit::Hard;
+        }
+        let (value, exit) = outcome.parts();
+        task_finish_slot_with_body(Some(id), Some(self.slot.clone()), value, exit, |_, _| {});
+    }
+
+    #[cfg(test)]
+    pub(crate) fn linked_root_weak_for_fixture(&self) -> std::sync::Weak<TaskSlot> { Arc::downgrade(&self.slot) }
+}
+
+#[cfg(test)]
+pub(crate) fn linked_index_for_fixture(id: i64) -> bool { task_record(id).is_some() }
+
 // Linear request evidence. No boolean is produced until the original
 // co-owned packet, producer index and accepted worker body have retired.
 struct CancellationObservation {

@@ -298,7 +298,12 @@ impl Vm<StdHost> {
         )]);
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
-            let grant = super::typed_task::Grant::root(&project).ok_or_else(denied)?;
+            let grant = if project.linked_i32_parent.is_some() {
+                if !matches!(&_origin, TypedRootOrigin::StockSource(Some(_))) { return Err(denied()); }
+                super::typed_task::Grant::root_linked(&project).ok_or_else(denied)?
+            } else {
+                super::typed_task::Grant::root(&project).ok_or_else(denied)?
+            };
             let requires_stock_terminal = grant.requires_stock_terminal();
             let (frame, terminal) = match _origin {
                 TypedRootOrigin::StockSource(terminal) => {
@@ -494,7 +499,10 @@ impl<'p> FreshCli<'p> {
         let project: &'p CheckedProject = self.project.as_ref();
         // This includes all actual cold initializers: ordinary workers
         // replay them before receiving the ledger's worker authority.
-        let proof = if self.vm.typed_task.as_ref().is_some_and(|grant| grant.is_deadline()) {
+        let proof = if self.vm.typed_task.as_ref().is_some_and(|grant| grant.is_linked()) {
+            let linked = crate::ir::CheckedLinkedI32Root::checked(project)?;
+            Eligibility::prove_linked(project, &linked)
+        } else if self.vm.typed_task.as_ref().is_some_and(|grant| grant.is_deadline()) {
             Eligibility::prove_deadline(project)
         } else {
             Eligibility::prove(project)
@@ -605,7 +613,9 @@ impl Root<'_, Result<Value, RuntimeError>> {
     ) -> (Result<i32, FreshCliFailure>, Option<(usize, usize)>) {
         match self.state {
             Ok(value) => {
-                if self.project.typed_task_group || self.project.has_stock_typed_observation() {
+                if self.project.typed_task_group || self.project.has_stock_typed_observation()
+                    || self.vm.typed_task.as_ref().is_some_and(|grant| grant.is_linked())
+                {
                     // Authenticated packets follow body/counter retirement,
                     // but successful exit still owes a physical pool join.
                     let max_workers = if self.project.typed_task_group { 2 } else { 1 };

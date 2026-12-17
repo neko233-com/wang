@@ -27,6 +27,8 @@ use crate::profiler::SharedProfiler;
 pub(crate) mod ordinary_ownership;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_join;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) mod linked_i32;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod typed_child;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -49,8 +51,20 @@ struct State {
     pending: AtomicUsize,
     lock: Mutex<()>,
     done: Condvar,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fixed_admission: Option<Mutex<bool>>,
     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     worker_exit_fence: Mutex<Option<WorkerExitFence>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl State {
+    fn finish_one(&self) {
+        // Use the same lock as wait so the last pending drop cannot lose
+        // a notification to a waiter checking its predicate.
+        let _guard = self.lock.lock().expect("scheduler lock poisoned");
+        if self.pending.fetch_sub(1, Ordering::SeqCst) == 1 { self.done.notify_all(); }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -64,7 +78,7 @@ struct WorkerPool {
 pub(crate) struct Scheduler {
     pub(crate) fs_grants: Arc<crate::builtins::FsGrants>,
     pool: Mutex<WorkerPool>,
-    rx: Arc<Mutex<mpsc::Receiver<Work>>>,
+    rx: Option<Arc<Mutex<mpsc::Receiver<Work>>>>,
     state: Arc<State>,
     parallelism: usize,
     workers: AtomicUsize,
@@ -103,6 +117,50 @@ impl SchedulerBinding {
 impl OwnedScheduler {
     pub(crate) fn new(parallelism: usize, fs_grants: Arc<crate::builtins::FsGrants>) -> Self {
         Self(Scheduler::new(parallelism, fs_grants))
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn try_linked_one_worker(fs_grants: Arc<crate::builtins::FsGrants>) -> std::io::Result<Self> {
+        let (sender, receiver) = mpsc::channel::<Work>();
+        let state = Arc::new(State {
+            pending: AtomicUsize::new(0), lock: Mutex::new(()), done: Condvar::new(),
+            fixed_admission: Some(Mutex::new(true)),
+            #[cfg(test)]
+            worker_exit_fence: Mutex::new(None),
+        });
+        let worker_state = state.clone();
+        let worker = std::thread::Builder::new().name("wang-worker-0".into()).spawn(move || {
+            crate::builtins::set_worker_thread_id(2);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                worker_loop(|| {
+                    let work = receiver.recv()?;
+                    // The sole fixed receiver may dequeue before Sender::send
+                    // returns. Do not dispatch until that accepted ledger mark
+                    // is installed under the same gate. Never wait holding rx.
+                    let open = worker_state.fixed_admission.as_ref()
+                        .is_some_and(|gate| gate.lock().is_ok_and(|open| *open));
+                    if !open { drop(work); return Err(mpsc::RecvError); }
+                    Ok(work)
+                }, worker_state.clone(), 0);
+            }));
+            if let Some(gate) = &worker_state.fixed_admission {
+                let mut open = gate.lock().unwrap_or_else(|poison| poison.into_inner());
+                *open = false;
+            }
+            // Only the fixed send path writes to this FIFO. No sender clone
+            // survives closing the gate, and no receiver alias exists.
+            while let Ok(work) = receiver.try_recv() { drop(work); }
+            drop(receiver);
+            if let Err(panic) = outcome { std::panic::resume_unwind(panic); }
+        })?;
+        Ok(Self(Arc::new(Scheduler {
+            fs_grants, pool: Mutex::new(WorkerPool { sender: Some(sender), threads: vec![worker] }),
+            rx: None, state, parallelism: 1, workers: AtomicUsize::new(1), resumable: AtomicUsize::new(0),
+            ordinary_joins: AtomicUsize::new(0), identity: next_scheduler_identity(),
+            timers: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            local_io: std::sync::OnceLock::new(),
+        })))
     }
 
     pub(crate) fn finish(self) -> Option<(usize, usize)> {
@@ -179,6 +237,8 @@ impl OwnedScheduler {
 #[cfg(not(target_arch = "wasm32"))]
 enum Work {
     Ordinary(Job),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    LinkedStock(Box<linked_i32::Turn>),
     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     LinkedI32(Box<typed_child::Turn>),
     #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -577,6 +637,8 @@ impl Scheduler {
             pending: AtomicUsize::new(0),
             lock: Mutex::new(()),
             done: Condvar::new(),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            fixed_admission: None,
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             worker_exit_fence: Mutex::new(None),
         });
@@ -588,18 +650,17 @@ impl Scheduler {
             }
         }
         let workers = threads.len();
-        static NEXT_SCHEDULER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Arc::new(Self {
             fs_grants,
             pool: Mutex::new(WorkerPool { sender: Some(tx), threads }),
-            rx,
+            rx: Some(rx),
             state,
             parallelism,
             workers: AtomicUsize::new(workers),
             resumable: AtomicUsize::new(0),
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             ordinary_joins: AtomicUsize::new(0),
-            identity: NEXT_SCHEDULER.fetch_add(1, Ordering::Relaxed),
+            identity: next_scheduler_identity(),
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             timers: std::sync::OnceLock::new(),
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -795,12 +856,13 @@ impl Scheduler {
     /// pool can deadlock when every worker is a parent waiting for a child
     /// that is still queued; Go grows its M set for the same reason.
     pub(crate) fn grow(&self) {
+        let Some(receiver) = &self.rx else { return; };
         let mut pool = self.pool.lock().expect("worker pool poisoned");
         let index = pool.threads.len();
         if pool.sender.is_none() || index >= 1024 {
             return;
         }
-        if let Ok(worker) = spawn_worker(self.rx.clone(), self.state.clone(), index) {
+        if let Ok(worker) = spawn_worker(receiver.clone(), self.state.clone(), index) {
             pool.threads.push(worker);
             self.workers.store(pool.threads.len(), Ordering::SeqCst);
         }
@@ -1024,10 +1086,16 @@ impl Scheduler {
             _ => None,
         };
         let rejected = {
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            let fixed = self.is_linked_fixed();
+            #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+            let fixed = false;
+            if fixed { Some(job) } else {
             let pool = self.pool.lock().expect("worker pool poisoned");
             match (pool.sender.as_ref(), pool.threads.is_empty()) {
                 (Some(sender), false) => sender.send(job).err().map(|failure| failure.0),
                 _ => Some(job),
+            }
             }
         };
         // Rejection can publish task outcomes and enqueue their waiters;
@@ -1039,6 +1107,8 @@ impl Scheduler {
             return true;
         };
         match rejected {
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Work::LinkedStock(turn) => drop(turn),
             #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             Work::Managed(job) => (*job).reject(),
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -1094,15 +1164,7 @@ impl Scheduler {
         false
     }
 
-    fn finish(&self) {
-        // Hold the same lock as `wait` while dropping `pending`: otherwise a
-        // waiter can observe `pending > 0`, be preempted before `wait`, and
-        // miss the final `notify_all`.
-        let _guard = self.state.lock.lock().expect("scheduler lock poisoned");
-        if self.state.pending.fetch_sub(1, Ordering::SeqCst) == 1 {
-            self.state.done.notify_all();
-        }
-    }
+    fn finish(&self) { self.state.finish_one(); }
 
     pub(crate) fn wait(&self) {
         let mut guard = self.state.lock.lock().expect("scheduler lock poisoned");
@@ -1183,6 +1245,12 @@ impl Drop for TaskFinishGuard {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn next_scheduler_identity() -> u64 {
+    static NEXT_SCHEDULER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT_SCHEDULER.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn spawn_worker(
     rx: Arc<Mutex<mpsc::Receiver<Work>>>, state: Arc<State>, index: usize,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
@@ -1190,21 +1258,19 @@ fn spawn_worker(
         .name(format!("wang-worker-{index}"))
         .spawn(move || {
             crate::builtins::set_worker_thread_id(index as i64 + 2);
-            worker_loop(rx, state, index)
+            worker_loop(|| rx.lock().expect("scheduler receiver poisoned").recv(), state, index)
         })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: usize) {
+fn worker_loop(receive: impl Fn() -> Result<Work, mpsc::RecvError>, _state: Arc<State>, index: usize) {
     loop {
         let job = {
-            let receiver = rx.lock().expect("scheduler receiver poisoned");
-            match receiver.recv() {
+            match receive() {
                 Ok(job) => job,
                 Err(_) => {
                     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                     {
-                        drop(receiver);
                         let fence = _state.worker_exit_fence.lock().expect("worker exit fence").take();
                         if let Some((entered, release)) = fence {
                             if entered.send(std::thread::current().id()).is_ok() {
@@ -1218,6 +1284,11 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
         };
         let job = match job {
             Work::Ordinary(job) => job,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Work::LinkedStock(turn) => {
+                turn.execute();
+                continue;
+            }
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             Work::LinkedI32(turn) => {
                 turn.execute();
@@ -1636,7 +1707,7 @@ mod resume_tests {
                     let child = new_task(Some(target)).0;
                     task_finish(target);
                     assert_eq!(probe_scope(target), (1, true, false));
-                    assert!(scheduler.rx.lock().unwrap().try_recv().is_err());
+                    assert!(scheduler.rx.as_ref().unwrap().lock().unwrap().try_recv().is_err());
                     if !expected {
                         assert!(cancel_resume_probe(child));
                     }
@@ -1652,14 +1723,14 @@ mod resume_tests {
                     assert_eq!(probe_resume(target).0, usize::from(!cycle));
                     publish();
                 }
-                let item = scheduler.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                let item = scheduler.rx.as_ref().unwrap().lock().unwrap().recv_timeout(TIMEOUT).unwrap();
                 match &item {
                     Work::Resumed(_, ResumeDelivery::Ready(delivery)) => assert_eq!(*delivery, result),
                     _ => panic!("expected exactly one queued Join"),
                 }
                 assert_eq!(probe_resume(target).0, 0);
                 assert_eq!(probe_scope(waiting), (0, false, false));
-                assert!(scheduler.rx.lock().unwrap().try_recv().is_err());
+                assert!(scheduler.rx.as_ref().unwrap().lock().unwrap().try_recv().is_err());
                 scheduler.enqueue(item);
                 release.send(()).unwrap();
                 scheduler.wait();

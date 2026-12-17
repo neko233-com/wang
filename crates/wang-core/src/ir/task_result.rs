@@ -260,6 +260,17 @@ impl<'p> CheckedTypedHandoff<'p> {
         }
         let launch = project.typed_task_launch(launch_expr)?;
         let wait = project.typed_task_await(await_expr)?;
+        Self::checked_rows(project, owner, (binding, launch_expr), (observed, await_expr), launch, wait)
+    }
+
+    fn checked_rows(
+        project: &'p CheckedProject, owner: &'p FnDef,
+        (binding, launch_expr): (&str, &'p Expr), (observed, await_expr): (&str, &'p Expr),
+        launch: &'p CheckedTypedLaunch, wait: &'p CheckedTypedAwait,
+    ) -> Option<Self> {
+        if !std::ptr::eq(project.functions.get(&owner.key)?, owner) || owner.module != project.entry
+            || !launch.binds(project, launch_expr) || !wait.binds(project, await_expr)
+        { return None; }
         let (operand, mode) = typed_wait_operand(await_expr)?;
         if mode != wait.mode { return None; }
         if launch.owner_entry != owner.key || wait.owner_entry != owner.key
@@ -327,6 +338,85 @@ impl<'p> CheckedTypedHandoff<'p> {
 
 /// A single ordinary function identity taken from the original checked
 /// project, never an arbitrary callable. Code proof alone has no owner/pool.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) struct CheckedLinkedI32Root<'p> {
+    project: &'p CheckedProject,
+    pub(crate) main: &'p FnDef,
+    pub(crate) root: CheckedTypedHandoff<'p>,
+    pub(crate) child: CheckedTypedHandoff<'p>,
+    pub(crate) resume: &'p super::Instruction,
+    pub(crate) returned: &'p Expr,
+    pub(crate) local: &'p str,
+    pub(crate) input: i32,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl<'p> CheckedLinkedI32Root<'p> {
+    pub(crate) fn matches(&self, project: &CheckedProject) -> bool {
+        std::ptr::eq(self.project, project)
+    }
+
+    pub(crate) fn checked(project: &'p CheckedProject) -> Option<Self> {
+        let (offer, wait) = project.linked_i32_parent.as_ref()?;
+        let [module] = project.modules.as_slice() else { return None; };
+        if module.id != project.entry || module.is_dep || !module.aliases.is_empty()
+            || !module.package_imports.is_empty() || !module.source_file_aliases.is_empty()
+            || module.ambiguous_link_target || !project.globals.is_empty()
+            || project.functions.len() != 3 || project.typed_task_pairs().count() != 1
+            || project.typed_task_group || project.has_stock_typed_observation()
+            || project.typed_task_join().is_some() || project.has_typed_helpers()
+        { return None; }
+        fn body<'p>(project: &'p CheckedProject, owner: &'p FnDef) -> Option<(
+            (&'p str, &'p Expr), (&'p str, &'p Expr), &'p super::Instruction, &'p Expr,
+        )> {
+            let [start, observed, suffix] = executable_body(project, owner).ok()??.instructions.as_ref()
+                else { return None; };
+            let [Stmt::Let { name: raw_start, init: raw_offer, mutable: false, .. },
+                Stmt::Let { name: raw_next, init: raw_wait, mutable: false, .. },
+                Stmt::Return { value: Some(raw_return), .. }] = owner.body.as_ref()?.stmts.as_slice()
+                else { return None; };
+            let Statement::Bind { name: ticket, init: launch } = &start.op else { return None; };
+            let Statement::Bind { name: local, init: await_expr } = &observed.op else { return None; };
+            let Statement::Return(Some(value)) = &suffix.op else { return None; };
+            if raw_start != ticket || raw_next != local || raw_offer.id != launch.id
+                || raw_wait.id != await_expr.id || raw_return.id != value.id { return None; }
+            Some(((ticket, launch), (local, await_expr), suffix, value))
+        }
+        let main = project.functions.get(&project.main_key()?)?;
+        let int32 = TypedTaskKind::Int32.value_type();
+        if main.module != project.entry || main.is_async || main.is_extern || main.dll.is_some()
+            || !main.params.is_empty() || !main.type_params.is_empty() || !main.annotations.is_empty()
+            || main.generic_instance.is_some() || main.ret != int32 { return None; }
+        let (start, observed, _, main_returned) = body(project, main)?;
+        let root = CheckedTypedHandoff::checked_ordered_bindings(project, main, start, observed)?;
+        let parent = root.worker();
+        if root.launch().result != TypedTaskKind::Int32 || root.wait().mode != TypedObservation::Await
+            || parent.is_pub || !matches!((&main_returned.kind, project.resolutions.get(main_returned.id as usize)),
+               (ExprKind::Ident(name), Some(Res::None)) if name == observed.0)
+            || project.types.get(main_returned.id as usize) != Some(&int32)
+        { return None; }
+        let ExprKind::Int(bits) = &root.capture().kind else { return None; };
+        let input = i32::try_from(*bits).ok()?;
+        let (parent_start, parent_observed, resume, returned) = body(project, parent)?;
+        let child = CheckedTypedHandoff::checked_rows(project, parent, parent_start, parent_observed, offer, wait)?;
+        let [(parameter, _)] = parent.params.as_slice() else { return None; };
+        let work = child.worker();
+        if child.launch().result != TypedTaskKind::Int32 || child.wait().mode != TypedObservation::Await
+            || work.is_pub || std::ptr::eq(work, main)
+            || !leaf(project, work, TypedTaskKind::Int32)
+            || parent_start.0 == parameter || parent_observed.0 == parameter
+            || !matches!((&child.capture().kind, project.resolutions.get(child.capture().id as usize)),
+                (ExprKind::Ident(name), Some(Res::None)) if name == parameter)
+        { return None; }
+        checked_int32_leaf(project, returned, parent_observed.0, LEAF_EXPR_DEPTH, &mut { LEAF_EXPR_NODES })?;
+        let mut ids = [root.launch().site, root.wait().site, child.launch().site, child.wait().site,
+            root.capture().id, child.capture().id, main_returned.id, returned.id];
+        ids.sort_unstable();
+        if ids.windows(2).any(|w| w[0] == w[1]) { return None; }
+        Some(Self { project, main, root, child, resume, returned, local: parent_observed.0, input })
+    }
+}
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) enum CheckedHelperPlan<'p> {
     Plain(CheckedTypedHandoff<'p>),

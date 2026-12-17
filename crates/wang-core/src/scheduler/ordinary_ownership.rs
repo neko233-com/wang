@@ -47,6 +47,8 @@ enum Dispatch {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     JoinParked,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    LinkedParked(i64),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     JoinReady,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     ReceiveArmed(u64),
@@ -69,6 +71,8 @@ struct Active {
     wake: Option<closing::Wake>,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     frame_deadline_reserved: bool,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    stock_linked_offered: bool,
     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     linked_i32_offered: bool,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -409,6 +413,45 @@ impl LinkedI32Reservation {
     }
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) struct StockLinkedReservation { parent: i64, unbound: Reservation }
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl StockLinkedReservation {
+    pub(crate) fn parent(&self) -> i64 { self.parent }
+    pub(crate) fn close_signal(&self) -> Weak<AtomicBool> { self.unbound.close_signal() }
+    pub(crate) fn bind(self, child: i64) -> Option<(BodyReceipt, TerminalReceipt)> {
+        let Self { parent, mut unbound } = self;
+        if child <= 0 || child == parent || unbound.origin != Origin::Worker(parent) { return None; }
+        let ledger = unbound.ledger.as_ref()?.clone();
+        let mut state = ledger.0.lock().ok()?;
+        if state.closing || state.live.contains_key(&child) || !state.live.get(&parent).is_some_and(|p|
+            p.route == Route::Ordinary && p.dispatch == Dispatch::Running
+                && p.terminal.is_none() && !p.body_retired && p.stock_linked_offered) { return None; }
+        let reserved = state.reserved.checked_sub(1)?;
+        state.live.try_reserve(1).ok()?;
+        #[cfg(test)]
+        {
+            if state.events.len() > 112 { return None; }
+            state.events.try_reserve(16).ok()?;
+        }
+        let body = BodyReceipt { ledger: ledger.clone(), id: child };
+        let terminal = TerminalReceipt { ledger: ledger.clone(), id: child };
+        state.live.insert(child, Active {
+            route: Route::Ordinary, dispatch: Dispatch::Offered, body_retired: false, terminal: None,
+            handoff_tails: 0, wake: None, frame_deadline_reserved: false, stock_linked_offered: false,
+            #[cfg(test)]
+            linked_i32_offered: false,
+            join_observation: None,
+        });
+        state.reserved = reserved;
+        unbound.ledger = None;
+        #[cfg(test)]
+        state.events.push(Event::Bound(child, Origin::Worker(parent), Some(parent), Route::Ordinary));
+        Some((body, terminal))
+    }
+}
+
 /// A reservation precedes creation of a Task slot. Dropping it before bind
 /// rolls it back; after bind the worker and terminal sides are separate.
 pub(crate) struct Reservation {
@@ -454,6 +497,8 @@ impl Reservation {
                 wake: None,
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 frame_deadline_reserved: false,
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                stock_linked_offered: false,
                 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 linked_i32_offered: false,
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -533,6 +578,61 @@ impl BodyReceipt {
         #[cfg(test)]
         state.record(Event::Running(self.id));
         Authority { ledger: self.ledger.clone(), origin: Origin::Worker(self.id) }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn reserve_stock_linked(&self, owner: &Authority, flag: &crate::builtins::TaskCancellation)
+        -> Option<StockLinkedReservation>
+    {
+        if !Arc::ptr_eq(&self.ledger, &owner.ledger) || !owner.owns_worker_scope_signal(self.id, flag)
+            || flag.is_cancelled() { return None; }
+        let mut state = self.ledger.0.lock().ok()?;
+        if state.closing { return None; }
+        let reserved = state.reserved.checked_add(1)?;
+        let row = state.live.get_mut(&self.id)?;
+        if row.route != Route::Ordinary || row.dispatch != Dispatch::Running || row.body_retired
+            || row.terminal.is_some() || row.stock_linked_offered { return None; }
+        row.stock_linked_offered = true;
+        state.reserved = reserved;
+        Some(StockLinkedReservation { parent: self.id,
+            unbound: Reservation { ledger: Some(self.ledger.clone()), origin: owner.origin } })
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn park_stock_linked(&self, child: &BodyReceipt) -> bool {
+        if !Arc::ptr_eq(&self.ledger, &child.ledger) || child.id == self.id { return false; }
+        let Ok(mut state) = self.ledger.0.lock() else { return false; };
+        if state.closing || !state.live.get(&child.id).is_some_and(|row|
+            row.route == Route::Ordinary && row.dispatch == Dispatch::Offered
+                && !row.body_retired && row.terminal.is_none()) { return false; }
+        let Some(row) = state.live.get_mut(&self.id) else { return false; };
+        if row.route != Route::Ordinary || row.dispatch != Dispatch::Running || !row.stock_linked_offered
+            || row.body_retired || row.terminal.is_some() { return false; }
+        row.dispatch = Dispatch::LinkedParked(child.id);
+        true
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn resume_stock_linked(&self, child: i64) -> bool {
+        let Ok(mut state) = self.ledger.0.lock() else { return false; };
+        if state.closing || state.live.contains_key(&child) { return false; }
+        let Some(row) = state.live.get_mut(&self.id) else { return false; };
+        if row.dispatch != Dispatch::LinkedParked(child) || row.body_retired || row.terminal.is_some() {
+            return false;
+        }
+        row.dispatch = Dispatch::Running;
+        true
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn reject_stock_linked_if_offered(&self) {
+        let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
+        let row = state.live.get_mut(&self.id).expect("linked body still held");
+        if row.dispatch == Dispatch::Offered {
+            row.dispatch = Dispatch::Rejected;
+            #[cfg(test)]
+            state.record(Event::Rejected(self.id));
+        }
     }
 
     // A real timer popped by the reactor proves registration even if the

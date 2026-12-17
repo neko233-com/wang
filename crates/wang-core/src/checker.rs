@@ -475,6 +475,8 @@ pub struct CheckedProject {
     // The profile travels with every Arc or cloned checked snapshot.
     hosted_source_only: bool,
     typed_task_sources: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) linked_i32_parent: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     pub(crate) typed_task_group: bool,
     pub(crate) typed_task_join_all: Option<crate::ir::CheckedTaskJoinAll>,
     typed_task_alternatives: Vec<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
@@ -2141,9 +2143,11 @@ impl Checker {
         let plain_free = !f.is_async && !f.is_extern && f.type_params.is_empty()
             && f.generic_instance.is_none() && f.annotations.is_empty()
             && f.key == format!("m{}::{}", f.module, f.name);
-        let typed_outer = self.enter_typed_helper_body(f);
-        self.typed_tasks.in_entry = plain_free && f.module == self.entry && self.globals.is_empty()
-            && (f.name == "main" || self.typed_tasks.helper);
+        let linked_outer = self.enter_linked_i32_body(f);
+        let linked = linked_outer.is_some();
+        let typed_outer = linked_outer.or_else(|| self.enter_typed_helper_body(f));
+        self.typed_tasks.in_entry = linked || (plain_free && f.module == self.entry && self.globals.is_empty()
+            && (f.name == "main" || self.typed_tasks.helper));
         self.typed_tasks.owner = self.typed_tasks.in_entry.then(|| f.key.clone());
         self.packed_function = plain_free.then(|| f.key.clone());
         self.payload_function = plain_free;
@@ -2193,7 +2197,8 @@ impl Checker {
             }
         }
         if let Some(outer) = typed_outer {
-            self.finish_typed_helper_body(f, outer);
+            if linked { self.finish_linked_i32_body(f, outer); }
+            else { self.finish_typed_helper_body(f, outer); }
         }
         if nominal_bound.is_some() {
             self.prove_nominal_bound(f, prior_errors);
@@ -2282,6 +2287,8 @@ impl Checker {
             associated_backings: self.default_factories.values().cloned().collect(),
             hosted_source_only: self.profile == ExecutorProfile::HostedHotPod,
             typed_task_sources: self.typed_tasks.launch.clone().zip(self.typed_tasks.wait.clone()),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            linked_i32_parent: self.typed_tasks.linked_i32_parent.clone(),
             typed_task_group: self.typed_tasks.grouped,
             typed_task_join_all: self.typed_tasks.join_all.clone(),
             typed_task_alternatives: self.typed_tasks.alternatives.clone(),

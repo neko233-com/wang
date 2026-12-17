@@ -11,6 +11,9 @@ use std::{
 #[path = "support/fixture_process.rs"]
 mod fixture_process;
 #[allow(dead_code)]
+#[path = "../src/native_test/windows_job.rs"]
+mod linked_source_job;
+#[allow(dead_code)]
 mod support;
 
 const SOURCE: &str = r#"
@@ -233,6 +236,67 @@ fn typed_source_respects_explicit_task_denial_before_effects() {
     let stderr = std::str::from_utf8(&denied.stderr).unwrap();
     assert!(stderr.contains("[E_MODULE_DENIED] builtin module \x60Task\x60 is disabled by the project module policy"), "{stderr}");
     assert!(!stderr.contains("E_TYPED_TASK_EXECUTOR"), "wrong executor lane: {stderr}");
+}
+
+#[test]
+fn stock_source_linked_int32_parent_and_child_return_after_retirement() {
+    use std::time::Duration;
+    const SOURCE: &str = r#"
+        async fn child(n: int32) -> int32 { return n + 1; }
+        async fn parent(n: int32) -> int32 {
+            let owned: Task<int32> = Task.Launch(child, n);
+            let settled: int32 = await owned;
+            return settled + 1;
+        }
+        fn main() -> int32 {
+            let ticket: Task<int32> = Task.Launch(parent, 7);
+            let result: int32 = await ticket;
+            return result;
+        }
+    "#;
+    const POLICY: &str = "[package]\nname='linked-source-fixture'\nversion='1.0.0'\nentry='entry.wang'\n[modules]\nallow=['Assert','Task']\n";
+    struct Owned(PathBuf);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            for name in ["entry.wang", "wang.toml"] { let _ = fs::remove_file(self.0.join(name)); }
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let owned = Owned(support::exclusive_temp_dir("stock-linked-int32"));
+    let source = owned.0.join("entry.wang");
+    let manifest = owned.0.join("wang.toml");
+    let run = |tail: &str, code: i32| {
+        let mut image = linked_source_job::Image::new(Path::new(env!("CARGO_BIN_EXE_wang")));
+        image.cwd = Some(&owned.0);
+        image.tail = tail;
+        let capture = image.capture_native_test(Duration::from_secs(20)).expect("own stock linked Job");
+        assert!(capture.issues.is_empty(), "{:?}", capture.issues);
+        assert_eq!(capture.status.and_then(|status| status.code()), Some(code), "{:?}", capture.stderr);
+        assert!(capture.stdout.is_empty(), "{:?}", capture.stdout);
+        capture.stderr
+    };
+    let only = |body: Vec<u8>, expected: &str| {
+        let stderr = std::str::from_utf8(&body).unwrap();
+        let mut rows = stderr.lines();
+        let row: serde_json::Value = serde_json::from_str(rows.next().unwrap()).unwrap();
+        assert_eq!(row["code"], expected, "{stderr}");
+        assert!(rows.next().is_none(), "{stderr}");
+    };
+    const RUN: &str = "run entry.wang --error-format json";
+    fs::write(&manifest, POLICY).unwrap();
+    fs::write(&source, SOURCE).unwrap();
+    assert!(run(RUN, 9).is_empty());
+    fs::write(&source, SOURCE.replace("return n + 1;", "Assert(n == 8); return n + 1;")).unwrap();
+    only(run(RUN, 1), "E_TYPED_TASK_FAILED");
+    fs::write(&source, SOURCE.replace("let settled: int32", "let alias = owned;\n            let settled: int32")).unwrap();
+    assert!(String::from_utf8(run(RUN, 1)).unwrap().contains("E_TYPED_TASK_CONTEXT"));
+    fs::write(&source, SOURCE).unwrap();
+    assert!(String::from_utf8(run("run . --error-format json", 1)).unwrap().contains("E_TYPED_TASK_CONTEXT"));
+    fs::write(&manifest, format!("{POLICY}deny=['Task']\n")).unwrap();
+    assert!(String::from_utf8(run(RUN, 1)).unwrap().contains("E_MODULE_DENIED"));
+    assert_eq!(fs::read_to_string(&source).unwrap(), SOURCE);
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), format!("{POLICY}deny=['Task']\n"));
+    assert_eq!(entries(&owned.0), ["entry.wang", "wang.toml"]);
 }
 
 #[test]

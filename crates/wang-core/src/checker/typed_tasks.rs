@@ -21,6 +21,10 @@ pub(super) struct Sites {
     pub(super) grouped: bool,
     pub(super) join_all: Option<crate::ir::CheckedTaskJoinAll>,
     pub(super) helper: bool,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    linked_i32_sites: Option<[ExprId; 2]>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) linked_i32_parent: Option<Pair>,
     helper_nominations: std::collections::BTreeSet<String>,
     pub(super) closed_helpers: std::collections::BTreeMap<String, Vec<Pair>>,
     pub(super) record_worker: Option<String>,
@@ -172,6 +176,74 @@ impl Checker {
         }
     }
 
+    pub(super) fn enter_linked_i32_body(&mut self, f: &FnDef) -> Option<Sites> {
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { let _ = f; None }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            fn pair(body: &Block) -> Option<[&Expr; 2]> {
+                let [Stmt::Let { name: ticket, mutable: false, ty: Some(task), init: launch, .. },
+                    Stmt::Let { name: word, mutable: false, ty: Some(ty), init: wait, .. },
+                    Stmt::Return { value: Some(_), .. }] = body.stmts.as_slice() else { return None; };
+                let int32 = |ty: &TypeRef| matches!(&ty.kind,
+                    TypeRefKind::Named { module: None, name, args } if name == "int32" && args.is_empty());
+                if ticket == word || !int32(ty) || !matches!(task_annotation(task), Some([arg]) if int32(arg))
+                    || !crate::ir::typed_wait_operand(wait).is_some_and(|(operand, mode)|
+                        mode == crate::ir::TypedObservation::Await
+                            && matches!(&operand.kind, ExprKind::Ident(name) if name == ticket))
+                { return None; }
+                Some([launch, wait])
+            }
+            if self.profile != ExecutorProfile::FreshSourceTypedDeadline || self.modules.len() != 1
+                || !self.globals.is_empty() || f.module != self.entry || f.is_pub || f.dll.is_some()
+                || !crate::ir::typed_task_signature(f, TypedTaskKind::Int32)
+                || self.modules[self.entry].is_dep
+            { return None; }
+            let [Item::Fn(_), Item::Fn(_), Item::Fn(_)] = self.modules[self.entry].ast.items.as_slice()
+                else { return None; };
+            let main = self.functions.get(&format!("m{}::main", self.entry))?;
+            let [launch, _] = pair(main.body.as_ref()?)?;
+            let (target, root_arg) = crate::ir::typed_task_launch_operands(launch)?;
+            if !matches!(&target.kind, ExprKind::Ident(name) if name == &f.name)
+                || !matches!(&root_arg.kind, ExprKind::Int(n) if i32::try_from(*n).is_ok())
+            { return None; }
+            let [launch, wait] = pair(f.body.as_ref()?)?;
+            let (child, arg) = crate::ir::typed_task_launch_operands(launch)?;
+            let [(parameter, _)] = f.params.as_slice() else { return None; };
+            if !matches!(&child.kind, ExprKind::Ident(name) if name != &f.name && name != "main")
+                || !matches!(&arg.kind, ExprKind::Ident(name) if name == parameter)
+            { return None; }
+            let sites = [launch.id, wait.id];
+            Some(std::mem::replace(&mut self.typed_tasks, Sites {
+                linked_i32_sites: Some(sites), ..Sites::default()
+            }))
+        }
+    }
+
+    pub(super) fn finish_linked_i32_body(&mut self, f: &FnDef, outer: Sites) {
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { let _ = (f, outer); }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            let local = std::mem::replace(&mut self.typed_tasks, outer);
+            let clean = !local.has_unmatched() && !local.grouped && local.join.is_none()
+                && local.join_all.is_none() && local.prior.is_empty() && local.alternatives.is_empty()
+                && self.typed_tasks.linked_i32_parent.is_none();
+            if clean {
+                if let Some((launch, wait)) = local.launch.zip(local.wait) {
+                    if local.linked_i32_sites == Some([launch.site, wait.site])
+                        && launch.result == TypedTaskKind::Int32 && wait.result == TypedTaskKind::Int32
+                        && launch.owner_entry == f.key && wait.owner_entry == f.key {
+                        self.typed_tasks.linked_i32_parent = Some((launch, wait));
+                        return;
+                    }
+                }
+            }
+            self.error_code(f.module, f.span, "E_TYPED_TASK_CONTEXT",
+                "linked worker requires one original int32 launch and await");
+        }
+    }
+
     pub(super) fn enter_typed_helper_body(&mut self, f: &FnDef) -> Option<Sites> {
         self.typed_tasks.helper_nominations.contains(&f.key).then(||
             std::mem::replace(&mut self.typed_tasks, Sites { helper: true, ..Sites::default() }))
@@ -310,6 +382,11 @@ impl Checker {
     pub(super) fn check_typed_task_binding(
         &mut self, name: &str, mutable: bool, annotation: Option<&TypeRef>, init: &Expr, span: Span,
     ) -> bool {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if self.typed_tasks.linked_i32_sites.is_some_and(|sites| !sites.contains(&init.id)) {
+            self.error_code(self.current_module, span, "E_TYPED_TASK_CONTEXT", "unexpected linked worker binding");
+            return true;
+        }
         if let Some(args) = annotation.and_then(task_annotation) {
             self.check_typed_launch(name, mutable, args, init, span);
             return true;
@@ -703,6 +780,12 @@ impl Checker {
             { return Vec::new(); }
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
                 "E_TYPED_TASK_CONTEXT", "expected ordered int32 group observations and a bounded return; group cancellation requires exactly two launches, cancel-and-join of the first, and await of the second")];
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if project.linked_i32_parent.is_some() {
+            if crate::ir::CheckedLinkedI32Root::checked(project).is_some() { return Vec::new(); }
+            return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
+                "E_TYPED_TASK_CONTEXT", "linked int32 source requires the original main, worker and finite child")];
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if project.has_stock_typed_observation() {

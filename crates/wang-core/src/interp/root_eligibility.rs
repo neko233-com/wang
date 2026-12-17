@@ -48,14 +48,27 @@ pub(super) struct Eligibility<'p> {
 
 impl<'p> Eligibility<'p> {
     pub(super) fn prove(project: &'p CheckedProject) -> Result<Self, Declined> {
-        Self::prove_with(project, false)
+        Self::prove_with(project, false, #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))] None)
     }
 
     pub(super) fn prove_deadline(project: &'p CheckedProject) -> Result<Self, Declined> {
-        Self::prove_with(project, true)
+        Self::prove_with(project, true, #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))] None)
     }
 
-    fn prove_with(project: &'p CheckedProject, staged_deadline: bool) -> Result<Self, Declined> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn prove_linked(project: &'p CheckedProject, proof: &crate::ir::CheckedLinkedI32Root<'p>)
+        -> Result<Self, Declined>
+    {
+        if !proof.matches(project) { return Err(Declined::Identity); }
+        Self::prove_with(project, false, Some(LinkedEdge {
+            launch: proof.root.original_sites()[0], parent: proof.root.worker(),
+            child: proof.child.worker(), returned: proof.returned,
+        }))
+    }
+
+    fn prove_with(project: &'p CheckedProject, staged_deadline: bool,
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))] linked: Option<LinkedEdge<'p>>,
+    ) -> Result<Self, Declined> {
         let key = project.main_key().ok_or(Declined::Identity)?;
         let entry = project.functions.get(&key).ok_or(Declined::Identity)?;
         if entry.module != project.entry || entry.name != "main" {
@@ -80,6 +93,8 @@ impl<'p> Eligibility<'p> {
             staged_deadline,
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             helper_calls,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            linked,
         };
         // These are the actual cold initializer expressions, also used by
         // fresh ordinary worker VMs before they receive their authority.
@@ -97,6 +112,14 @@ impl<'p> Eligibility<'p> {
     }
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+struct LinkedEdge<'p> {
+    launch: &'p Expr,
+    parent: &'p FnDef,
+    child: &'p FnDef,
+    returned: &'p Expr,
+}
+
 struct Pass<'p> {
     project: &'p CheckedProject,
     remaining: usize,
@@ -104,6 +127,8 @@ struct Pass<'p> {
     staged_deadline: bool,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     helper_calls: HashSet<(usize, usize)>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    linked: Option<LinkedEdge<'p>>,
 }
 
 impl<'p> Pass<'p> {
@@ -189,6 +214,15 @@ impl<'p> Pass<'p> {
                 self.expr(capture, Mode::NoProducer, next)?;
                 if self.staged_deadline {
                     return plan.deadline_proof(self.project).map(|_| ()).ok_or(Declined::Identity);
+                }
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                if let Some(edge) = &self.linked {
+                    if !std::ptr::eq(edge.launch, expression) || !std::ptr::eq(edge.parent, worker) {
+                        return Err(Declined::Identity);
+                    }
+                    let (child, returned) = (edge.child, edge.returned);
+                    self.function(child, Mode::Frame(None), next)?;
+                    return self.expr(returned, Mode::NoProducer, next);
                 }
                 return self.function(worker, Mode::Frame(None), next);
             }

@@ -1,6 +1,7 @@
 //! Direct lexical pairs or one bounded checked task group. Neither a Wang Value nor a
 //! process-wide handle carries the observer. Worker VMs only get load access.
 use super::*;
+use crate::host::StdHost;
 use crate::builtins::typed_result::{has_root_role, join_all, Observer, RootThread};
 use crate::ir::{CheckedHelperInput, CheckedHelperPlan, CheckedOwnerAction, CheckedRootTasks, CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch, TypedTaskKind};
 use crate::scheduler::{OwnedScheduler, OwnedTypedText, SchedulerBinding};
@@ -166,7 +167,10 @@ struct ActiveRange {
     continuation: std::collections::VecDeque<OwnerAction>,
 }
 
+enum LinkedPhase { Off, Ready(crate::scheduler::linked_i32::Plan), Sent }
+
 pub(super) struct Grant {
+    linked: LinkedPhase,
     program: Arc<CheckedProject>,
     sites: Option<Sites>,
     remaining: std::collections::VecDeque<Sites>,
@@ -234,8 +238,10 @@ impl Grant {
             matches!(sites.launch.result, TypedTaskKind::TextCapture | TypedTaskKind::Record))
     }
 
+    pub(super) fn is_linked(&self) -> bool { !matches!(self.linked, LinkedPhase::Off) }
+
     pub(super) fn allows_detached_shape(&self) -> bool {
-        !self.program.has_stock_typed_observation()
+        !self.is_linked() && !self.program.has_stock_typed_observation()
             && !matches!(self.phase, Phase::Group { .. } | Phase::JoinAll(_)) && !self.serial && self.helper.is_none() && !self.has_stock_payload()
             && !self.sites.as_ref().is_some_and(|sites| sites.alternative.is_some())
     }
@@ -278,7 +284,22 @@ impl Grant {
         self.phase = if self.sites.is_none() && actions.is_empty() { Phase::Consumed } else { Phase::Ready };
     }
 
+    pub(super) fn root_linked(program: &Arc<CheckedProject>) -> Option<Self> {
+        let proof = crate::ir::CheckedLinkedI32Root::checked(program)?;
+        if !root_eligibility::Eligibility::prove_linked(program, &proof).ok()?.matches(program, proof.main) {
+            return None;
+        }
+        let owner = RootThread::capture()?;
+        Some(Self {
+            linked: LinkedPhase::Ready(crate::scheduler::linked_i32::Plan::bind(program, &proof)?),
+            program: program.clone(), sites: Some(Sites::new(&proof.root, owner)), remaining: Default::default(),
+            serial: false, actions: None, ranges: Vec::new(), turn_fuel: 0, serial_scheduler: None,
+            helper: None, phase: Phase::Ready, deadline: None,
+        })
+    }
+
     pub(super) fn root(program: &Arc<CheckedProject>) -> Option<Self> {
+        if program.linked_i32_parent.is_some() { return None; }
         let shape = Self::prove_ordinary_root(program)?;
         let owner = RootThread::capture()?;
         let mut remaining = std::collections::VecDeque::new();
@@ -338,7 +359,7 @@ impl Grant {
         let mut grant = Self {
             program: program.clone(), sites: first, remaining, serial, actions,
             ranges: Vec::new(), turn_fuel: OWNER_TURN_FUEL, serial_scheduler: None, helper,
-            phase, deadline: None,
+            phase, deadline: None, linked: LinkedPhase::Off,
         };
         if grant.actions.is_some() { grant.next_owner_action(); }
         Some(grant)
@@ -362,6 +383,7 @@ impl Grant {
             program: program.clone(), sites: Some(Sites::new(&proved, root)),
             remaining: Default::default(), serial: false, actions: None, ranges: Vec::new(), turn_fuel: 0, serial_scheduler: None, helper: None,
             phase: Phase::Ready,
+            linked: LinkedPhase::Off,
             deadline: Some(DeadlineRunState {
                 root, observe_budget, close: None,
                 #[cfg(test)] config,
@@ -435,6 +457,7 @@ impl Grant {
     }
 
     fn prove_deadline_sites(program: &Arc<CheckedProject>) -> Option<CheckedTypedHandoff<'_>> {
+        if program.linked_i32_parent.is_some() { return None; }
         let entry = program.functions.get(&program.main_key()?)?;
         if !root_eligibility::Eligibility::prove_deadline(program).ok()?.matches(program, entry) {
             return None;
@@ -449,14 +472,56 @@ impl Vm<crate::host::StdHost> {
     }
 
     pub(crate) fn load_typed_leaf(&mut self, program: Arc<CheckedProject>) -> Result<(), ()> {
+        if program.linked_i32_parent.is_some() { return Err(()); }
+        self.load_typed_worker(program)
+    }
+
+    fn load_typed_worker(&mut self, program: Arc<CheckedProject>) -> Result<(), ()> {
         if !self.in_worker || has_root_role() || self.current_task.is_none()
             || self.ordinary_owner.is_none() || !program.globals.is_empty()
             || !program.uses_typed_tasks() { return Err(()); }
         self.typed_task = Some(Grant {
+            linked: LinkedPhase::Off,
             program: program.clone(), sites: None, remaining: Default::default(), serial: false, actions: None, ranges: Vec::new(), turn_fuel: 0, serial_scheduler: None, helper: None, phase: Phase::Leaf,
             deadline: None,
         });
         self.load(program, false).map_err(|_| ())
+    }
+
+    pub(crate) fn run_linked_i32_turn(
+        program: &Arc<CheckedProject>, plan: &crate::scheduler::linked_i32::Plan,
+        turn: crate::scheduler::linked_i32::TurnPermit,
+    ) -> crate::scheduler::linked_i32::Exit {
+        use crate::scheduler::linked_i32::Exit;
+        let (queue, owner, id, flag, retired) = turn.into_parts();
+        let Some(proof) = plan.checked(program) else { return Exit::Hard; };
+        if !queue.is_linked_fixed() || !owner.owns_worker_scope_signal(id, &flag) { return Exit::Hard; }
+        if flag.is_cancelled() { return Exit::Cancelled; }
+        let mut vm = Self::new(StdHost::new());
+        vm.attach_scheduler(queue);
+        vm.mark_worker();
+        vm.enter_task(Some(id), flag.clone());
+        vm.enter_ordinary_worker(owner);
+        if vm.load_typed_worker(program.clone()).is_err() { return Exit::Hard; }
+        let value: Result<Value, Vec<Diagnostic>> = if let Some(word) = retired {
+            let parent = proof.root.worker();
+            let mut scopes = vec![HashMap::from([(proof.local.to_owned(), Value::Int(i64::from(word)))])];
+            vm.with_named_call(parent, parent.module, proof.returned.span, |vm| {
+                vm.check_cancelled(parent.module, proof.returned.span)?;
+                match vm.exec_stmt(parent.module, &mut scopes, proof.resume)? {
+                    Flow::Return(value) => Ok(value),
+                    _ => Err(RuntimeError::new(parent.module, proof.returned.span, "invalid linked suffix")),
+                }
+            }).map_err(|error| vec![error.diagnostic(program)])
+        } else {
+            let child = proof.child.worker();
+            vm.run_function(child.module, &child.name, vec![Value::Int(i64::from(proof.input))])
+        };
+        match value {
+            Ok(Value::Int(word)) => i32::try_from(word).map_or(Exit::Hard, Exit::Word),
+            Err(errors) if flag.is_cancelled() && Self::is_typed_cancellation(&errors) => Exit::Cancelled,
+            _ => Exit::Hard,
+        }
     }
 }
 
@@ -865,7 +930,11 @@ impl<H: Host> Vm<H> {
             .find(|wait| wait.site == init.id);
         let joined = sites.alternative.is_some();
         let serial_scheduler = grant.serial_scheduler;
-        if init.id != launch && expected_wait.is_none() { return Ok(false); }
+        let linked = grant.is_linked();
+        if init.id != launch && expected_wait.is_none() {
+            return if linked { Err(RuntimeError::new(module, init.span, "unexpected linked root binding")
+                .with_code("E_TYPED_TASK_STATE")) } else { Ok(false) };
+        }
         let fail = |code: &'static str| RuntimeError::new(module, init.span,
             format!("typed task binding failed: {code}")).with_code(code);
         let state = || fail("E_TYPED_TASK_STATE");
@@ -879,7 +948,7 @@ impl<H: Host> Vm<H> {
             || self.in_worker || self.current_task.is_some() || self.cancel_flag.is_some()
             || !self.ordinary_owner.as_ref().is_some_and(|o| o.is_fresh_global_free_entry())
         { return Err(fail("E_TYPED_TASK_OWNER")); }
-        if grant.helper.is_some()
+        if (grant.helper.is_some() || linked)
             && sites.original[usize::from(init.id != launch)] != init as *const Expr as usize
         { return Err(state()); }
         if init.id == launch {
@@ -916,10 +985,21 @@ impl<H: Host> Vm<H> {
             // Every subsequent launch reuses the original owned pool
             // after its predecessor's body and packet retired.
             if serial_scheduler.is_none() {
-                let pool = OwnedScheduler::new(1, self.fs_grants.clone());
+                let pool = if linked { OwnedScheduler::try_linked_one_worker(self.fs_grants.clone()).map_err(|_| admission())? }
+                    else { OwnedScheduler::new(1, self.fs_grants.clone()) };
                 self.scheduler = Some(SchedulerBinding::Owned(pool));
             }
             let queue = self.scheduler.as_ref().ok_or_else(state)?.queue();
+            if linked {
+                let Offer::Integer(crate::ir::TypedTaskCapture::Int32(word)) = capture else { return Err(state()); };
+                let grant = self.typed_task.as_mut().ok_or_else(state)?;
+                let LinkedPhase::Ready(checked) = std::mem::replace(&mut grant.linked, LinkedPhase::Sent)
+                    else { return Err(state()); };
+                let observer = queue.submit_linked_i32(program, checked, word, root_thread, reservation)
+                    .ok_or_else(admission)?;
+                grant.phase = Phase::Pending(observer);
+                return Ok(true);
+            }
             if let Some(fixture) = self.typed_task.as_mut().ok_or_else(state)?.deadline.as_mut() {
                 // This exact authored plan supplies the same immutable scalar
                 // to AfterMs and the result; no arbitrary callbacks/delay input.
