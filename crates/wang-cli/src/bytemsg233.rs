@@ -1,5 +1,5 @@
 //! Bounded adapter for the canonical ByteMsg233 native JSON schema.
-//! First slice: exactly one top-level message with boolean, 32-/64-bit integers, fixed32/fixed64 floats, UTF-8 string, and bytes fields.
+//! Bounded flat messages with boolean, 32-/64-bit integers, fixed32/fixed64 floats, UTF-8 string, and bytes fields.
 //! Compatibility source: neko233-com/bytemsg233 @ db7f9cf221cc10c3cad22632b0abbb1ba3451d0e.
 //! Uses Wang's canonical varint decoder; overlong encodings are refused.
 use serde::{de::{self, MapAccess, Visitor}, Deserialize, Deserializer};
@@ -7,6 +7,8 @@ use std::{collections::BTreeSet, fmt::{self, Write as _}, fs::File, io::{self, R
 
 const MAX_SCHEMA: usize = 32 * 1024;
 const MAX_FIELDS: usize = 32;
+const MAX_MESSAGES: usize = 8;
+const MAX_TOTAL_FIELDS: usize = 128;
 const MAX_TAG: u64 = (1 << 29) - 1;
 const RUNTIME: &str = include_str!("../../wang-core/stdlib/bytemsg233.wang");
 
@@ -80,7 +82,8 @@ impl Kind {
 }
 
 struct Field { name: String, kind: Kind, tag: u64 }
-struct Schema { name: String, version: u64, packet_id: u64, fields: Vec<Field> }
+struct Message { name: String, packet_id: u64, fields: Vec<Field> }
+struct Schema { version: u64, messages: Vec<Message> }
 
 fn identifier(name: &str) -> bool {
     name.len() <= 48 && name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
@@ -124,7 +127,8 @@ fn schema(value: Json) -> Result<Schema, &'static str> {
     let Json::Object(rows) = value else { return Err("expected one native ByteMsg233 JSON object"); };
     let mut version = 0;
     let mut found_version_tag = false;
-    let mut selected = None;
+    let mut messages = Vec::new();
+    let mut total_fields = 0;
     for (key, value) in rows {
         match key.as_str() {
             "schema" => { if name_value(value)? != "bymsg/v1" { return Err("expected schema bymsg/v1"); } found_version_tag = true; }
@@ -132,7 +136,8 @@ fn schema(value: Json) -> Result<Schema, &'static str> {
             "package" => { name_value(value)?; }
             "$schema" | "namespace" | "enums" | "messages" => return Err("unsupported schema metadata or layout"),
             _ => {
-                if selected.is_some() || !identifier(&key) { return Err("expected one supported message identifier"); }
+                if !identifier(&key) { return Err("unsupported ByteMsg233 message identifier"); }
+                if messages.len() >= MAX_MESSAGES { return Err("too many ByteMsg233 messages (maximum 8)"); }
                 let Json::Object(members) = value else { return Err("expected a native message object"); };
                 let mut packet_id = 0;
                 let mut fields = Vec::new();
@@ -165,13 +170,25 @@ fn schema(value: Json) -> Result<Schema, &'static str> {
                     used.insert(next);
                 }
                 fields.sort_unstable_by_key(|field| field.tag);
-                selected = Some((key, packet_id, fields));
+                total_fields += fields.len();
+                if total_fields > MAX_TOTAL_FIELDS { return Err("too many schema fields across messages"); }
+                messages.push(Message { name: key, packet_id, fields });
             }
         }
     }
     if !found_version_tag { return Err("missing schema bymsg/v1"); }
-    let (name, packet_id, fields) = selected.ok_or("missing native message")?;
-    Ok(Schema { name, version, packet_id, fields })
+    if messages.is_empty() { return Err("missing native message"); }
+    if messages.len() > 1 {
+        let mut packet_ids = BTreeSet::new();
+        if messages.iter().any(|message| message.packet_id == 0) {
+            return Err("each message in a multi-message schema requires an explicit nonzero packetId");
+        }
+        if messages.iter().any(|message| !packet_ids.insert(message.packet_id)) {
+            return Err("duplicate packetId in multi-message schema");
+        }
+        messages.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    }
+    Ok(Schema { version, messages })
 }
 
 fn scalar_write(kind: Kind, field: &str) -> (String, String) {
@@ -184,8 +201,8 @@ fn scalar_write(kind: Kind, field: &str) -> (String, String) {
     }
 }
 
-fn generate_append(out: &mut String, name: &str, fields: &[Field]) {
-    writeln!(out, "\npub fn Append(data: bytes, offset: int32, value: {name}) -> int32 {{").unwrap();
+fn generate_append(out: &mut String, append: &str, name: &str, fields: &[Field]) {
+    writeln!(out, "\npub fn {append}(data: bytes, offset: int32, value: {name}) -> int32 {{").unwrap();
     out.push_str("    if (offset < 0 || offset > data.Len()) { return -1; }\n    var size: int32 = 0;\n");
     for (i, f) in fields.iter().enumerate() {
         let field = format!("value.v_{}", f.name);
@@ -239,26 +256,38 @@ fn generate_append(out: &mut String, name: &str, fields: &[Field]) {
 }
 
 fn generate(schema: Schema) -> String {
-    let name = format!("ByteMsg_{}", schema.name);
     let mut out = String::from("// Generated by Wang from ByteMsg233 bymsg/v1. Do not edit.\n");
     out.push_str(RUNTIME);
     writeln!(out, "\npub fn ProtocolVersion() -> uint64 {{ return {}; }}", schema.version).unwrap();
-    writeln!(out, "pub fn PacketId() -> uint32 {{ return {}; }}", schema.packet_id).unwrap();
+    let named = schema.messages.len() > 1;
+    for message in &schema.messages {
+        generate_message(&mut out, message, named);
+    }
+    out
+}
+
+fn generate_message(out: &mut String, message: &Message, named: bool) {
+    let name = format!("ByteMsg_{}", message.name);
+    let suffix = if named { format!("_{}", message.name) } else { String::new() };
+    let decoded = format!("Decoded{suffix}");
+    let empty = format!("empty_message{suffix}");
+    let bad = format!("bad_message{suffix}");
+    writeln!(out, "pub fn PacketId{suffix}() -> uint32 {{ return {}; }}", message.packet_id).unwrap();
     writeln!(out, "pub class {name} {{").unwrap();
-    for f in &schema.fields { writeln!(out, "    v_{}: {};", f.name, f.kind.ty()).unwrap(); }
-    writeln!(out, "}}\npub class Decoded {{\n    ok: bool;\n    value: {name};\n}}").unwrap();
-    writeln!(out, "\nfn empty_message() -> {name} {{\n    return new {name} {{").unwrap();
-    for f in &schema.fields { writeln!(out, "        v_{}: {},", f.name, f.kind.zero()).unwrap(); }
-    out.push_str("    };\n}\n\nfn bad_message() -> Decoded { return new Decoded { ok: false, value: empty_message() }; }\n");
-    generate_append(&mut out, &name, &schema.fields);
-    out.push_str("\npub fn Decode(data: bytes, offset: int32, count: int32) -> Decoded {\n");
-    out.push_str("    if (offset < 0 || count < 0 || count > 16384 || offset > data.Len() || count > data.Len() - offset) { return bad_message(); }\n    let stop = offset + count;\n    var pos = offset;\n    let value = empty_message();\n    while (pos < stop) {\n        let header = binary.read_uvarint_window(data, pos, stop - pos);\n        if (!header.ok || header.value < 8 || header.value > 4294967295) { return bad_message(); }\n        pos += header.size;\n        let key = header.value as int64;\n        let tag = key / 8;\n        let wire = key % 8;\n");
-    for (i, f) in schema.fields.iter().enumerate() {
+    for f in &message.fields { writeln!(out, "    v_{}: {};", f.name, f.kind.ty()).unwrap(); }
+    writeln!(out, "}}\npub class {decoded} {{\n    ok: bool;\n    value: {name};\n}}").unwrap();
+    writeln!(out, "\nfn {empty}() -> {name} {{\n    return new {name} {{").unwrap();
+    for f in &message.fields { writeln!(out, "        v_{}: {},", f.name, f.kind.zero()).unwrap(); }
+    writeln!(out, "    }};\n}}\n\nfn {bad}() -> {decoded} {{ return new {decoded} {{ ok: false, value: {empty}() }}; }}").unwrap();
+    generate_append(out, &format!("Append{suffix}"), &name, &message.fields);
+    writeln!(out, "\npub fn Decode{suffix}(data: bytes, offset: int32, count: int32) -> {decoded} {{").unwrap();
+    writeln!(out, "    if (offset < 0 || count < 0 || count > 16384 || offset > data.Len() || count > data.Len() - offset) {{ return {bad}(); }}\n    let stop = offset + count;\n    var pos = offset;\n    let value = {empty}();\n    while (pos < stop) {{\n        let header = binary.read_uvarint_window(data, pos, stop - pos);\n        if (!header.ok || header.value < 8 || header.value > 4294967295) {{ return {bad}(); }}\n        pos += header.size;\n        let key = header.value as int64;\n        let tag = key / 8;\n        let wire = key % 8;").unwrap();
+    for (i, f) in message.fields.iter().enumerate() {
         let lead = if i == 0 { "if" } else { "} else if" };
         if f.kind.is_delimited() {
-            writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != 2) {{ return bad_message(); }}\n            let item = binary.read_uvarint_window(data, pos, stop - pos);\n            if (!item.ok || item.value > ((stop - pos - item.size) as uint64)) {{ return bad_message(); }}\n            pos += item.size;\n            let count = item.value as int32;\n            let payload = bmsg_copy_payload(data, pos, count);\n            pos += count;", f.tag).unwrap();
+            writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != 2) {{ return {bad}(); }}\n            let item = binary.read_uvarint_window(data, pos, stop - pos);\n            if (!item.ok || item.value > ((stop - pos - item.size) as uint64)) {{ return {bad}(); }}\n            pos += item.size;\n            let count = item.value as int32;\n            let payload = bmsg_copy_payload(data, pos, count);\n            pos += count;", f.tag).unwrap();
             if matches!(f.kind, Kind::Text) {
-                writeln!(out, "            if (!Bytes.IsValidUtf8(payload)) {{ return bad_message(); }}\n            value.v_{} = payload.AsString();", f.name).unwrap();
+                writeln!(out, "            if (!Bytes.IsValidUtf8(payload)) {{ return {bad}(); }}\n            value.v_{} = payload.AsString();", f.name).unwrap();
             } else {
                 writeln!(out, "            value.v_{} = payload;", f.name).unwrap();
             }
@@ -267,7 +296,7 @@ fn generate(schema: Schema) -> String {
         if let Some((wire, width)) = f.kind.fixed() {
             let (bits, reader) = if width == 4 { (32, "binary.read_le(data, pos, 4) as uint32") }
                 else { (64, "binary.read_uint64_le(data, pos)") };
-            writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != {wire} || stop - pos < {width}) {{ return bad_message(); }}\n            let raw = {reader};\n            if (bmsg_nan{bits}(raw)) {{ return bad_message(); }}\n            value.v_{} = Math.Float{bits}FromBits(raw);\n            pos += {width};", f.tag, f.name).unwrap();
+            writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != {wire} || stop - pos < {width}) {{ return {bad}(); }}\n            let raw = {reader};\n            if (bmsg_nan{bits}(raw)) {{ return {bad}(); }}\n            value.v_{} = Math.Float{bits}FromBits(raw);\n            pos += {width};", f.tag, f.name).unwrap();
             continue;
         }
         let (reader, limit, result) = match f.kind {
@@ -278,10 +307,9 @@ fn generate(schema: Schema) -> String {
             Kind::Unsigned64 => ("read_uvarint_window", "", "item.value"),
             Kind::Float32 | Kind::Float64 | Kind::Text | Kind::Bytes => unreachable!("separately lowered field"),
         };
-        writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != 0) {{ return bad_message(); }}\n            let item = binary.{reader}(data, pos, stop - pos);\n            if (!item.ok{limit}) {{ return bad_message(); }}\n            pos += item.size;\n            value.v_{} = {result};", f.tag, f.name).unwrap();
+        writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != 0) {{ return {bad}(); }}\n            let item = binary.{reader}(data, pos, stop - pos);\n            if (!item.ok{limit}) {{ return {bad}(); }}\n            pos += item.size;\n            value.v_{} = {result};", f.tag, f.name).unwrap();
     }
-    out.push_str("        } else {\n            pos = bmsg_skip(data, pos, stop, wire);\n            if (pos < 0) { return bad_message(); }\n        }\n    }\n    return new Decoded { ok: true, value: value };\n}\n");
-    out
+    writeln!(out, "        }} else {{\n            pos = bmsg_skip(data, pos, stop, wire);\n            if (pos < 0) {{ return {bad}(); }}\n        }}\n    }}\n    return new {decoded} {{ ok: true, value: value }};\n}}").unwrap();
 }
 
 pub(super) fn run(path: &Path) -> Result<(), String> {

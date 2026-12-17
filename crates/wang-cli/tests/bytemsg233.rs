@@ -43,9 +43,19 @@ fn win64_native_bytemsg233_generated_wire_vectors() {
 fn run_vectors(native: bool) {
     let fixture = Fixture(support::exclusive_temp_dir("bytemsg233"));
     let schema = fixture.0.join("move.bmsg.json");
+    fs::write(&schema, r#"{"schema":"bymsg/v1","Legacy":{"Tick":"uint32"}}"#).unwrap();
+    let legacy = fixture.call("bytemsg233 move.bmsg.json");
+    assert_eq!(legacy.status.and_then(|status| status.code()), Some(0));
+    let legacy = String::from_utf8(legacy.stdout).unwrap();
+    assert!(legacy.contains("pub fn Append(") && legacy.contains("pub fn Decode(")
+        && legacy.contains("pub fn PacketId() -> uint32 { return 0; }")
+        && legacy.contains("pub class Decoded {"));
+    assert!(!legacy.contains("Append_Legacy") && !legacy.contains("Decode_Legacy"));
+
     fs::write(&schema, r#"{
       "schema":"bymsg/v1","package":"demo","protocolVersion":7,
-      "PlayerMove":{"packetId":9,"Delta":"int32","Moving":{"type":"bool","tag":1},"Tick":"uint32","Name":"string","Blob":"bytes","Wide":"int64","Serial":"uint64","Single":"float32","Double":"float64"}
+      "PlayerMove":{"packetId":9,"Delta":"int32","Moving":{"type":"bool","tag":1},"Tick":"uint32","Name":"string","Blob":"bytes","Wide":"int64","Serial":"uint64","Single":"float32","Double":"float64"},
+      "Ping":{"packetId":5,"Sequence":"uint32"}
     }"#).unwrap();
     let generated = fixture.call("bytemsg233 move.bmsg.json");
     assert_eq!(generated.status.and_then(|status| status.code()), Some(0), "{}", String::from_utf8_lossy(&generated.stderr));
@@ -61,28 +71,33 @@ fn run_vectors(native: bool) {
 import "codec.wang" as codec;
 
 fn main() {
-    if (codec.ProtocolVersion() != 7 || codec.PacketId() != 9) { Panic("metadata"); }
+    if (codec.ProtocolVersion() != 7 || codec.PacketId_PlayerMove() != 9 || codec.PacketId_Ping() != 5) { Panic("metadata"); }
+    let ping = new codec.ByteMsg_Ping { v_Sequence: 300 };
+    let tiny = Bytes.New(3);
+    if (codec.Append_Ping(tiny, 0, ping) != 3 || Crypto.HexEncode(tiny) != "08ac02") { Panic("second message vector"); }
+    let pong = codec.Decode_Ping(tiny, 0, tiny.Len());
+    if (!pong.ok || pong.value.v_Sequence != 300) { Panic("second message typed decode"); }
     let movement = new codec.ByteMsg_PlayerMove { v_Delta: -65, v_Moving: true, v_Tick: 300, v_Name: "", v_Blob: Bytes.New(0), v_Wide: 0, v_Serial: 0, v_Single: 0.0, v_Double: 0.0 };
     let output = Crypto.HexDecodeBytes("ee0000000000000000ff");
-    if (codec.Append(output, 1, movement) != 9) { Panic("append size"); }
+    if (codec.Append_PlayerMove(output, 1, movement) != 9) { Panic("append size"); }
     if (Crypto.HexEncode(output) != "ee080110810118ac02ff") { Panic("nondefault vector"); }
     let defaultMove = new codec.ByteMsg_PlayerMove { v_Delta: 0, v_Moving: false, v_Tick: 0, v_Name: "", v_Blob: Bytes.New(0), v_Wide: 0, v_Serial: 0, v_Single: 0.0, v_Double: 0.0 };
-    if (codec.Append(output, 10, defaultMove) != 10) { Panic("default vector"); }
+    if (codec.Append_PlayerMove(output, 10, defaultMove) != 10) { Panic("default vector"); }
     let shortDest = Crypto.HexDecodeBytes("eeee");
-    if (codec.Append(shortDest, 0, movement) != -1 || Crypto.HexEncode(shortDest) != "eeee") { Panic("partial write"); }
+    if (codec.Append_PlayerMove(shortDest, 0, movement) != -1 || Crypto.HexEncode(shortDest) != "eeee") { Panic("partial write"); }
 
     // Unknown wires: tag 10 length-delimited, tag 11 fixed64, tag 12
     // fixed32, tag 13 varint; these must not prevent decoding known values.
     let input = Crypto.HexDecodeBytes("5202dead0801590102030405060708108101650102030418ac026801");
-    let read = codec.Decode(input, 0, input.Len());
+    let read = codec.Decode_PlayerMove(input, 0, input.Len());
     if (!read.ok || !read.value.v_Moving || read.value.v_Delta != -65 || read.value.v_Tick != 300) { Panic("unknown"); }
-    let empty = codec.Decode(output, output.Len(), 0);
+    let empty = codec.Decode_PlayerMove(output, output.Len(), 0);
     if (!empty.ok || empty.value.v_Moving || empty.value.v_Delta != 0 || empty.value.v_Tick != 0) { Panic("empty"); }
-    if (codec.Decode(output, 1, 6).ok) { Panic("borrowed outside window"); }
+    if (codec.Decode_PlayerMove(output, 1, 6).ok) { Panic("borrowed outside window"); }
     let over = Crypto.HexDecodeBytes("188080808010");
-    if (codec.Decode(over, 0, over.Len()).ok) { Panic("uint32 overflow"); }
+    if (codec.Decode_PlayerMove(over, 0, over.Len()).ok) { Panic("uint32 overflow"); }
     let wrong = Crypto.HexDecodeBytes("0a0101");
-    if (codec.Decode(wrong, 0, wrong.Len()).ok) { Panic("wrong wire"); }
+    if (codec.Decode_PlayerMove(wrong, 0, wrong.Len()).ok) { Panic("wrong wire"); }
 
     // Pinned Go source emits keys 22/2a, lengths in bytes, and raw payload.
     // The non-ASCII character U+738B occupies e7 8e 8b, not one byte.
@@ -91,27 +106,27 @@ fn main() {
         v_Blob: Crypto.HexDecodeBytes("00ff80"), v_Wide: 0, v_Serial: 0, v_Single: 0.0, v_Double: 0.0
     };
     let encoded = Bytes.New(10);
-    if (codec.Append(encoded, 0, labeled) != 10 || Crypto.HexEncode(encoded) != "2203e78e8b2a0300ff80") { Panic("wire2 exact bytes"); }
-    let message = codec.Decode(encoded, 0, encoded.Len());
+    if (codec.Append_PlayerMove(encoded, 0, labeled) != 10 || Crypto.HexEncode(encoded) != "2203e78e8b2a0300ff80") { Panic("wire2 exact bytes"); }
+    let message = codec.Decode_PlayerMove(encoded, 0, encoded.Len());
     if (!message.ok || message.value.v_Name != "王" || Crypto.HexEncode(message.value.v_Blob) != "00ff80") { Panic("wire2 decode"); }
     encoded[8] = 12;
     if (Crypto.HexEncode(message.value.v_Blob) != "00ff80") { Panic("decoded bytes must be owned"); }
-    if (codec.Decode(encoded, 0, encoded.Len() - 1).ok) { Panic("wire2 short declared window"); }
+    if (codec.Decode_PlayerMove(encoded, 0, encoded.Len() - 1).ok) { Panic("wire2 short declared window"); }
     let badUtf8 = Crypto.HexDecodeBytes("2202c0af");
-    if (codec.Decode(badUtf8, 0, badUtf8.Len()).ok) { Panic("invalid UTF-8"); }
+    if (codec.Decode_PlayerMove(badUtf8, 0, badUtf8.Len()).ok) { Panic("invalid UTF-8"); }
     let opaque = Crypto.HexDecodeBytes("2a02c0af");
-    let opaqueMessage = codec.Decode(opaque, 0, opaque.Len());
+    let opaqueMessage = codec.Decode_PlayerMove(opaque, 0, opaque.Len());
     if (!opaqueMessage.ok || Crypto.HexEncode(opaqueMessage.value.v_Blob) != "c0af") { Panic("opaque bytes lost"); }
     let hugePrefix = Crypto.HexDecodeBytes("2affffffffffffffffff01");
-    if (codec.Decode(hugePrefix, 0, hugePrefix.Len()).ok) { Panic("huge prefix"); }
+    if (codec.Decode_PlayerMove(hugePrefix, 0, hugePrefix.Len()).ok) { Panic("huge prefix"); }
     let bounded = new codec.ByteMsg_PlayerMove {
         v_Delta: 0, v_Moving: false, v_Tick: 0, v_Name: "", v_Blob: Bytes.New(16384), v_Wide: 0, v_Serial: 0, v_Single: 0.0, v_Double: 0.0
     };
     let largeDest = Bytes.New(16390);
     largeDest[0] = 99;
-    if (codec.Append(largeDest, 0, bounded) != -1 || largeDest[0] != 99) { Panic("packet cap wrote output"); }
+    if (codec.Append_PlayerMove(largeDest, 0, bounded) != -1 || largeDest[0] != 99) { Panic("packet cap wrote output"); }
     let shortWire2 = Crypto.HexDecodeBytes("eeee");
-    if (codec.Append(shortWire2, 0, labeled) != -1 || Crypto.HexEncode(shortWire2) != "eeee") { Panic("wire2 partial write"); }
+    if (codec.Append_PlayerMove(shortWire2, 0, labeled) != -1 || Crypto.HexEncode(shortWire2) != "eeee") { Panic("wire2 partial write"); }
 
     // Tags 6/7 encode ZigZag(min int64)/max uint64 as the same ten bytes.
     // Tags 8/9 encode -12.5 binary32 and 1.5 binary64 as raw little endian.
@@ -121,30 +136,30 @@ fn main() {
         v_Single: -12.5, v_Double: 1.5
     };
     let wideOut = Bytes.New(36);
-    if (codec.Append(wideOut, 0, wide) != 36
+    if (codec.Append_PlayerMove(wideOut, 0, wide) != 36
         || Crypto.HexEncode(wideOut) != "30ffffffffffffffffff0138ffffffffffffffffff0145000048c149000000000000f83f") { Panic("wide and fixed exact bytes"); }
-    let wideRead = codec.Decode(wideOut, 0, wideOut.Len());
+    let wideRead = codec.Decode_PlayerMove(wideOut, 0, wideOut.Len());
     if (!wideRead.ok || wideRead.value.v_Wide != -9223372036854775807 - 1
         || wideRead.value.v_Serial != 18446744073709551615
         || wideRead.value.v_Single != -12.5 || wideRead.value.v_Double != 1.5) { Panic("wide and fixed decode"); }
-    if (codec.Decode(wideOut, 0, wideOut.Len() - 1).ok) { Panic("fixed width truncation"); }
+    if (codec.Decode_PlayerMove(wideOut, 0, wideOut.Len() - 1).ok) { Panic("fixed width truncation"); }
     let negativeZero = Crypto.HexDecodeBytes("4500000080490000000000000080");
-    let zeros = codec.Decode(negativeZero, 0, negativeZero.Len());
+    let zeros = codec.Decode_PlayerMove(negativeZero, 0, negativeZero.Len());
     if (!zeros.ok || Math.Float32ToBits(zeros.value.v_Single) != 2147483648
         || Math.Float64ToBits(zeros.value.v_Double) != 9223372036854775808
-        || codec.Append(wideOut, 0, zeros.value) != 0) { Panic("negative zero read and omission"); }
+        || codec.Append_PlayerMove(wideOut, 0, zeros.value) != 0) { Panic("negative zero read and omission"); }
     let positiveInfinity = Crypto.HexDecodeBytes("450000807f49000000000000f07f");
-    let infinities = codec.Decode(positiveInfinity, 0, positiveInfinity.Len());
+    let infinities = codec.Decode_PlayerMove(positiveInfinity, 0, positiveInfinity.Len());
     let infinityOut = Bytes.New(14);
-    if (!infinities.ok || codec.Append(infinityOut, 0, infinities.value) != 14
+    if (!infinities.ok || codec.Append_PlayerMove(infinityOut, 0, infinities.value) != 14
         || Crypto.HexEncode(infinityOut) != "450000807f49000000000000f07f") { Panic("infinity round trip"); }
     let nan32 = Crypto.HexDecodeBytes("450100c07f");
     let nan64 = Crypto.HexDecodeBytes("49010000000000f87f");
-    if (codec.Decode(nan32, 0, nan32.Len()).ok || codec.Decode(nan64, 0, nan64.Len()).ok) { Panic("NaN payload must be refused"); }
+    if (codec.Decode_PlayerMove(nan32, 0, nan32.Len()).ok || codec.Decode_PlayerMove(nan64, 0, nan64.Len()).ok) { Panic("NaN payload must be refused"); }
     let nanOut = Bytes.New(64);
     nanOut[0] = 99;
     wide.v_Single = Math.Float32FromBits(2143289344);
-    if (codec.Append(nanOut, 0, wide) != -1 || nanOut[0] != 99) { Panic("NaN must refuse before writes"); }
+    if (codec.Append_PlayerMove(nanOut, 0, wide) != -1 || nanOut[0] != 99) { Panic("NaN must refuse before writes"); }
     Io.Println("bytemsg233-ok");
 }
 "#).unwrap();
@@ -165,6 +180,17 @@ fn main() {
     assert_eq!(run.stdout, b"bytemsg233-ok\n");
     assert!(run.stderr.is_empty());
 
+    for invalid in [
+        r#"{"schema":"bymsg/v1","A":{"packetId":1,"N":"int32"},"B":{"packetId":1,"N":"uint32"}}"#,
+        r#"{"schema":"bymsg/v1","A":{"packetId":1,"N":"int32"},"B":{"N":"uint32"}}"#,
+        r#"{"schema":"bymsg/v1","A":{"packetId":1,"N":"B"},"B":{"packetId":2,"N":"uint32"}}"#,
+    ] {
+        fs::write(&schema, invalid).unwrap();
+        let refused = fixture.call("bytemsg233 move.bmsg.json");
+        assert_eq!(refused.status.and_then(|status| status.code()), Some(1));
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("E_BYTEMSG233"));
+        assert!(refused.stdout.is_empty());
+    }
     if native { return; }
 
     fs::write(&schema, r#"{"schema":"bymsg/v1","Broken":{"A":"int32","A":"uint32"}}"#).unwrap();
