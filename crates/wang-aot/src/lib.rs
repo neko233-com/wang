@@ -7829,7 +7829,7 @@ fn link_hosted(
             // Only the explicit Win64 diagnostic route gets these hosted
             // dependencies. Non-Win64 and cross link contracts stay unchanged.
             let mut link_options = Vec::new();
-            let sync_arg = if debug_cc && target.architecture == target_lexicon::Architecture::X86_64 {
+            let sync_arg = if local_pe {
                 let sync = windows_sync_object(&cache, target)?;
                 link_options.push("Ws2_32.lib");
                 format!(" \"{}\"", plain(&sync))

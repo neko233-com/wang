@@ -975,7 +975,7 @@ fn verify_ordinary_pe_entry(image: &[u8], expected: u32, text_rva: u32) -> Resul
         || expected >= header.size_of_image.get(LittleEndian)
         || u64::from(offset) >= text.size() || offset as usize >= raw.len()
         || !matches!(text.flags(), SectionFlags::Coff { characteristics }
-            if characteristics & IMAGE_SCN_MEM_EXECUTE != 0)
+            if characteristics.contains(object::pe::IMAGE_SCN_MEM_EXECUTE))
     {
         return Err(invalid());
     }
@@ -1988,7 +1988,7 @@ mod reloc_fixup_test {
             obj.append_section_data(id, bytes, 4);
             if no_execute {
                 obj.section_mut(id).flags = object::SectionFlags::Coff {
-                    characteristics: IMAGE_SCN_CNT_INITIALIZED_DATA,
+                    characteristics: object::pe::IMAGE_SCN_CNT_INITIALIZED_DATA,
                 };
             }
             obj.add_symbol(Symbol {

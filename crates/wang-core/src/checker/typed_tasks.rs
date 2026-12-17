@@ -472,6 +472,15 @@ impl Checker {
     }
 
     pub(super) fn prove_typed_task_sites(&self, project: &CheckedProject) -> Vec<Diagnostic> {
+        // finish() zips the current launch and wait. An unfinished last launch
+        // would otherwise disappear from the proof while earlier pairs (or
+        // closed alternative regions) still authorize a structured root.
+        if self.typed_tasks.launch.is_some() != self.typed_tasks.wait.is_some()
+            || !self.typed_tasks.queued.is_empty()
+        {
+            return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
+                "E_TYPED_TASK_CONTEXT", "a typed task requires one direct main await binding")];
+        }
         if project.typed_helper_key().is_some() && crate::ir::CheckedTypedHelperCall::checked(project).is_none() {
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
                 "E_TYPED_TASK_CONTEXT", "typed helper requires one exact direct main call, local capture and returned await value")];
@@ -517,10 +526,7 @@ impl Checker {
                     "E_TYPED_TASK_LEAF", "each serial typed worker must be a checked ordinary leaf")];
             }
         }
-        let (code, reason) = if self.typed_tasks.wait.is_none() {
-            ("E_TYPED_TASK_CONTEXT", "a typed task requires one direct main await binding")
-
-        } else if launch.result == TypedTaskKind::Record {
+        let (code, reason) = if launch.result == TypedTaskKind::Record {
             // The flat-value carrier is proved only after layout::check.
             return Vec::new();
         } else if !project.functions.get(&launch.worker)
@@ -765,7 +771,7 @@ mod tests {
             src.replace("Task.JoinResult(t)", "await t"),
             src.replace("let r:", "let alias = t; let r:").replace("Task.JoinResult(t)", "Task.JoinResult(alias)"),
             src.replace("return match", "let extra: Task<int32> = Task.Launch(worker, 1); return match"),
-        ] { assert!(checked(bad, stock).is_err()); }
+        ] { assert!(checked(bad.clone(), stock).is_err(), "unexpectedly accepted: {bad}"); }
         for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
             ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
         { assert!(checked(src.into(), profile).is_err()); }
@@ -953,6 +959,10 @@ mod tests {
             crate::ir::CheckedRootTasks::ordinary(&project, main) else { panic!("missing exact cancel observation") };
         assert_eq!(site.wait().mode, crate::ir::TypedObservation::CancelAndJoin);
         assert!(crate::ir::CheckedRootTasks::deadline(&project, main).is_none());
+        let unfinished = src.replace("if (cancelled) { return 1; }",
+            "let extra: Task<int32> = Task.Launch(worker, 1);");
+        let errors = checked(unfinished, stock).unwrap_err();
+        assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_TYPED_TASK_CONTEXT")), "{errors:?}");
         for bad in [
             src.replace("cancelled: bool", "cancelled: int32"),
             src.replace("CancelAndJoin", "Cancel"),
@@ -1142,7 +1152,7 @@ mod tests {
         return n;
     }"#;
     const LEAF_REFUSAL: &str =
-        "typed worker must return a bounded pure int32 expression over its parameter, optionally after Assert(false)";
+        "typed worker must return a bounded pure int32 expression over its parameter; an optional Assert can be false or compare that parameter with one exact int32 literal";
 
     type StagedWitness = [ExprId; 12];
 

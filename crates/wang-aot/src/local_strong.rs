@@ -315,7 +315,7 @@ impl<'a> Scan<'a> {
 
     // The source retains mutability. Pair it with the executable lexical
     // region, including the checked suffix after any early transfer.
-    fn block(&mut self, source: &SourceBlock, body: &'a Body, range: RangeContext) -> Option<()> {
+    fn block(&mut self, source: &'a SourceBlock, body: &'a Body, range: RangeContext) -> Option<()> {
         if source.stmts.len() != body.instructions.len() { return None; }
         let mark = self.locals.len();
         let lexical_mark = self.lexical_bindings.len();
