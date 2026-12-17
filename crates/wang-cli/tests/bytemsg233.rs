@@ -61,9 +61,11 @@ fn run_vectors(native: bool) {
       },
       "Labels":{"packetId":14,"Values":{"map":["string","int32"]}},
       "Batch":{"packetId":16,"Deltas":"list<int64>","Ids":{"list":"uint64"},"Labels":{"type":"list<string>"},"Chunks":"list<bytes>"},
+      "FixedBatch":{"packetId":17,"Singles":"list<float32>","Doubles":{"list":"float64"},"Codes":{"type":"list<Bounds>"}},
       "Stamp":{"packetId":12,"Tick":"uint32","Rate":"float32"},
       "Wrapped":{"packetId":13,"Child":"Stamp","Nonce":"uint32"},
       "enums":{
+          "Bounds":{"MIN":-2147483648,"FAILED":-7,"MAX":2147483647},
           "Phase":["START","MOVING"],
           "Result":{"OK":0,"TRANSIENT":-3,"DENIED":-7},
           "PositiveOnly":{"RUNNING":6,"READY":4},
@@ -456,6 +458,90 @@ fn main() {
     wireAggregate[262] = 2;
     wireAggregate[263] = 1;
     if (codec.Decode_Batch(wireAggregate, 0, 265).ok) { Panic("all decoded list types share count cap"); }
+
+    // Go's counted wire keeps both signed zeros. Finite/infinite IEEE lanes
+    // must round-trip exact raw bits, not just compare mathematically equal.
+    let fixedSingles: List<float32> = List.New();
+    fixedSingles.Push(Math.Float32FromBits(0));
+    fixedSingles.Push(Math.Float32FromBits(2147483648));
+    fixedSingles.Push(Math.Float32FromBits(2139095040));
+    fixedSingles.Push(Math.Float32FromBits(4286578688));
+    let fixedDoubles: List<float64> = List.New();
+    fixedDoubles.Push(Math.Float64FromBits(0));
+    fixedDoubles.Push(Math.Float64FromBits(9223372036854775808));
+    fixedDoubles.Push(Math.Float64FromBits(9218868437227405312));
+    fixedDoubles.Push(Math.Float64FromBits(18442240474082181120));
+    let fixedCodes: List<int32> = List.New();
+    fixedCodes.Push(codec.Enum_Bounds_MIN);
+    fixedCodes.Push(0);
+    fixedCodes.Push(42);
+    fixedCodes.Push(codec.Enum_Bounds_MAX);
+    fixedCodes.Push(codec.Enum_Bounds_FAILED);
+    let fixedBatch = new codec.ByteMsg_FixedBatch { v_Singles: fixedSingles, v_Doubles: fixedDoubles, v_Codes: fixedCodes };
+    let fixedListOut = Bytes.New(70);
+    if (codec.Append_FixedBatch(fixedListOut, 0, fixedBatch) != 70
+        || Crypto.HexEncode(fixedListOut) != "0a110400000000000000800000807f000080ff12210400000000000000000000000000000080000000000000f07f000000000000f0ff1a0e05ffffffff0f0054feffffff0f0d") { Panic("fixed and enum list exact bytes"); }
+    let fixedListRead = codec.Decode_FixedBatch(fixedListOut, 0, 70);
+    if (!fixedListRead.ok || fixedListRead.value.v_Singles.Len() != 4 || fixedListRead.value.v_Doubles.Len() != 4
+        || Math.Float32ToBits(fixedListRead.value.v_Singles.Get(0)) != 0
+        || Math.Float32ToBits(fixedListRead.value.v_Singles.Get(1)) != 2147483648
+        || Math.Float32ToBits(fixedListRead.value.v_Singles.Get(2)) != 2139095040
+        || Math.Float32ToBits(fixedListRead.value.v_Singles.Get(3)) != 4286578688
+        || Math.Float64ToBits(fixedListRead.value.v_Doubles.Get(0)) != 0
+        || Math.Float64ToBits(fixedListRead.value.v_Doubles.Get(1)) != 9223372036854775808
+        || Math.Float64ToBits(fixedListRead.value.v_Doubles.Get(2)) != 9218868437227405312
+        || Math.Float64ToBits(fixedListRead.value.v_Doubles.Get(3)) != 18442240474082181120
+        || fixedListRead.value.v_Codes.Len() != 5 || fixedListRead.value.v_Codes.Get(0) != -2147483648
+        || fixedListRead.value.v_Codes.Get(1) != 0 || fixedListRead.value.v_Codes.Get(2) != 42
+        || fixedListRead.value.v_Codes.Get(3) != 2147483647 || fixedListRead.value.v_Codes.Get(4) != -7) { Panic("fixed and enum list raw values"); }
+    if (codec.Append_FixedBatch(fixedListOut, 0, fixedListRead.value) != 70
+        || Crypto.HexEncode(fixedListOut) != "0a110400000000000000800000807f000080ff12210400000000000000000000000000000080000000000000f07f000000000000f0ff1a0e05ffffffff0f0054feffffff0f0d") { Panic("fixed and enum list canonical re-encode"); }
+
+    let replaceFixed = Crypto.HexDecodeBytes("0a05010000807f0a0501000000801a02010d1a020100");
+    let replaceFixedRead = codec.Decode_FixedBatch(replaceFixed, 0, replaceFixed.Len());
+    if (!replaceFixedRead.ok || replaceFixedRead.value.v_Singles.Len() != 1
+        || Math.Float32ToBits(replaceFixedRead.value.v_Singles.Get(0)) != 2147483648
+        || replaceFixedRead.value.v_Codes.Len() != 1 || replaceFixedRead.value.v_Codes.Get(0) != 0
+        || codec.Append_FixedBatch(fixedListOut, 0, replaceFixedRead.value) != 11
+        || Crypto.HexEncode(fixedListOut.Slice(0, 11)) != "0a0501000000801a020100") { Panic("last fixed/enum list replaces earlier list"); }
+
+    let shape32 = Crypto.HexDecodeBytes("0a050200000000");
+    let shape64 = Crypto.HexDecodeBytes("120a01000000000000000000");
+    let unpackedFixed = Crypto.HexDecodeBytes("0d00000000");
+    let rawListNan32 = Crypto.HexDecodeBytes("0a05010100c0ff");
+    let rawListNan64 = Crypto.HexDecodeBytes("120901010000000000f87f");
+    let rawEnumOverflow = Crypto.HexDecodeBytes("1a06018080808010");
+    if (codec.Decode_FixedBatch(shape32, 0, shape32.Len()).ok || codec.Decode_FixedBatch(shape64, 0, shape64.Len()).ok
+        || codec.Decode_FixedBatch(unpackedFixed, 0, unpackedFixed.Len()).ok
+        || codec.Decode_FixedBatch(rawListNan32, 0, rawListNan32.Len()).ok
+        || codec.Decode_FixedBatch(rawListNan64, 0, rawListNan64.Len()).ok
+        || codec.Decode_FixedBatch(rawEnumOverflow, 0, rawEnumOverflow.Len()).ok) { Panic("invalid fixed or enum list accepted"); }
+    let overFixedCount = Bytes.New(1033);
+    overFixedCount[0] = 10;
+    overFixedCount[1] = 134;
+    overFixedCount[2] = 8;
+    overFixedCount[3] = 129;
+    overFixedCount[4] = 2;
+    if (codec.Decode_FixedBatch(overFixedCount, 0, overFixedCount.Len()).ok) { Panic("257 exact fixed lanes must refuse"); }
+
+    let fixedGuard = Crypto.HexDecodeBytes("99aabb");
+    if (codec.Append_FixedBatch(fixedGuard, 0, fixedBatch) != -1
+        || Crypto.HexEncode(fixedGuard) != "99aabb") { Panic("short caller buffer mutated"); }
+    fixedListOut[0] = 99;
+    fixedSingles.Set(0, Math.Float32FromBits(2143289344));
+    if (codec.Append_FixedBatch(fixedListOut, 0, fixedBatch) != -1 || fixedListOut[0] != 99) { Panic("float32 NaN wrote output"); }
+    fixedSingles.Set(0, Math.Float32FromBits(0));
+    fixedDoubles.Set(0, Math.Float64FromBits(9221120237041090560));
+    if (codec.Append_FixedBatch(fixedListOut, 0, fixedBatch) != -1 || fixedListOut[0] != 99) { Panic("float64 NaN wrote output"); }
+    fixedDoubles.Clear();
+    fixedCodes.Clear();
+    while (fixedSingles.Len() < 255) { fixedSingles.Push(Math.Float32FromBits(0)); }
+    fixedCodes.Push(0);
+    fixedCodes.Push(42);
+    let fixedCountGuard = Bytes.New(2048);
+    fixedCountGuard[0] = 99;
+    if (codec.Append_FixedBatch(fixedCountGuard, 0, fixedBatch) != -1 || fixedCountGuard[0] != 99) { Panic("fixed and enum share total count"); }
+
     Io.Println("bytemsg233-ok");
 }
 "#).unwrap();

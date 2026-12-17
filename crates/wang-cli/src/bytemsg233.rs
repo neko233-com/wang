@@ -66,27 +66,34 @@ impl<'de> Deserialize<'de> for Json {
 }
 
 #[derive(Clone, Copy)]
-enum Repeated { Bool, Signed, Unsigned, Signed64, Unsigned64, Text, Bytes }
+enum Repeated { Bool, Signed, Unsigned, Signed64, Unsigned64, Text, Bytes, Float32, Float64, OpenEnum }
 
 impl Repeated {
-    fn parse(name: &str) -> Result<Self, &'static str> {
+    fn parse(name: &str, enums: &BTreeMap<String, i32>) -> Result<Self, &'static str> {
         match name.trim() {
             "bool" => Ok(Self::Bool), "int32" => Ok(Self::Signed), "uint32" => Ok(Self::Unsigned),
             "int64" => Ok(Self::Signed64), "uint64" => Ok(Self::Unsigned64),
             "string" => Ok(Self::Text), "bytes" => Ok(Self::Bytes),
-            _ => Err("unsupported ByteMsg233 list item; expected bool, int32, uint32, int64, uint64, string, or bytes"),
+            "float32" => Ok(Self::Float32), "float64" => Ok(Self::Float64),
+            other if enums.contains_key(other) => Ok(Self::OpenEnum),
+            _ => Err("unsupported ByteMsg233 list item; expected bool, integer, float, string, bytes, or a declared open enum"),
         }
     }
 
     fn ty(self) -> &'static str {
         match self {
-            Self::Bool => "List<bool>", Self::Signed => "List<int32>", Self::Unsigned => "List<uint32>",
+            Self::Bool => "List<bool>", Self::Signed | Self::OpenEnum => "List<int32>", Self::Unsigned => "List<uint32>",
             Self::Signed64 => "List<int64>", Self::Unsigned64 => "List<uint64>",
             Self::Text => "List<string>", Self::Bytes => "List<bytes>",
+            Self::Float32 => "List<float32>", Self::Float64 => "List<float64>",
         }
     }
 
     fn is_delimited(self) -> bool { matches!(self, Self::Text | Self::Bytes) }
+
+    fn fixed(self) -> Option<(u8, u8)> {
+        match self { Self::Float32 => Some((32, 4)), Self::Float64 => Some((64, 8)), _ => None }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -95,7 +102,7 @@ enum Kind { Bool, Signed, OpenEnum(i32), Unsigned, Signed64, Unsigned64, Float32
 impl Kind {
     fn parse(name: String, enums: &BTreeMap<String, i32>, messages: &[String]) -> Result<Self, &'static str> {
         if let Some(inner) = name.strip_prefix("list<").and_then(|rest| rest.strip_suffix('>')) {
-            return Repeated::parse(inner).map(Self::List);
+            return Repeated::parse(inner, enums).map(Self::List);
         }
         if let Some(inner) = name.strip_prefix("map<").and_then(|rest| rest.strip_suffix('>')) {
             let (key, value) = inner.split_once(',').ok_or("expected ByteMsg233 map key and value types")?;
@@ -207,7 +214,7 @@ fn field(name: String, value: Json, enums: &BTreeMap<String, i32>, messages: &[S
                         if kind.is_some() { return Err("field cannot combine type, list, or map declarations"); }
                         kind = Some(match key.as_str() {
                             "map" => structured_map(value)?,
-                            "list" => Kind::List(Repeated::parse(&name_value(value)?)?),
+                            "list" => Kind::List(Repeated::parse(&name_value(value)?, enums)?),
                             _ => Kind::parse(name_value(value)?, enums, messages)?,
                         });
                     }
@@ -444,6 +451,11 @@ fn generate_append(out: &mut String, append: &str, name: &str, fields: &[Field],
             writeln!(out, "    let bmsg_list_{i} = {field};\n    let bmsg_n_{i} = bmsg_list_{i}.Len();\n    if (bmsg_n_{i} > {MAX_COLLECTION_ITEMS} - bmsg_total_items) {{ return -1; }}\n    bmsg_total_items += bmsg_n_{i};\n    var bmsg_body_{i} = bmsg_width(bmsg_n_{i} as uint64);").unwrap();
             if matches!(item, Repeated::Bool) {
                 writeln!(out, "    bmsg_body_{i} += bmsg_n_{i};").unwrap();
+            } else if let Some((bits, width)) = item.fixed() {
+                // Every list entry is present. Preserve signed zero and
+                // infinity, but refuse NaN before any caller-buffer writes.
+                let header = f.tag * 8 + 2;
+                writeln!(out, "    bmsg_body_{i} += bmsg_n_{i} * {width};\n    if (bmsg_n_{i} != 0 && bmsg_body_{i} + bmsg_width({header} as uint64) + bmsg_width(bmsg_body_{i} as uint64) > 16384 - size) {{ return -1; }}\n    let bmsg_fixed_{i}: List<uint{bits}> = List.New();\n    var j_{i}: int32 = 0;\n    while (j_{i} < bmsg_n_{i}) {{\n        let raw = Math.Float{bits}ToBits(bmsg_list_{i}.Get(j_{i}));\n        if (bmsg_nan{bits}(raw)) {{ return -1; }}\n        bmsg_fixed_{i}.Push(raw);\n        j_{i} += 1;\n    }}").unwrap();
             } else if item.is_delimited() {
                 // Charge the complete field's byte budget before capturing each
                 // item. Blob elements can alias the caller's output or siblings.
@@ -456,7 +468,7 @@ fn generate_append(out: &mut String, append: &str, name: &str, fields: &[Field],
                 writeln!(out, "    let bmsg_payloads_{i}: List<bytes> = List.New();\n    var j_{i}: int32 = 0;\n    while (j_{i} < bmsg_n_{i}) {{\n        let left = 16384 - size - bmsg_body_{i};\n        if (left < 1) {{ return -1; }}\n        let item = bmsg_list_{i}.Get(j_{i});\n        let len = {measure};\n        if (len < 0 || len >= left) {{ return -1; }}\n        let new_body = bmsg_body_{i} + bmsg_width(len as uint64) + len;\n        if (new_body + bmsg_width({header} as uint64) + bmsg_width(new_body as uint64) > 16384 - size) {{ return -1; }}\n        bmsg_body_{i} = new_body;\n        let captured = {capture};\n{validate}        bmsg_payloads_{i}.Push(captured);\n        j_{i} += 1;\n    }}").unwrap();
             } else {
                 let width = match item {
-                    Repeated::Signed => format!("bmsg_width(bmsg_zigzag(bmsg_list_{i}.Get(j)))"),
+                    Repeated::Signed | Repeated::OpenEnum => format!("bmsg_width(bmsg_zigzag(bmsg_list_{i}.Get(j)))"),
                     Repeated::Signed64 => format!("bmsg_zigzag64_width(bmsg_list_{i}.Get(j))"),
                     _ => format!("bmsg_width(bmsg_list_{i}.Get(j) as uint64)"),
                 };
@@ -503,7 +515,9 @@ fn generate_append(out: &mut String, append: &str, name: &str, fields: &[Field],
             let value = format!("bmsg_list_{i}.Get(j)");
             let write_item = match item {
                 Repeated::Bool => format!("            pos += binary.put_uvarint(data, pos, bmsg_bool_word({value}));\n"),
-                Repeated::Signed => format!("            pos += binary.put_uvarint(data, pos, bmsg_zigzag({value}));\n"),
+                Repeated::Signed | Repeated::OpenEnum => format!("            pos += binary.put_uvarint(data, pos, bmsg_zigzag({value}));\n"),
+                Repeated::Float32 => format!("            binary.write_le(data, pos, 4, bmsg_fixed_{i}.Get(j) as int64);\n            pos += 4;\n"),
+                Repeated::Float64 => format!("            binary.write_uint64_le(data, pos, bmsg_fixed_{i}.Get(j));\n            pos += 8;\n"),
                 Repeated::Unsigned => format!("            pos += binary.put_uvarint(data, pos, {value} as uint64);\n"),
                 Repeated::Signed64 => format!("            pos += binary.put_varint(data, pos, {value});\n"),
                 Repeated::Unsigned64 => format!("            pos += binary.put_uvarint(data, pos, {value});\n"),
@@ -619,7 +633,14 @@ fn generate_message(out: &mut String, message: &Message, named: bool, all: &[Mes
             continue;
         }
         if let Kind::List(item) = f.kind {
-            let read_item = if item.is_delimited() {
+            let fixed_window = item.fixed().map_or_else(String::new, |(_, width)|
+                format!("            if (sub_end - pos != count * {width}) {{ return {bad}(); }}\n")
+            );
+            let read_item = if let Some((bits, width)) = item.fixed() {
+                let reader = if width == 4 { "binary.read_le(data, pos, 4) as uint32" }
+                    else { "binary.read_uint64_le(data, pos)" };
+                format!("                let raw = {reader};\n                if (bmsg_nan{bits}(raw)) {{ return {bad}(); }}\n                list.Push(Math.Float{bits}FromBits(raw));\n                pos += {width};\n")
+            } else if item.is_delimited() {
                 let push = if matches!(item, Repeated::Text) {
                     format!("                if (!Bytes.IsValidUtf8(payload)) {{ return {bad}(); }}\n                list.Push(payload.AsString());\n")
                 } else { "                list.Push(payload);\n".to_owned() };
@@ -627,18 +648,18 @@ fn generate_message(out: &mut String, message: &Message, named: bool, all: &[Mes
             } else {
                 let (reader, limit, value) = match item {
                     Repeated::Bool => ("read_uvarint_window", "", "item.value != 0"),
-                    Repeated::Signed => ("read_varint_window", " || item.value < -2147483648 || item.value > 2147483647", "item.value as int32"),
+                    Repeated::Signed | Repeated::OpenEnum => ("read_varint_window", " || item.value < -2147483648 || item.value > 2147483647", "item.value as int32"),
                     Repeated::Unsigned => ("read_uvarint_window", " || item.value > 4294967295", "item.value as uint32"),
                     Repeated::Signed64 => ("read_varint_window", "", "item.value"),
                     Repeated::Unsigned64 => ("read_uvarint_window", "", "item.value"),
-                    Repeated::Text | Repeated::Bytes => unreachable!("handled above"),
+                    Repeated::Text | Repeated::Bytes | Repeated::Float32 | Repeated::Float64 => unreachable!("handled above"),
                 };
                 format!("                let item = binary.{reader}(data, pos, sub_end - pos);\n                if (!item.ok{limit}) {{ return {bad}(); }}\n                pos += item.size;\n                list.Push({value});\n")
             };
             // Count and every item stay inside the proved child window. A
             // repeated occurrence replaces the previous list, as pinned Go
             // does; all occurrences share the same aggregate item budget.
-            writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != 2) {{ return {bad}(); }}\n            let span = binary.read_uvarint_window(data, pos, stop - pos);\n            if (!span.ok || span.value > ((stop - pos - span.size) as uint64)) {{ return {bad}(); }}\n            pos += span.size;\n            let sub_end = pos + (span.value as int32);\n            let items = binary.read_uvarint_window(data, pos, sub_end - pos);\n            if (!items.ok || items.value > (({MAX_COLLECTION_ITEMS} - bmsg_total_items) as uint64) || items.value > ((sub_end - pos - items.size) as uint64)) {{ return {bad}(); }}\n            pos += items.size;\n            let count = items.value as int32;\n            bmsg_total_items += count;\n            let list: {} = List.New();\n            var j: int32 = 0;\n            while (j < count) {{\n{read_item}                j += 1;\n            }}\n            if (pos != sub_end) {{ return {bad}(); }}\n            value.v_{} = list;", f.tag, item.ty(), f.name).unwrap();
+            writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != 2) {{ return {bad}(); }}\n            let span = binary.read_uvarint_window(data, pos, stop - pos);\n            if (!span.ok || span.value > ((stop - pos - span.size) as uint64)) {{ return {bad}(); }}\n            pos += span.size;\n            let sub_end = pos + (span.value as int32);\n            let items = binary.read_uvarint_window(data, pos, sub_end - pos);\n            if (!items.ok || items.value > (({MAX_COLLECTION_ITEMS} - bmsg_total_items) as uint64) || items.value > ((sub_end - pos - items.size) as uint64)) {{ return {bad}(); }}\n            pos += items.size;\n            let count = items.value as int32;\n            bmsg_total_items += count;\n{fixed_window}            let list: {} = List.New();\n            var j: int32 = 0;\n            while (j < count) {{\n{read_item}                j += 1;\n            }}\n            if (pos != sub_end) {{ return {bad}(); }}\n            value.v_{} = list;", f.tag, item.ty(), f.name).unwrap();
             continue;
         }
         if f.kind.is_delimited() {
