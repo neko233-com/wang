@@ -39,8 +39,7 @@ pub struct WangEngine {
     out_key: String,
     /// Cross-boundary container / instance handles.
     values: ValueRegistry,
-    /// Handle of the most recent container/obj result; 0 when the last result
-    /// was a scalar / void.
+    /// Live handle published by the most recent container/obj result, or 0.
     last_handle: WangValueHandle,
 }
 
@@ -458,7 +457,7 @@ impl WangEngine {
         WangStatus::Ok
     }
 
-    /// Handle for the most recent container/obj result; 0 when none.
+    /// Handle for the most recent published result, if it is still owned.
     pub fn result_handle(&self) -> WangValueHandle {
         self.last_handle
     }
@@ -503,7 +502,11 @@ impl WangEngine {
     }
 
     pub fn value_release(&mut self, handle: WangValueHandle) -> Result<(), WangStatus> {
-        self.values.release(handle)
+        self.values.release(handle)?;
+        if self.last_handle == handle {
+            self.last_handle = 0;
+        }
+        Ok(())
     }
 
     pub fn value_len(&self, handle: WangValueHandle) -> Result<usize, WangStatus> {
