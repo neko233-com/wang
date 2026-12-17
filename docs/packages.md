@@ -178,6 +178,27 @@ commit = "..."
 - 单个直接 Git 依赖按顺序更新时，引用非法、来源缺失、解析不到提交、上述标签冲突或检出校验失败会在写锁前退出，原锁字节不变。缓存可能已创建或获取过对象；这不是缓存回滚、并发更新、传递依赖事务或断电保护。
 - lock 只记录已解析依赖。实际使用 Git 的图在锁缺失时解析 Git 依赖并生成根锁；已存在而不可读、损坏或版本不受支持的锁并不等同于缺失。
 
+### Lock v2 and named cache migration
+
+New Git lock records carry selector = "head", "tag", or "branch". The
+existing tag field holds the name of either named selector. If both tag
+and branch are declared, the tag still takes precedence. Named cache
+slots use selector-v2-<digest>, keyed by origin, selector kind and name;
+a same-named tag and branch no longer share a checkout.
+
+V1 empty, path and default-HEAD locks remain readable. A v1 named pin
+does not establish its selector kind. Upgrade with wang get --update in
+the package that owns the lock. Application updates cannot rewrite
+declaring-package locks. Old named cache directories stay untouched
+and are never used as typed slots. Explicit update needs the trusted
+origin; offline queries do not create or migrate a typed checkout.
+With an installed typed slot, normal resolution restores the exact
+locally installed named commit without fetching. A fresh application
+lock can reuse the previously admitted detached tip of a warm slot. Its
+marker is bookkeeping in a trusted private cache, not a signature,
+publisher proof or cross-process lock. These named-slot protections
+do not change the legacy default-HEAD acquisition and cache behavior.
+
 ## 6. 匿名包与单文件模式
 
 无 `wang.toml` 时按以下顺序识别工程（`manifest.rs` 的 `Project::discover`）：
