@@ -1034,6 +1034,8 @@ enum ParkedJoin {
     Resumable(Box<crate::scheduler::ResumeJob>),
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     Ordinary(Box<crate::scheduler::ordinary_join::OrdinaryJoinJob>),
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    LinkedI32(Box<crate::scheduler::typed_child::ParentFrame>),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1043,6 +1045,8 @@ impl ParkedJoin {
             Self::Resumable(frame) => frame.registration_tail(),
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             Self::Ordinary(frame) => Some(frame.registration_tail()),
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Self::LinkedI32(frame) => Some(frame.registration_tail()),
         }
     }
 
@@ -1051,6 +1055,8 @@ impl ParkedJoin {
             Self::Resumable(frame) => frame.handoff_tail(),
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             Self::Ordinary(frame) => Some(frame.handoff_tail()),
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Self::LinkedI32(frame) => Some(frame.handoff_tail()),
         }
     }
 
@@ -1059,6 +1065,8 @@ impl ParkedJoin {
             Self::Resumable(frame) => frame.ready(result),
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             Self::Ordinary(frame) => frame.ready(result),
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Self::LinkedI32(_) => unreachable!("only the original retired child can deliver this frame"),
         }
     }
 
@@ -1067,6 +1075,8 @@ impl ParkedJoin {
             Self::Resumable(frame) => frame.discard(failed),
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             Self::Ordinary(frame) => frame.discard(failed),
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Self::LinkedI32(_) => unreachable!("only the original retired child can deliver this frame"),
         }
     }
 }
@@ -1135,8 +1145,38 @@ pub(crate) struct ResumeRegistration {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ResumeRegistration {
+    #[cfg(not(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
     fn claim(&self) -> Option<ParkedRegistration> {
         let frame = self.frame.lock().expect("resume frame poisoned").take();
+        if frame.is_some() {
+            let removed = {
+                let mut index = dormant_resumes().lock().expect("dormant index poisoned");
+                if index.get(&self.id).is_some_and(|link| std::ptr::eq(Arc::as_ptr(link), self)) {
+                    index.remove(&self.id)
+                } else {
+                    None
+                }
+            };
+            drop(removed);
+        }
+        frame
+    }
+
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn claim(&self) -> Option<ParkedRegistration> {
+        self.claim_if(|parked| match &parked.frame {
+            #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            ParkedJoin::LinkedI32(_) => false, // Only a retired child may release this parent.
+            _ => true,
+        })
+    }
+
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn claim_if(&self, matches_frame: impl FnOnce(&ParkedRegistration) -> bool) -> Option<ParkedRegistration> {
+        let frame = {
+            let mut frame = self.frame.lock().expect("resume frame poisoned");
+            if frame.as_ref().is_some_and(matches_frame) { frame.take() } else { None }
+        };
         if frame.is_some() {
             let removed = {
                 let mut index = dormant_resumes().lock().expect("dormant index poisoned");
@@ -1164,6 +1204,19 @@ impl ResumeRegistration {
             }
             drop(tail);
         }
+    }
+
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn deliver_linked_i32(&self, packet: typed_result::LinkedI32Packet) {
+        let child = packet.child();
+        let Some(parked) = self.claim_if(|parked| matches!(&parked.frame,
+            ParkedJoin::LinkedI32(frame) if frame.child() == child))
+        else { return; }; // Wrong, cancelled or replayed packet owns no frame.
+        let ParkedJoin::LinkedI32(frame) = parked.frame else { unreachable!() };
+        let tail = frame.handoff_tail();
+        frame.retired_child_claimed();
+        drop(tail);
+        frame.deliver(packet.outcome());
     }
 
     pub(crate) fn cancel_for_scope(&self) {
@@ -1198,6 +1251,11 @@ impl ResumeRegistration {
             drop(tail);
         }
     }
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn probe_linked_dormant(id: i64) -> bool {
+    dormant_resumes().lock().expect("dormant index poisoned").contains_key(&id)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1279,6 +1337,34 @@ pub(crate) fn pending_ordinary_join_target(
     Some(OrdinaryJoinTarget { slot, fresh_owned: required_owner.is_some() })
 }
 
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn park_linked_i32(
+    frame: Box<crate::scheduler::typed_child::ParentFrame>,
+) -> Result<Arc<ResumeRegistration>, Arc<ResumeRegistration>> {
+    let (id, cancel) = frame.registration_identity();
+    let tail = frame.registration_tail();
+    let registration = Arc::new(ResumeRegistration {
+        id, cancel, target: std::sync::Weak::new(),
+        frame: Mutex::new(Some(ParkedRegistration { frame: ParkedJoin::LinkedI32(frame), ordinary_pin: None })),
+    });
+    tail.publish_dormant(&registration);
+    // Only the child's after-retirement callback claims this frame. A close
+    // or Cancel flag inherited by that child suppresses the parent's suffix
+    // but never lets the parent publish before the linked count retires.
+    let vacant = {
+        use std::collections::hash_map::Entry;
+        let mut index = dormant_resumes().lock().expect("dormant index poisoned");
+        match index.entry(id) {
+            Entry::Vacant(entry) => { entry.insert(Arc::clone(&registration)); true }
+            Entry::Occupied(_) => false,
+        }
+    };
+    drop(tail);
+    // Even an invariant failure returns ownership so the real child offer
+    // can be refused/retired before its original parent is finished.
+    if vacant { Ok(registration) } else { Err(registration) }
+}
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) fn register_ordinary_join(
     target: OrdinaryJoinTarget, frame: Box<crate::scheduler::ordinary_join::OrdinaryJoinJob>,
@@ -1304,6 +1390,8 @@ fn register_join_wait(
     let observation = match &frame {
         ParkedJoin::Ordinary(frame) => frame.observation().cloned(),
         ParkedJoin::Resumable(_) => None,
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        ParkedJoin::LinkedI32(_) => None, // Never reaches raw owner registration.
     };
     let registering = frame.registration_tail();
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

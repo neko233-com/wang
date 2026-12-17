@@ -69,6 +69,8 @@ struct Active {
     wake: Option<closing::Wake>,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     frame_deadline_reserved: bool,
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    linked_i32_offered: bool,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     join_observation: Option<Arc<JoinAttempt>>,
 }
@@ -343,6 +345,36 @@ impl Authority {
         self.ledger.clone()
     }
 
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn reserve_linked_i32(&self, id: i64, flag: &crate::builtins::TaskCancellation)
+        -> Option<LinkedI32Reservation>
+    {
+        if !self.owns_worker_scope_signal(id, flag) || flag.is_cancelled() {
+            return None;
+        }
+        let mut state = self.ledger.0.lock().ok()?;
+        if state.closing { return None; }
+        let next = state.reserved.checked_add(1)?;
+        let row = state.live.get_mut(&id)?;
+        if row.route != Route::Ordinary || row.dispatch != Dispatch::Running
+            || row.body_retired || row.terminal.is_some() || row.linked_i32_offered
+        {
+            return None;
+        }
+        row.linked_i32_offered = true; // Never clear on failure or after resume.
+        state.reserved = next;
+        Some(LinkedI32Reservation {
+            parent: id,
+            reserved: Reservation { ledger: Some(self.ledger.clone()), origin: self.origin },
+        })
+    }
+
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn fixture_linked_ledger(&self) -> Arc<Ledger> {
+        assert_eq!(self.origin, Origin::Entry);
+        self.ledger.clone()
+    }
+
     pub(crate) fn reserve(&self) -> Option<Reservation> {
         let mut state = self.ledger.0.lock().expect("ordinary ownership ledger");
         if state.closing {
@@ -361,6 +393,19 @@ impl Authority {
             ledger: Some(self.ledger.clone()),
             origin: self.origin,
         })
+    }
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) struct LinkedI32Reservation {
+    parent: i64,
+    reserved: Reservation,
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl LinkedI32Reservation {
+    pub(crate) fn take(self) -> (i64, Reservation) {
+        (self.parent, self.reserved)
     }
 }
 
@@ -409,6 +454,8 @@ impl Reservation {
                 wake: None,
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 frame_deadline_reserved: false,
+                #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                linked_i32_offered: false,
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 join_observation: None,
             });

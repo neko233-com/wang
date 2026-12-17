@@ -348,6 +348,121 @@ impl Drop for CompletionSubscription {
     }
 }
 
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod linked_i32_fixture {
+    use super::*;
+
+    /// The separately admitted worker-to-worker I32 route has no numeric public
+    /// observer and cannot call the stock root reservation/subscription entry.
+    pub(crate) struct LinkedI32Producer { id: i64, slot: Arc<TaskSlot> }
+    pub(crate) struct LinkedI32Published(LinkedI32Producer);
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(crate) enum LinkedI32Exit { Value(i32), Cancelled, Failed, Refused }
+
+    pub(crate) struct LinkedI32Packet {
+        child: i64,
+        outcome: LinkedI32Exit,
+    }
+
+    impl LinkedI32Packet {
+        pub(crate) fn child(&self) -> i64 { self.child }
+        pub(crate) fn outcome(self) -> LinkedI32Exit { self.outcome }
+    }
+
+    pub(crate) fn reserve_linked_i32(
+        original_cancel: &Arc<TaskCancellation>, scheduler: u64,
+        offer: crate::scheduler::ordinary_ownership::LinkedI32Reservation,
+    ) -> Option<(i64, Arc<TaskCancellation>, crate::scheduler::ordinary_ownership::BodyReceipt, LinkedI32Producer)> {
+        use crate::scheduler::ordinary_ownership::Route;
+        let (parent_id, reserved) = offer.take();
+        let id = next_task_id();
+        if id <= 0 || id == parent_id { return None; }
+        let scope = reserved.close_signal();
+        let parent = task_record(parent_id)?;
+        if !parent.producer_only || parent.scheduler != scheduler
+            || !parent.scope_close.as_ref().is_some_and(|ours| std::sync::Weak::ptr_eq(ours, &scope))
+        {
+            return None;
+        }
+        {
+            let mut state = parent.state.lock().ok()?;
+            if state.parent.is_some() || state.terminal.is_some() || state.body_finished
+                || state.ordinary_terminal.is_none() || state.children != 0
+                || !state.active_cancel.as_ref().is_some_and(|a| Arc::ptr_eq(a, original_cancel))
+                || original_cancel.is_cancelled()
+            {
+                return None;
+            }
+            state.children = state.children.checked_add(1)?;
+        }
+        // No refused/early return path between owning the linked count and an
+        // actual child slot bound to that count; no awaits, waits or caller token.
+        let linked = LinkedTaskParent { id: parent_id, slot: parent, cancel: Arc::clone(original_cancel) };
+        let (body, terminal) = reserved.bind(id, Some(parent_id), Route::Ordinary);
+        let (slot, cancel) = task_slot_parts(None, Some(linked), scheduler, Some(terminal), Some(scope), true);
+        let previous = task_table().lock().expect("private linked Task index").insert(id, Arc::clone(&slot));
+        assert!(previous.is_none(), "unique private Task id");
+        Some((id, cancel, body, LinkedI32Producer { id, slot }))
+    }
+
+    impl LinkedI32Producer {
+        pub(crate) fn publish(self, exit: LinkedI32Exit) -> LinkedI32Published {
+            let (value, body_exit) = match exit {
+                LinkedI32Exit::Value(value) => (Some(TaskValue::I32(value)), TaskBodyExit::Completed),
+                LinkedI32Exit::Cancelled => (None, TaskBodyExit::Completed),
+                LinkedI32Exit::Failed | LinkedI32Exit::Refused => (None, TaskBodyExit::Refused),
+            };
+            // A genuine hard failure uses the unmasked Failed transition. This
+            // differs from treating an error string as compliant cancellation.
+            task_finish_slot_with_body(Some(self.id), Some(Arc::clone(&self.slot)),
+                value, body_exit, |_, _| {});
+            LinkedI32Published(self)
+        }
+    }
+
+    impl LinkedI32Published {
+        /// Called exactly once, after the child payload, ticket and BodyReceipt
+        /// have retired. The legacy no-parent registry removal is left untouched.
+        pub(crate) fn after_worker_retired(self) -> LinkedI32Packet {
+            let LinkedI32Producer { id, slot } = self.0;
+            let real = {
+                let state = slot.state.lock().expect("retired private linked Task");
+                match (state.terminal, state.return_value.as_ref()) {
+                    (Some(TaskOutcome::Completed), Some(TaskValue::I32(n))) => LinkedI32Exit::Value(*n),
+                    (Some(TaskOutcome::Cancelled), None) => LinkedI32Exit::Cancelled,
+                    _ => LinkedI32Exit::Failed,
+                }
+            };
+            let removed = {
+                use std::collections::hash_map::Entry;
+                let mut table = task_table().lock().expect("private linked Task index");
+                match table.entry(id) {
+                    Entry::Occupied(entry) if Arc::ptr_eq(entry.get(), &slot) => Some(entry.remove()),
+                    _ => None,
+                }
+            };
+            let outcome = if removed.is_some() { real } else { LinkedI32Exit::Failed };
+            drop((removed, slot));
+            LinkedI32Packet { child: id, outcome }
+        }
+    }
+
+    #[cfg(test)]
+    impl CompletionSubscription {
+        pub(crate) fn cancel_linked_parent_fixture(&self, root: RootThread, scheduler: u64) -> bool {
+            root.is_current() && self.slot.scheduler == scheduler && task_cancel_slot(&self.slot)
+        }
+    }
+
+
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) use linked_i32_fixture::{
+    LinkedI32Exit, LinkedI32Packet, LinkedI32Producer, reserve_linked_i32,
+};
+
 pub(crate) fn reserve(
     owner: RootThread, scheduler: u64,
     reservation: crate::scheduler::ordinary_ownership::Reservation,
