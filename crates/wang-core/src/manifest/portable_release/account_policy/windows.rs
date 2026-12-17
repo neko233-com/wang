@@ -12,7 +12,7 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{GetLastError, LocalFree, ERROR_NO_TOKEN},
+    Foundation::{GetLastError, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_NO_TOKEN},
     Security::{
         GetSecurityDescriptorControl, GetSecurityDescriptorLength, GetTokenInformation,
         IsValidSecurityDescriptor, TokenUser, TOKEN_QUERY, TOKEN_USER,
@@ -263,7 +263,11 @@ impl Held {
         let file = File::options().read(true).share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | if is_dir { FILE_FLAG_BACKUP_SEMANTICS } else { 0 })
             .open(&path).map_err(|_| DENIED)?;
-        let id = identity(&file, is_dir)?;
+        Self::from_file(path, role, owner, file)
+    }
+
+    fn from_file(path: PathBuf, role: Role, owner: &[u8], file: File) -> Result<Self> {
+        let id = identity(&file, !matches!(role, Role::PolicySlot))?;
         let real = physical(&file)?;
         check_acl(&file, owner, role)?;
         Ok(Self { path, real, file, id, role })
@@ -289,17 +293,15 @@ fn slot_name(route: &GitModuleRoute) -> String {
     format!("{}.approval", hex::encode(hash.finalize()))
 }
 
-/// One original no-write/delete-share file handle and its exact non-
-/// redirectable ancestor lineage, never a path or digest supplied by a bundle.
-pub(super) struct HeldPolicySlot {
+/// Protected existing per-account directory, verified independently of
+/// any selected release. Neither caller path nor store settings are inputs.
+struct HeldPolicyRoot {
     owner: Vec<u8>,
     ancestors: Vec<Held>,
-    slot: Held,
-    route: GitModuleRoute,
 }
 
-impl HeldPolicySlot {
-    pub(super) fn open(route: &GitModuleRoute) -> Result<Self> {
+impl HeldPolicyRoot {
+    fn open() -> Result<Self> {
         let owner = operator_sid()?;
         let known = fixed_known_folder()?;
         let mut path = PathBuf::from(OsString::from_wide(&[92, 92, 63, 92, known.drive, 58, 92]));
@@ -318,36 +320,96 @@ impl HeldPolicySlot {
             if held.id.volume != volume || held.real != parent.real.join(&name) { return Err(DENIED); }
             ancestors.push(held);
         }
-        let name = slot_name(route);
-        let slot = Held::open(path.join(&name), Role::PolicySlot, &owner)?;
-        if slot.id.volume != volume || slot.real != ancestors.last().ok_or(DENIED)?.real.join(name) {
-            return Err(DENIED);
-        }
-        let result = Self { owner, ancestors, slot, route: route.clone() };
+        let result = Self { owner, ancestors };
         result.recheck()?;
         Ok(result)
     }
 
+    fn directory(&self) -> Result<&Held> { self.ancestors.last().ok_or(DENIED) }
+
     fn recheck(&self) -> Result<()> {
         if operator_sid()? != self.owner { return Err(DENIED); }
         for dir in &self.ancestors { dir.recheck(&self.owner)?; }
-        self.slot.recheck(&self.owner)
+        Ok(())
+    }
+
+    /// Only a literal kernel FILE_NOT_FOUND under the reread parent admits
+    /// absence. An unsafe entry, sharing refusal or missing parent is denial.
+    fn try_slot(&self, route: &GitModuleRoute) -> Result<Option<Held>> {
+        self.recheck()?;
+        let root = self.directory()?;
+        let name = slot_name(route);
+        let path = root.path.join(&name);
+        let file = match File::options().read(true).share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)
+        {
+            Ok(file) => file,
+            Err(error) if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => {
+                self.recheck()?;
+                return Ok(None);
+            }
+            Err(_) => return Err(DENIED),
+        };
+        let slot = Held::from_file(path, Role::PolicySlot, &self.owner, file)?;
+        if slot.id.volume != root.id.volume || slot.real != root.real.join(name) { return Err(DENIED); }
+        self.recheck()?;
+        Ok(Some(slot))
+    }
+}
+
+fn read_row(handle: &File) -> Result<Vec<u8>> {
+    let mut file = handle;
+    let expected = file.metadata().map_err(|_| DENIED)?.len();
+    if expected == 0 || expected > MAX_SLOT as u64 { return Err(DENIED); }
+    file.seek(SeekFrom::Start(0)).map_err(|_| DENIED)?;
+    let mut bytes = Vec::new();
+    (&mut file).take(MAX_SLOT as u64 + 1).read_to_end(&mut bytes).map_err(|_| DENIED)?;
+    if bytes.len() as u64 != expected || file.metadata().map_err(|_| DENIED)?.len() != expected {
+        return Err(DENIED);
+    }
+    Ok(bytes)
+}
+
+/// One original no-write/delete-share file handle and its exact
+/// nonredirectable account lineage, never caller-supplied authority.
+pub(super) struct HeldPolicySlot {
+    root: HeldPolicyRoot,
+    slot: Held,
+    route: GitModuleRoute,
+}
+
+impl HeldPolicySlot {
+    pub(super) fn open(route: &GitModuleRoute) -> Result<Self> {
+        let root = HeldPolicyRoot::open()?;
+        let slot = root.try_slot(route)?.ok_or(DENIED)?;
+        Ok(Self { root, slot, route: route.clone() })
+    }
+
+    fn recheck(&self) -> Result<()> {
+        self.root.recheck()?;
+        self.slot.recheck(&self.root.owner)
     }
 
     pub(super) fn route(&self) -> &GitModuleRoute { &self.route }
 
     pub(super) fn read(&self) -> Result<Vec<u8>> {
         self.recheck()?;
-        let mut file = &self.slot.file;
-        let expected = file.metadata().map_err(|_| DENIED)?.len();
-        if expected == 0 || expected > MAX_SLOT as u64 { return Err(DENIED); }
-        file.seek(SeekFrom::Start(0)).map_err(|_| DENIED)?;
-        let mut bytes = Vec::new();
-        (&mut file).take(MAX_SLOT as u64 + 1).read_to_end(&mut bytes).map_err(|_| DENIED)?;
-        if bytes.len() as u64 != expected || file.metadata().map_err(|_| DENIED)?.len() != expected {
-            return Err(DENIED);
-        }
+        let bytes = read_row(&self.slot.file)?;
         self.recheck()?;
         Ok(bytes)
     }
+}
+
+mod console;
+mod writer;
+
+pub(super) fn confirm_from_attached_console(
+) -> std::result::Result<super::ConfirmedOperatorApproval, super::ModuleTrustError> {
+    console::confirm()
+}
+
+pub(super) fn write_confirmed(
+    approval: super::ConfirmedOperatorApproval,
+) -> std::result::Result<super::AccountApprovalWrite, super::AccountApprovalWriteRefusal> {
+    writer::write_confirmed(approval)
 }

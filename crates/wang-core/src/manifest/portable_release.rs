@@ -303,6 +303,8 @@ pub(crate) mod account_policy;
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod activation_lock;
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) mod offline_input;
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod offline_store;
 
 #[cfg(test)]

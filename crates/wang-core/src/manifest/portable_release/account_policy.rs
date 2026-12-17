@@ -92,6 +92,76 @@ impl AccountPolicyLease {
     }
 }
 
+/// A deliberate authorization from the dedicated attached-console role.
+/// No bundle, approval read, locator, digest helper or import receipt can
+/// create it. It carries the exact Windows TokenUser observed at confirmation.
+pub(crate) struct ConfirmedOperatorApproval {
+    route: GitModuleRoute,
+    release_sha256: [u8; 32],
+    operator_sid: Vec<u8>,
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AccountApprovalWrite { Recorded, AlreadyExact }
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AccountApprovalWriteRefusal { Refused, ConflictingApproval, Unconfirmed }
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+fn canonical_approval_row(
+    approval: &ConfirmedOperatorApproval,
+) -> Result<Vec<u8>, AccountApprovalWriteRefusal> {
+    let route = &approval.route;
+    let raw = format!("{HEADER}{}\t{}\t{}\t{}\t{}\n", route.origin().as_str(),
+        route.subdir(), route.module(), route.version(), hex::encode(approval.release_sha256));
+    let bytes = raw.into_bytes();
+    if bytes.len() > 2048 { return Err(AccountApprovalWriteRefusal::Refused); }
+    let rows = PolicyRows::parse(&bytes).map_err(|_| AccountApprovalWriteRefusal::Refused)?;
+    if rows.0.len() != 1 || rows.get(route).ok() != Some(approval.release_sha256) {
+        return Err(AccountApprovalWriteRefusal::Refused);
+    }
+    Ok(bytes)
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn write_confirmed_operator_approval(
+    approval: ConfirmedOperatorApproval,
+) -> Result<AccountApprovalWrite, AccountApprovalWriteRefusal> {
+    windows::write_confirmed(approval)
+}
+
+/// Only the zero-argument, attached-console path may ask to record an
+/// approval. No project, bundle, caller-provided digest or environment
+/// override enters this public boundary.
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModuleTrustOutcome { Recorded, AlreadyExact }
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModuleTrustError {
+    AttachedConsoleRequired,
+    Cancelled,
+    InputRefused,
+    AccountPolicyRefused,
+    ConflictingApproval,
+    Unconfirmed,
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub fn approve_module_from_attached_console() -> Result<ModuleTrustOutcome, ModuleTrustError> {
+    let approval = windows::confirm_from_attached_console()?;
+    match write_confirmed_operator_approval(approval) {
+        Ok(AccountApprovalWrite::Recorded) => Ok(ModuleTrustOutcome::Recorded),
+        Ok(AccountApprovalWrite::AlreadyExact) => Ok(ModuleTrustOutcome::AlreadyExact),
+        Err(AccountApprovalWriteRefusal::Refused) => Err(ModuleTrustError::AccountPolicyRefused),
+        Err(AccountApprovalWriteRefusal::ConflictingApproval) => Err(ModuleTrustError::ConflictingApproval),
+        Err(AccountApprovalWriteRefusal::Unconfirmed) => Err(ModuleTrustError::Unconfirmed),
+    }
+}
+
 /// A bounded snapshot from the held account-policy session. Neither this
 /// value nor its lease has a raw production constructor. Keeping the read
 /// private also prevents interpreting arbitrary parsed rows as a capability.

@@ -15,6 +15,8 @@ const MAX_HEADER: usize = 10 + MAX_FILES * (2 + MAX_PATH + 8 + 32);
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_CONTENT_BYTES: u64 = 64 * 1024 * 1024;
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) const MAX_BUNDLE_BYTES: u64 = MAX_HEADER as u64 + MAX_CONTENT_BYTES;
 const MAX_DIRECTORIES: usize = 256;
 const BUFFER: usize = 64 * 1024;
 
@@ -139,7 +141,14 @@ impl ModuleTreeManifest {
         Ok(tree)
     }
 
-    fn read_header(input: &mut impl Read) -> io::Result<Self> {
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn payload_len(&self) -> u64 {
+        // Construction enforces the complete checked content byte budget.
+        self.files.iter().map(|entry| entry.len).sum()
+    }
+
+    /// Read one bounded canonical prefix, leaving the reader at payload.
+    pub(crate) fn read_header(input: &mut impl Read) -> io::Result<Self> {
         fn read<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]> {
             let mut bytes = [0u8; N];
             input.read_exact(&mut bytes)?;

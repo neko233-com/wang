@@ -34,6 +34,8 @@ mod private_symbol_build;
 mod native_test;
 mod package_graph;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod module_trust;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod resource_pack;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod resource_chunk_index;
@@ -140,6 +142,12 @@ enum Command {
     Symbols(inspect::Input),
     /// Inspect the checked local dependency graph and consumed lock hashes.
     PackageGraph(package_graph::Options),
+    /// Manage explicitly approved exact offline releases for this Windows account.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    Module {
+        #[command(subcommand)]
+        command: module_trust::Command,
+    },
     /// Plan declared local workspace dependencies without building or resolving packages.
     WorkspacePlan {
         /// Directory containing the exact wang.project.toml.
@@ -562,6 +570,8 @@ fn main() {
         Command::Layout { input, ty } => return inspect::query(input, inspect::View::Layout(ty)),
         Command::Symbols(input) => return inspect::query(input, inspect::View::Symbols),
         Command::PackageGraph(input) => return package_graph::run(input),
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        Command::Module { command } => exit(module_trust::run(command)),
         Command::WorkspacePlan { path, profile, changed } =>
             exit(workspace_plan::run(&path, profile.as_deref(), &changed)),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

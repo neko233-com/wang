@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 
 #[allow(dead_code)]
 pub(crate) mod portable_release;
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub use portable_release::account_policy::{
+    approve_module_from_attached_console, ModuleTrustError, ModuleTrustOutcome,
+};
 mod graph;
 pub(crate) use graph::{installed_application_root, installed_source_graph, SelectedPin, Selections};
 pub(crate) mod identity_lock;
