@@ -2899,13 +2899,14 @@ pub fn call_builtin<H: Host>(
             }
             // A dynamic spelling changes only which field is selected, not
             // the declaration that owns its permissions and physical slot.
-            let write = vm.project()
-                .and_then(|project| project.structs.get(&borrowed.key))
+            let project = vm.project()
+                .ok_or_else(|| err(module, span, "Reflect.FieldSet requires a known concrete class"))?;
+            let write = project.structs.get(&borrowed.key)
                 .filter(|def| def.type_params.is_empty())
                 .and_then(|def| crate::reflection::FieldWrite::resolve(def, &field))
                 .ok_or_else(|| err(module, span, "Reflect.FieldSet requires a known concrete class"))?;
             drop(borrowed);
-            write.apply(args).map_err(|message| err(module, span, message))
+            write.apply(project, args).map_err(|message| err(module, span, message))
         }
         "Sys.Exec" => sys_exec(&args, module, span),
         name if name.starts_with("Sys.Sync") => {

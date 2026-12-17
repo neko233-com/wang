@@ -32,7 +32,7 @@ pub(super) fn open_current() -> Option<impl Store> {
     for ancestor in base.ancestors().collect::<Vec<_>>().into_iter().rev() {
         guards.push(open_directory(ancestor)?);
     }
-    let directory = base.join("Wang.NativeObjectCache.v1");
+    let directory = base.join("Wang.NativeObjectCache.v2");
     match fs::create_dir(&directory) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}

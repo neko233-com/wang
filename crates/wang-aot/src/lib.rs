@@ -5554,6 +5554,9 @@ impl<'a> AotCompiler<'a> {
                         return Err(FieldWrite::explicit_only_error(field));
                     }
                     FieldWriteSlot::Writable { index, ty, .. } => {
+                        if matches!(ty, Type::Struct(_)) && &self.expr_type(args[2].id)? != ty {
+                            return Err(format!("AOT Reflect.FieldSet of `{ty}` needs the checked field type"));
+                        }
                         let slot = self.slot_from_value(builder, value, ty);
                         let index = builder.ins().iconst(types::I64, index as i64);
                         self.call_runtime(builder, self.runtime.obj_set, &[object, index, slot]);
@@ -5581,12 +5584,15 @@ impl<'a> AotCompiler<'a> {
                     return Err("inferred generic classes cannot be mutated through reflection".into());
                 }
                 if let Ok(idx) = self.struct_field_index(key, field) {
-                    // The legacy resolver can recover a concrete local
-                    // type. It cannot bypass a field excluded from reflection.
-                    if self.program.structs.get(key).and_then(|def| def.fields.get(idx))
-                        .is_some_and(|(_, ty, _)| ty.direct_inline_sum().is_some())
-                    {
-                        return Err(FieldWrite::explicit_only_error(field));
+                    // A recovered local spelling is not a checked write
+                    // plan for an explicit-only slot or a nominal reference.
+                    if let Some((_, ty, _)) = self.program.structs.get(key).and_then(|def| def.fields.get(idx)) {
+                        if ty.direct_inline_sum().is_some() {
+                            return Err(FieldWrite::explicit_only_error(field));
+                        }
+                        if matches!(ty, Type::Struct(_)) {
+                            return Err(format!("AOT Reflect.FieldSet of reference field `{field}` requires a checked typed field write"));
+                        }
                     }
                     let idx_v = builder.ins().iconst(types::I64, idx as i64);
                     self.call_runtime(builder, self.runtime.obj_set, &[obj, idx_v, slot]);
@@ -7503,6 +7509,12 @@ fn build_bin_impl(
 /// caller owns the stage and still verifies the product before publication.
 pub fn build_staged_win64_console(build: &Build, stage: &Path) -> Result<NativeBuild, AotError> {
     build_bin_impl_symbols(build, Some(stage), false, None, false, None, WindowsSubsystem::Console,
+        &BTreeSet::new(), None, private_symbols::Policy::Preserve, LinkRequirement::StagedWin64)
+}
+
+/// Same ordinary staged Win64 self-link contract as Console, with a GUI PE.
+pub fn build_staged_win64_app(build: &Build, stage: &Path) -> Result<NativeBuild, AotError> {
+    build_bin_impl_symbols(build, Some(stage), false, None, false, None, WindowsSubsystem::Gui,
         &BTreeSet::new(), None, private_symbols::Policy::Preserve, LinkRequirement::StagedWin64)
 }
 

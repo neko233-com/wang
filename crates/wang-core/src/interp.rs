@@ -3963,11 +3963,9 @@ impl<H: Host> Vm<H> {
             CallTarget::Builtin(name) => {
                 let values = self.eval_args(module, scopes, plan.operands())?;
                 if name == "Reflect.FieldSet" {
-                    if let Some(write) = crate::reflection::FieldWrite::bind(
-                        self.project.as_ref().expect("checked project"),
-                        plan.arguments(),
-                    ) {
-                        return write.apply(values).map_err(|error| RuntimeError::new(module, span, error));
+                    let project = self.project.as_ref().expect("checked project");
+                    if let Some(write) = crate::reflection::FieldWrite::bind(project, plan.arguments()) {
+                        return write.apply(project, values).map_err(|error| RuntimeError::new(module, span, error));
                     }
                 }
                 crate::builtins::call_builtin(self, name, values, module, span)

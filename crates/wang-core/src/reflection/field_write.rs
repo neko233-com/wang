@@ -64,21 +64,39 @@ impl<'a> FieldWrite<'a> {
         Self::resolve(project.structs.get(key)?, &super::literal(field)?)
     }
 
-    pub(crate) fn apply(self, values: Vec<Value>) -> Result<Value, String> {
+    // A direct class/interface slot denotes a non-null Wang reference,
+    // not any object with a similar display name, nor an untagged zero.
+    fn matches_nominal_reference(project: &CheckedProject, expected: &str, value: &Value) -> bool {
+        let Value::Obj(handle) = value else { return false; };
+        let Ok(actual) = handle.try_borrow() else { return false; };
+        let Some(definition) = project.structs.get(&actual.key).filter(|def|
+            !def.is_value && def.type_params.is_empty() && def.generic_instance.is_none())
+        else { return false; };
+        if project.structs.contains_key(expected) {
+            definition.key.as_str() == expected
+        } else {
+            project.interfaces.contains_key(expected)
+                && definition.implements.iter().any(|key| key.as_str() == expected)
+        }
+    }
+
+    pub(crate) fn apply(self, project: &CheckedProject, values: Vec<Value>) -> Result<Value, String> {
         let Ok([Value::Obj(handle), Value::Str(_), value]) = <[Value; 3]>::try_from(values) else {
             return Err("invalid checked Reflect.FieldSet operands".into());
         };
-        let mut object = handle.borrow_mut();
+        // Use shared inspection for both values. A valid interface argument
+        // can be the very object whose field is being updated.
+        let object = handle.borrow();
         if object.key != self.definition.key {
             return Err("Reflect.FieldSet receiver has a different nominal class".into());
         }
-        let (index, name) = match self.slot {
+        let (index, name, ty) = match self.slot {
             FieldWriteSlot::Missing => return Ok(Value::Bool(false)),
             FieldWriteSlot::Readonly(name) => return Err(format!("field `{name}` is readonly")),
             FieldWriteSlot::ExplicitOnly(name) => return Err(Self::explicit_only_error(name)),
-            FieldWriteSlot::Writable { index, name, .. } => (index, name),
+            FieldWriteSlot::Writable { index, name, ty } => (index, name, ty),
         };
-        let Some((actual, slot)) = object.fields.get_mut(index) else {
+        let Some((actual, _)) = object.fields.get(index) else {
             return Err(format!(
                 "the checked field `{name}` is not initialized on this object"
             ));
@@ -88,7 +106,15 @@ impl<'a> FieldWrite<'a> {
                 "the checked field `{name}` does not match the object layout"
             ));
         }
-        *slot = value;
+        if let Type::Struct(key) = ty {
+            if !Self::matches_nominal_reference(project, key, &value) {
+                return Err(format!("Reflect.FieldSet field `{name}` requires its declared non-null reference type `{ty}`"));
+            }
+        }
+        drop(object);
+        // The Rust VM object is thread-local and no guest code runs between
+        // the declared-slot check and this store.
+        handle.borrow_mut().fields[index].1 = value;
         Ok(Value::Bool(true))
     }
 }

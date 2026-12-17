@@ -4,5 +4,5 @@ An ordinary native build writes the object and image before preparing the pack m
 
 ## What Changes
 
-- Add a new, explicit local Win64 self-linked server publication route that commits a fresh output directory without replacement.
+- Publish explicit local Win64 self-linked Console/server or GUI/App generations to a fresh directory without replacement. The ordinary App route requires an explicit package directory.
 - Retain the default compiler, legacy and checked rebuild output behavior.

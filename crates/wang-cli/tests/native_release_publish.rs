@@ -1,4 +1,4 @@
-//! Two real Win64 native generations, no process executes either product.
+//! Ordinary Win64 Console publication and detached GUI generation rollback.
 #![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 
 #[allow(dead_code)]
@@ -10,10 +10,13 @@ use object::{Architecture, BinaryFormat, Object};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
+use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs};
+use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
 
 const MANIFEST: &str = "[package]\nname='terrain-release'\nversion='1.0.0'\nentry='main.wang'\n";
 const V1: &str = "fn main() { Io.Println(\"terrain generation 31\"); }\n";
@@ -35,7 +38,10 @@ impl Drop for Fixture {
             for leaf in PRODUCT { let _ = fs::remove_file(dir.join(leaf)); }
             let _ = fs::remove_dir(dir);
         }
-        for home in ["home-first", "home-occupied", "home-second"] {
+        for home in [
+            "home-first", "home-occupied", "home-second", "home-direct-file",
+            "home-broken", "home-launch-a", "home-launch-b", "home-relaunch-a",
+        ] {
             let _ = fs::remove_dir(self.0.join(home));
         }
         for leaf in ["wang.toml", "main.wang"] { let _ = fs::remove_file(self.0.join(leaf)); }
@@ -44,7 +50,7 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
-    fn publish(&self, tag: &str, leaf: &str, exit: i32) -> windows_job::Capture {
+    fn environment(&self, tag: &str) -> Vec<u16> {
         let home = self.0.join(format!("home-{tag}"));
         fs::create_dir(&home).unwrap();
         let system = PathBuf::from(env::var_os("SystemRoot").unwrap());
@@ -64,16 +70,36 @@ impl Fixture {
             environment.push(0);
         }
         environment.push(0);
-        let args = format!("build-bin . --publish-new --no-plugins -o {leaf}");
+        environment
+    }
+
+    fn publish(&self, tag: &str, args: &str, exit: i32) -> windows_job::Capture {
+        let environment = self.environment(tag);
         let mut image = windows_job::Image::new(Path::new(env!("CARGO_BIN_EXE_wang")));
         image.cwd = Some(&self.0);
-        image.tail = &args;
+        image.tail = args;
         image.environment = Some(&environment);
         let capture = image.capture(Some(Duration::from_secs(20))).unwrap();
         let stderr = String::from_utf8_lossy(&capture.stderr);
         assert!(capture.issues.is_empty(), "{tag}: {:?} {stderr}", capture.issues);
         assert_eq!(capture.status.as_ref().and_then(|s| s.code()), Some(exit), "{tag}: {stderr}");
         capture
+    }
+
+    fn run_app(&self, tag: &str, generation: &Path, stdout: &[u8]) {
+        let environment = self.environment(tag);
+        let executable = generation.join(PRODUCT[0]);
+        let mut image = windows_job::Image::new(&executable);
+        // No source or application siblings are sought in the workspace.
+        // The existing detached Windows Job sets exact inherited stdio and
+        // treats forced exit, missing EOF, or a nonempty Job as capture issues.
+        image.cwd = Some(generation);
+        image.environment = Some(&environment);
+        let capture = image.capture(Some(Duration::from_secs(5))).unwrap();
+        assert!(capture.issues.is_empty(), "{tag}: {:?}", capture.issues);
+        assert_eq!(capture.status.and_then(|s| s.code()), Some(0), "{tag}");
+        assert_eq!(capture.stdout, stdout, "{tag}");
+        assert!(capture.stderr.is_empty(), "{tag}: {:?}", capture.stderr);
     }
 }
 
@@ -82,6 +108,7 @@ struct Generation {
     image: Vec<u8>,
     object: Vec<u8>,
     pack: Vec<u8>,
+    files: [(u32, u32, u32); 3],
 }
 
 impl Generation {
@@ -89,16 +116,37 @@ impl Generation {
         let observed: BTreeSet<_> = fs::read_dir(path).unwrap()
             .map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(observed, BTreeSet::from(PRODUCT.map(OsString::from)));
-        let [image, object, pack] = PRODUCT.map(|name| fs::read(path.join(name)).unwrap());
-        Self { image, object, pack }
+        let [(image_id, image), (object_id, object), (pack_id, pack)] = PRODUCT.map(|name| {
+            const LIMIT: u64 = 2 * 1024 * 1024;
+            let file = fs::File::open(path.join(name)).unwrap();
+            let len = file.metadata().unwrap().len();
+            assert!((1..=LIMIT).contains(&len));
+            // SAFETY: Win32 fills the POD using the live File's borrowed handle.
+            let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+            assert_ne!(unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) }, 0);
+            assert_ne!((info.nFileIndexHigh, info.nFileIndexLow), (0, 0));
+            let id = (info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow);
+            let mut bytes = Vec::with_capacity(len as usize);
+            file.take(LIMIT + 1).read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes.len() as u64, len);
+            (id, bytes)
+        });
+        Self { image, object, pack, files: [image_id, object_id, pack_id] }
     }
 
-    fn validate(&self, marker: &[u8], other: &[u8]) {
+    fn validate(&self, mode: &str, marker: &[u8], other: &[u8]) {
         assert!(self.image.len() > 128 && &self.image[..2] == b"MZ");
         let pe = u32::from_le_bytes(self.image[60..64].try_into().unwrap()) as usize;
         assert!(pe >= 64 && pe <= self.image.len() - 26);
         assert_eq!(&self.image[pe..pe + 6], b"PE\0\0\x64\x86");
         assert_eq!(&self.image[pe + 24..pe + 26], b"\x0b\x02");
+        let parsed = object::read::pe::PeFile64::parse(&self.image[..]).unwrap();
+        assert_eq!(parsed.architecture(), Architecture::X86_64);
+        assert_eq!(parsed.kind(), object::ObjectKind::Executable);
+        assert_ne!(parsed.entry(), 0);
+        let subsystem = if mode == "app" { object::pe::IMAGE_SUBSYSTEM_WINDOWS_GUI }
+            else { object::pe::IMAGE_SUBSYSTEM_WINDOWS_CUI };
+        assert_eq!(parsed.nt_headers().optional_header.subsystem.get(object::LittleEndian), subsystem);
         let obj = object::File::parse(self.object.as_slice()).unwrap();
         assert_eq!(obj.format(), BinaryFormat::Coff);
         assert_eq!(obj.architecture(), Architecture::X86_64);
@@ -110,6 +158,7 @@ impl Generation {
         assert_eq!(report["format"], "wang-pack/1");
         assert_eq!(report["package"], "terrain-release");
         assert_eq!(report["source_files"], 1);
+        assert_eq!(report["mode"], mode);
         assert_eq!(report["target"], "bin-aot");
         let retained = &report["retention"];
         assert_eq!(retained["triple"], "x86_64-pc-windows-msvc");
@@ -130,24 +179,24 @@ fn native_publish_new_generations_are_complete_and_never_replace_the_previous_re
     fs::write(f.0.join("wang.toml"), MANIFEST).unwrap();
     fs::write(f.0.join("main.wang"), V1).unwrap();
 
-    let first = f.publish("first", "release-v1", 0);
+    let first = f.publish("first", "build-bin . --publish-new --no-plugins -o release-v1", 0);
     assert!(first.stderr.is_empty());
     assert!(String::from_utf8(first.stdout).unwrap().trim_end().ends_with("release-v1"));
     let observed = Generation::read(&old);
-    observed.validate(b"terrain generation 31", b"terrain generation 53");
+    observed.validate("server", b"terrain generation 31", b"terrain generation 53");
 
     fs::write(f.0.join("main.wang"), V2).unwrap();
-    let occupied = f.publish("occupied", "release-v1", 1);
+    let occupied = f.publish("occupied", "build-bin . --publish-new --no-plugins -o release-v1", 1);
     assert!(occupied.stdout.is_empty());
     assert!(String::from_utf8(occupied.stderr).unwrap().contains("E_NATIVE_PUBLISH_OCCUPIED"));
     assert_eq!(Generation::read(&old), observed);
     assert!(!new.exists());
 
-    let second = f.publish("second", "release-v2", 0);
+    let second = f.publish("second", "build-bin . --publish-new --no-plugins -o release-v2", 0);
     assert!(second.stderr.is_empty());
     assert!(String::from_utf8(second.stdout).unwrap().trim_end().ends_with("release-v2"));
     let updated = Generation::read(&new);
-    updated.validate(b"terrain generation 53", b"terrain generation 31");
+    updated.validate("server", b"terrain generation 53", b"terrain generation 31");
     assert_ne!(updated.image, observed.image);
     assert_ne!(updated.object, observed.object);
     assert_eq!(Generation::read(&old), observed);
@@ -156,4 +205,54 @@ fn native_publish_new_generations_are_complete_and_never_replace_the_previous_re
     }));
     assert!(["home-first", "home-occupied", "home-second"].into_iter()
         .all(|leaf| fs::read_dir(f.0.join(OsStr::new(leaf))).unwrap().next().is_none()));
+}
+
+#[test]
+fn native_publish_new_app_generations_are_gui_and_can_relaunch_the_original() {
+    let f = Fixture(support::exclusive_temp_dir("native-app-release"));
+    let old = f.0.join("release-v1");
+    let new = f.0.join("release-v2");
+    let source = f.0.join("main.wang");
+    fs::write(f.0.join("wang.toml"), MANIFEST).unwrap();
+    fs::write(&source, V1).unwrap();
+
+    let denied = f.publish("direct-file", "build-bin main.wang --mode app --publish-new --no-plugins -o release-v1", 1);
+    assert!(denied.stdout.is_empty());
+    assert!(String::from_utf8(denied.stderr).unwrap().contains("E_NATIVE_PUBLISH_OPTIONS"));
+    assert!(!old.exists());
+
+    let first = f.publish("first", "build-bin . --mode app --publish-new --no-plugins -o release-v1", 0);
+    assert!(first.stderr.is_empty());
+    assert!(String::from_utf8(first.stdout).unwrap().trim_end().ends_with("release-v1"));
+    let observed = Generation::read(&old);
+    observed.validate("app", b"terrain generation 31", b"terrain generation 53");
+    f.run_app("launch-a", &old, b"terrain generation 31\n");
+
+    fs::write(&source, "fn main( {\n").unwrap();
+    let broken = f.publish("broken", "build-bin . --mode app --publish-new --no-plugins -o release-v2", 1);
+    assert!(broken.stdout.is_empty() && !broken.stderr.is_empty());
+    assert!(!new.exists());
+    assert_eq!(Generation::read(&old), observed);
+
+    fs::write(&source, V2).unwrap();
+    let occupied = f.publish("occupied", "build-bin . --mode app --publish-new --no-plugins -o release-v1", 1);
+    assert!(occupied.stdout.is_empty());
+    assert!(String::from_utf8(occupied.stderr).unwrap().contains("E_NATIVE_PUBLISH_OCCUPIED"));
+    assert_eq!(Generation::read(&old), observed);
+    assert!(!new.exists());
+
+    let second = f.publish("second", "build-bin . --mode app --publish-new --no-plugins -o release-v2", 0);
+    assert!(second.stderr.is_empty());
+    assert!(String::from_utf8(second.stdout).unwrap().trim_end().ends_with("release-v2"));
+    let updated = Generation::read(&new);
+    updated.validate("app", b"terrain generation 53", b"terrain generation 31");
+    assert_ne!(updated.image, observed.image);
+    assert_ne!(updated.object, observed.object);
+    f.run_app("launch-b", &new, b"terrain generation 53\n");
+    f.run_app("relaunch-a", &old, b"terrain generation 31\n");
+    assert_eq!(Generation::read(&old), observed);
+    assert_eq!(Generation::read(&new), updated);
+    assert!(!fs::read_dir(&f.0).unwrap().any(|entry| {
+        entry.unwrap().file_name().to_string_lossy().starts_with(".wang-release-stage-")
+    }));
 }

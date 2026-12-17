@@ -26,11 +26,56 @@ changes still miss; the selected profile, source/import order and exact lock
 input are still bound. This caches one whole object, not individual modules
 or functions.
 
-The cache is one bounded slot under the OS-known Local AppData directory. It
-does not accept a cache path, shared entries, repo files, or imported objects.
-It uses user-scoped [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
-with an additional framed SHA-256 receipt and validates the object format.
-Arbitrary programs executing as the same OS user are outside the threat model.
-An unavailable cache or invalid, foreign, partial or oversized receipt is a
-miss, so normal native compilation still works. Changing projects can evict
-the previous entry. Hosted runtime object caching is separate.
+The V2 cache is a fixed four-entry table: two buckets with two ways each
+under the OS-known Local AppData directory. Bucket placement uses only a
+hash of the canonical checked package root and exact entry path, never a
+path supplied as cache configuration. A rebuild refreshes its root's own
+way before evicting any other root. A free or corrupt way is preferred to
+eviction; when the bucket fills, replacement is deterministic. Multiple
+project roots can therefore remain warm after a shared dependency edit: any requested root still gets a fresh
+whole-root check, but only changed or evicted entries regenerate native code.
+Resource files absent from the checked source closure do not affect the key.
+Placement never admits a hit: both the stable scope and the complete checked
+key above must match the authenticated entry, including roots with the same
+package name. Other variants of one root/entry may replace that root's way.
+
+Lookups probe at most two fixed names, not a directory sweep or an external
+index. The same user-scoped Windows DPAPI and framed SHA-256 checks protect
+each entry. The compiler validates the Win64 relocatable COFF and metadata;
+stages are bounded, exclusively created, synchronized and read back before a
+same-directory replacement. A nonblocking per-bucket writer lease excludes
+two cooperating publishers. No more than four bounded entries and four
+bounded stage files (under 131 MiB logical total), plus two empty lease
+files, are created by this version. The old V1 directory is neither read
+nor cleaned. Placement considers an absent way or a completely read bounded
+regular file without a valid authenticated record recyclable. An unavailable,
+oversized, redirected, non-file or partially read way is never a victim.
+If a way is unavailable, the writer can still refresh its confirmed own way
+or recycle a confirmed vacancy, but will not evict an authenticated peer:
+the unavailable way could already belong to this root.
+This private AppData cache coordinates cooperating writers; a held read
+followed by pathname replacement does not claim protection from arbitrary
+same-user execution or replacement of the compiler executable. Foreign,
+malformed, stale, oversized, unavailable and evicted entries are ordinary
+misses. Bad cache data never authorizes a
+stale build; the existing compiler and link run instead. Occupied stage
+names or a busy lease may skip cache publication without blocking a build.
+
+### Tiny A/B verification
+
+Use the focused `native_cache::tests::native_root_cache_reuses_unrelated_coff_after_declared_dependency_edit`
+test on Windows to place two tiny declared roots in the same bucket without
+touching the production AppData cache. The client imports a declared local
+package; tools do not. The fixture stores real cold COFF and reflection for
+both roots, reopens the cache with fresh checked sources, verifies a resource
+edit does not disturb the exact source key, then changes one byte in the
+client's dependency body. Client must miss and emit different COFF; tools
+must hit with its exact unchanged object, metadata and on-disk entry. A
+broken imported signature must fail before any use of the old cache. Run
+`native_cache::tests::native_root_cache_full_stages_leave_existing_entries_unchanged`
+in the same local group to test fixed abandoned-stage capacity and deterministic
+eviction; do not use a large, sparse or production project fixture.
+These tests do not claim that output executable/manifest publication
+is atomic on arbitrary output I/O failures, or that any portion of one
+monolithic object skips type checking, lowering or code generation. Hosted
+runtime object caching is separate.

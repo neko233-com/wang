@@ -232,7 +232,7 @@ enum Command {
         /// Read bounded build frames for one local Win64 package, with --no-plugins and a new --out.
         #[arg(long)]
         session: bool,
-        /// Publish a complete fresh Win64 generation with --no-plugins and a new direct-child --out.
+        /// Publish a fresh Win64 server or app generation with --no-plugins and a new direct-child --out.
         #[arg(long)]
         publish_new: bool,
         /// Exclude native module stems or builtin namespaces, or pkg:KEY for the exact
@@ -573,9 +573,9 @@ fn main() {
         } => {
             if publish_new {
                 let defaults = no_plugins && !session && !vm && runtime.is_none()
-                    && target.is_none() && backend.is_none() && mode.eq_ignore_ascii_case("server")
+                    && target.is_none() && backend.is_none()
                     && !fast_compile && !incremental && prune.is_empty() && profile.is_none();
-                exit(native_release_publish::run(&path, out.as_deref(), defaults));
+                exit(native_release_publish::run(&path, out.as_deref(), &mode, defaults));
             }
             if session {
                 if !no_plugins || vm || runtime.is_some() || target.is_some() || backend.is_some()

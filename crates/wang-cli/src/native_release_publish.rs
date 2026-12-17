@@ -2,15 +2,25 @@
 //! single-file outputs and the checked rebuild session keep their old paths.
 use std::path::Path;
 
-pub(crate) fn run(path: &Path, out: Option<&Path>, defaults: bool) -> i32 {
-    let usage = "E_NATIVE_PUBLISH_OPTIONS: use an explicit local package and --publish-new --no-plugins -o LEAF with default Win64 server options";
-    let result = if !defaults {
-        Err(usage.to_owned())
-    } else {
-        match out {
-            Some(leaf) => publish(path, leaf, usage),
-            None => Err(usage.to_owned()),
-        }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PublicationMode {
+    Server,
+    App,
+}
+
+impl PublicationMode {
+    fn parse(mode: &str) -> Option<Self> {
+        if mode.eq_ignore_ascii_case("server") { Some(Self::Server) }
+        else if mode.eq_ignore_ascii_case("app") { Some(Self::App) }
+        else { None }
+    }
+}
+
+pub(crate) fn run(path: &Path, out: Option<&Path>, mode: &str, defaults: bool) -> i32 {
+    let usage = "E_NATIVE_PUBLISH_OPTIONS: use an explicit local package and --publish-new --no-plugins -o LEAF with default Win64 server or app options";
+    let result = match (defaults, out, PublicationMode::parse(mode)) {
+        (true, Some(leaf), Some(mode)) => publish(path, leaf, mode, usage),
+        _ => Err(usage.to_owned()),
     };
     match result {
         Ok(()) => 0,
@@ -22,13 +32,13 @@ pub(crate) fn run(path: &Path, out: Option<&Path>, defaults: bool) -> i32 {
 use win64::publish;
 
 #[cfg(not(all(windows, target_arch = "x86_64", target_env = "msvc")))]
-fn publish(_: &Path, _: &Path, usage: &str) -> Result<(), String> { Err(usage.into()) }
+fn publish(_: &Path, _: &Path, _: PublicationMode, usage: &str) -> Result<(), String> { Err(usage.into()) }
 
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 mod win64 {
     use std::ffi::OsString;
     use std::fs::{self, File};
-    use std::io::{self, Write};
+    use std::io::{self, Read, Seek, SeekFrom, Write};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
@@ -43,6 +53,7 @@ mod win64 {
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
+    use super::PublicationMode;
     use crate::native_build_session::{default_self_link, ordinary_stem, plain_metadata};
     use crate::{pack_manifest, retention};
 
@@ -192,6 +203,10 @@ mod win64 {
         }
 
         fn commit(&self, root: &Directory, final_path: &Path) -> io::Result<()> {
+            self.commit_checked(root, final_path, PublicationMode::Server)
+        }
+
+        fn commit_checked(&self, root: &Directory, final_path: &Path, mode: PublicationMode) -> io::Result<()> {
             self.inspect_files(root, true)?;
             if final_path.parent() != Some(root.path.as_path())
                 || final_path == self.directory.path || !final_path.is_absolute()
@@ -203,6 +218,9 @@ mod win64 {
             let wide = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
             let from = wide(&self.directory.path);
             let to = wide(final_path);
+            if mode == PublicationMode::App {
+                verify_app_image(&self.image)?;
+            }
             // SAFETY: both checked names are NUL-terminated and live through
             // this synchronous MoveFileExW call. No pointers are retained.
             if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
@@ -212,12 +230,60 @@ mod win64 {
         }
     }
 
-    pub(super) fn publish(path: &Path, leaf: &Path, usage: &str) -> Result<(), String> {
-        if !default_self_link() || !leaf.to_str().is_some_and(ordinary_stem) {
+    // Verify actual staged bytes without buffering the rest of a potentially
+    // large image. Do not write-share while inspecting; close before moving
+    // its containing directory, which must not depend on open-child semantics.
+    fn verify_app_image(path: &Path) -> io::Result<()> {
+        let mut file = File::options().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+        let info = information(&file)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || info.nNumberOfLinks != 1 || path.canonicalize()? != path
+        {
+            return Err(io::Error::other("staged App image is not an exact plain file"));
+        }
+        check_app_header(&mut file, meta.len())
+    }
+
+    fn check_app_header(image: &mut (impl Read + Seek), image_len: u64) -> io::Result<()> {
+        let invalid = || io::Error::other("staged App image must be an AMD64 PE32+ GUI executable");
+        let mut dos = [0; 64];
+        image.read_exact(&mut dos)?;
+        let pe = u64::from(u32::from_le_bytes(dos[60..64].try_into().unwrap()));
+        // PE signature + COFF header + PE32+ optional header through Subsystem.
+        let mut header = [0; 94];
+        if &dos[..2] != b"MZ" || pe < 64 || pe + header.len() as u64 > image_len {
+            return Err(invalid());
+        }
+        image.seek(SeekFrom::Start(pe))?;
+        image.read_exact(&mut header)?;
+        let word = |at: usize| u16::from_le_bytes([header[at], header[at + 1]]);
+        let optional_size = u64::from(word(20));
+        let characteristics = object::pe::FileFlags(word(22));
+        if &header[..4] != b"PE\0\0" || word(4) != object::pe::IMAGE_FILE_MACHINE_AMD64.0
+            || !characteristics.contains(object::pe::IMAGE_FILE_EXECUTABLE_IMAGE)
+            || characteristics.contains(object::pe::IMAGE_FILE_DLL)
+            || optional_size < 112 || pe + 24 + optional_size > image_len
+            || word(24) != object::pe::IMAGE_NT_OPTIONAL_HDR64_MAGIC
+            || header[40..44] == [0; 4]
+            || word(92) != object::pe::IMAGE_SUBSYSTEM_WINDOWS_GUI.0
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    pub(super) fn publish(path: &Path, leaf: &Path, mode: PublicationMode, usage: &str) -> Result<(), String> {
+        if !default_self_link() || !leaf.to_str().is_some_and(ordinary_stem)
+            || (mode == PublicationMode::App && !path.is_dir())
+        {
             return Err(usage.into());
         }
         #[cfg(feature = "win64-stock-deadline-native")]
-        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wang")) && path.is_file() {
+        if mode == PublicationMode::Server
+            && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wang")) && path.is_file()
+        {
             // Only this explicit new-generation route may consume the
             // production deadline source. A refusal never retries another
             // checker, emits a VM bundle, or activates a previous generation.
@@ -247,18 +313,27 @@ mod win64 {
         let stage = Stage::reserve(&root, &boundary, stem)?;
         let result = (|| {
             stage.check(&root).map_err(|e| format!("cannot verify native stage: {e}"))?;
-            let product = wang_aot::build_staged_win64_console(&build, &stage.directory.path)
-                .map_err(|e| format!("native generation build failed: {e}"))?;
+            let product = match mode {
+                PublicationMode::Server => wang_aot::build_staged_win64_console(&build, &stage.directory.path),
+                PublicationMode::App => wang_aot::build_staged_win64_app(&build, &stage.directory.path),
+            }.map_err(|e| format!("native generation build failed: {e}"))?;
             if product.executable != stage.image || product.object != stage.object || product.pe_runtime.is_none() {
                 return Err("self-linker did not produce the checked private native generation".into());
             }
+            let pack_mode = match mode {
+                PublicationMode::Server => "server",
+                PublicationMode::App => "app",
+            };
             let evidence = retention::describe(&build, &product, false)?;
-            let pack = pack_manifest(&build, "server", "bin-aot", Some(evidence))?;
+            let pack = pack_manifest(&build, pack_mode, "bin-aot", Some(evidence))?;
             let mut file = File::create_new(&stage.pack).map_err(|e| format!("cannot create staged pack: {e}"))?;
             file.write_all(&pack).and_then(|()| file.sync_all())
                 .map_err(|e| format!("cannot complete staged pack: {e}"))?;
             drop(file);
-            stage.commit(&root, &output).map_err(|e| format!("E_NATIVE_PUBLISH_COMMIT: {e}"))
+            match mode {
+                PublicationMode::Server => stage.commit(&root, &output),
+                PublicationMode::App => stage.commit_checked(&root, &output, mode),
+            }.map_err(|e| format!("E_NATIVE_PUBLISH_COMMIT: {e}"))
         })();
         if let Err(error) = result {
             let path = stage.directory.path.display().to_string();

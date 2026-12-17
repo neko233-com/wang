@@ -45,3 +45,36 @@ fn native_release_publish_no_replace_preserves_an_owned_existing_destination() {
     drop(root);
     fs::remove_dir(path).unwrap();
 }
+
+#[test]
+fn native_app_header_checks_exact_amd64_gui_contract_with_bounded_reads() {
+    use object::pe::*;
+    use std::io::Cursor;
+
+    // A header-only stand-in exercises admission, not a link or launch.
+    let mut bytes = [0u8; 200];
+    bytes[..2].copy_from_slice(b"MZ");
+    bytes[60..64].copy_from_slice(&64u32.to_le_bytes());
+    bytes[64..68].copy_from_slice(b"PE\0\0");
+    bytes[68..70].copy_from_slice(&IMAGE_FILE_MACHINE_AMD64.0.to_le_bytes());
+    bytes[84..86].copy_from_slice(&112u16.to_le_bytes());
+    bytes[86..88].copy_from_slice(&IMAGE_FILE_EXECUTABLE_IMAGE.0.to_le_bytes());
+    bytes[88..90].copy_from_slice(&IMAGE_NT_OPTIONAL_HDR64_MAGIC.to_le_bytes());
+    bytes[104..108].copy_from_slice(&0x1000u32.to_le_bytes());
+    bytes[156..158].copy_from_slice(&IMAGE_SUBSYSTEM_WINDOWS_GUI.0.to_le_bytes());
+    let check = |data: &[u8]| check_app_header(&mut Cursor::new(data), data.len() as u64);
+    check(&bytes).unwrap();
+    for (offset, refused) in [
+        (68, IMAGE_FILE_MACHINE_ARM64.0),
+        (84, 111),
+        (86, IMAGE_FILE_EXECUTABLE_IMAGE.0 | IMAGE_FILE_DLL.0),
+        (88, IMAGE_NT_OPTIONAL_HDR32_MAGIC),
+        (104, 0),
+        (156, IMAGE_SUBSYSTEM_WINDOWS_CUI.0),
+    ] {
+        let mut edited = bytes;
+        edited[offset..offset + 2].copy_from_slice(&refused.to_le_bytes());
+        assert!(check(&edited).is_err(), "unexpected admission at header offset {offset}");
+    }
+    assert!(check(&bytes[..199]).is_err());
+}

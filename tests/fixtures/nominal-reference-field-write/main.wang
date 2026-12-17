@@ -1,0 +1,33 @@
+interface View { fn read_value() -> int32; }
+
+class Leaf {
+    amount: int32;
+}
+
+class Sample implements View {
+    amount: int32;
+    fn read_value() -> int32 { return self.amount; }
+}
+
+class Holder {
+    child: Leaf;
+    view: View;
+    marker: int32;
+}
+
+fn read_view(value: View) -> int32 { return value.read_value(); }
+
+fn main() -> int32 {
+    let holder = new Holder {
+        child: new Leaf { amount: 1 },
+        view: new Sample { amount: 2 },
+        marker: 7,
+    };
+    Assert(Reflect.FieldSet(holder, "child", new Leaf { amount: 24 }));
+    let next: View = new Sample { amount: 18 };
+    Assert(Reflect.FieldSet(holder, "view", next));
+    Assert(holder.child.amount + read_view(holder.view) == 42);
+    Assert(holder.marker == 7);
+    Io.Println("nominal-field:42");
+    return 0;
+}

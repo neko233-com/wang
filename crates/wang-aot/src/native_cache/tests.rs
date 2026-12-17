@@ -30,6 +30,14 @@ impl Protector for TestIdentity {
     }
 }
 
+impl FilesystemStore<TestIdentity> {
+    fn resident_path(&self, key: &EntryKey) -> Option<PathBuf> {
+        let bucket = bucket(&key.scope);
+        (0..WAYS).map(|way| entry_path(&self.directory, bucket, way))
+            .find(|path| self.read(path).is_some_and(|data| decode(key, &data).is_some()))
+    }
+}
+
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -58,7 +66,12 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for name in ["wang.toml", "wang.lock", "main.wang", "value.wang", "object-v1", "object-v1.stage-0", "relink.obj", "relink.exe"] {
+        for bucket in 0..BUCKETS {
+            for way in 0..WAYS { let _ = fs::remove_file(entry_path(&self.0, bucket, way)); }
+            for index in 0..STAGES_PER_BUCKET { let _ = fs::remove_file(stage_path(&self.0, bucket, index)); }
+            let _ = fs::remove_file(lease_path(&self.0, bucket));
+        }
+        for name in ["wang.toml", "wang.lock", "main.wang", "value.wang", "relink.obj", "relink.exe"] {
             let _ = fs::remove_file(self.0.join(name));
         }
         for name in ["vendor/wang.toml", "vendor/lib.wang"] {
@@ -215,11 +228,12 @@ fn persisted_coff_hit_reuses_exact_object_and_never_calls_codegen() {
     assert_eq!(warm, cold);
     assert_eq!(serde_json::to_value(&warm_evidence).unwrap(), serde_json::to_value(&metadata).unwrap());
 
-    fixture.write("object-v1.stage-0", "partial, never published");
+    let stage = stage_path(&fixture.0, bucket(&input.scope), 0);
+    fs::write(&stage, b"partial, never published").unwrap();
     assert_eq!(reader.load(&input).unwrap().0, cold);
     assert!(fixture.store(2, 10).load(&input).is_none(), "foreign user receipt");
-    assert!(reader.load(&[123; 32]).is_none(), "wrong key");
-    let path = fixture.0.join("object-v1");
+    assert!(reader.load(&EntryKey { exact: [123; 32], ..input }).is_none(), "wrong key");
+    let path = reader.resident_path(&input).unwrap();
     let mut broken = fs::read(&path).unwrap();
     broken[0] ^= 1;
     fs::write(&path, broken).unwrap();
@@ -232,8 +246,13 @@ fn persisted_coff_hit_reuses_exact_object_and_never_calls_codegen() {
     assert_eq!(replacement, cold);
     reader.save(&input, &replacement, &evidence);
     assert_eq!(reader.load(&input).unwrap().0, cold);
-    reader.save(&input, b"authenticated but not a relocatable object", &evidence);
-    assert!(reader.load(&input).is_none());
+    let invalid = b"authenticated but not a relocatable object";
+    reader.save(&input, invalid, &evidence);
+    assert_eq!(reader.load(&input).unwrap().0, cold, "invalid write must preserve incumbent");
+    let bad_record = encode(&input, invalid, &evidence).unwrap();
+    fs::write(reader.resident_path(&input).unwrap(), reader.protector.protect(&bad_record).unwrap()).unwrap();
+    assert!(reader.load(&input).is_none(), "even authenticated non-COFF is not reusable");
+    assert_eq!(fs::read(stage).unwrap(), b"partial, never published");
 }
 
 #[test]
@@ -318,7 +337,8 @@ fn the_build_entry_point_relinks_after_the_original_outputs_are_removed() {
     let first = compile(&source, &old);
     let object = fs::read(&first.object).unwrap();
     let executable = fs::read(&first.executable).unwrap();
-    assert!(fixture.0.join("object-v1").exists());
+    let selected = AotCompiler::new(source.build(), false, None, Vec::new(), false).unwrap();
+    assert!(old.resident_path(&key(&old, &source, &selected)).is_some());
     fs::remove_file(first.object).unwrap();
     fs::remove_file(first.executable).unwrap();
 
@@ -426,4 +446,202 @@ deny = ["Task", "Json"]
     let denied = build_native_source(&fixture.0, Some("dev")).err().expect("deny Io");
     assert!(denied.iter().any(|diag| diag.code.as_deref() == Some("E_MODULE_DENIED")));
     assert!(reader.load(&new_key).is_some());
+}
+
+
+struct RootPair {
+    parent: Fixture,
+    client: PathBuf,
+    tools: PathBuf,
+}
+
+impl RootPair {
+    fn new() -> Self {
+        let parent = Fixture::new();
+        let root = parent.0.canonicalize().unwrap();
+        let client = root.join("client");
+        let desired_bucket = bucket(&root_scope(&client, &client.join("main.wang")));
+        // Find a same-bucket root in memory, then create only that fixture.
+        let tools = (0..128).map(|i| root.join(format!("tools-{i}")))
+            .find(|path| bucket(&root_scope(path, &path.join("main.wang"))) == desired_bucket)
+            .expect("second root collides in the two-bucket fixture");
+        let pair = Self { parent, client, tools };
+        fs::create_dir(&pair.client).unwrap();
+        fs::create_dir(pair.client.join("vendor")).unwrap();
+        fs::create_dir(&pair.tools).unwrap();
+        fs::write(pair.client.join("wang.toml"), r#"[package]
+name = "client"
+entry = "main.wang"
+[dependencies]
+Shared = { path = "vendor" }
+"#).unwrap();
+        fs::write(pair.client.join("main.wang"),
+            "import Shared as shared; fn main() { Io.Println(shared.value()); }").unwrap();
+        fs::write(pair.client.join("vendor/wang.toml"),
+            "[package]\nname = \"shared\"\nentry = \"lib.wang\"\n").unwrap();
+        fs::write(pair.client.join("vendor/lib.wang"), "pub fn value() -> int { return 3; }").unwrap();
+        fs::write(pair.tools.join("wang.toml"), "[package]\nname = \"tools\"\nentry = \"main.wang\"\n").unwrap();
+        fs::write(pair.tools.join("main.wang"), "fn main() { Io.Println(8); }").unwrap();
+        pair
+    }
+}
+
+impl Drop for RootPair {
+    fn drop(&mut self) {
+        for name in ["wang.toml", "main.wang", "vendor/wang.toml", "vendor/lib.wang", "asset.bin"] {
+            let _ = fs::remove_file(self.client.join(name));
+        }
+        let _ = fs::remove_dir(self.client.join("vendor"));
+        let _ = fs::remove_dir(&self.client);
+        for name in ["wang.toml", "main.wang"] {
+            let _ = fs::remove_file(self.tools.join(name));
+        }
+        let _ = fs::remove_dir(&self.tools);
+    }
+}
+
+#[test]
+fn native_root_cache_reuses_unrelated_coff_after_declared_dependency_edit() {
+    let fixture = RootPair::new();
+    let writer = fixture.parent.store(1, 12);
+    let calls = Cell::new(0);
+    let check_and_get = |root: &Path, store: &dyn Store| {
+        let origin = build_native_source(root, None).unwrap();
+        let compiler = plan(&origin, false);
+        let key = key(store, &origin, &compiler);
+        let (product, hit) = get_or_codegen(Some((store, &key)), || {
+            calls.set(calls.get() + 1);
+            compiler.compile()
+        }).unwrap();
+        if !hit { store.save(&key, &product.0, &product.2); }
+        (key, product, hit)
+    };
+
+    let (old_client, a, hit) = check_and_get(&fixture.client, &writer);
+    assert!(!hit);
+    let (old_tools, tools, hit) = check_and_get(&fixture.tools, &writer);
+    assert!(!hit);
+    assert_eq!(calls.get(), 2);
+    assert_eq!(bucket(&old_client.scope), bucket(&old_tools.scope));
+    assert_ne!(old_client.scope, old_tools.scope);
+    let tool_path = writer.resident_path(&old_tools).expect("tools way");
+    let tool_file = fs::read(&tool_path).unwrap();
+    let old_client_path = writer.resident_path(&old_client).expect("client way");
+    assert_ne!(old_client_path, tool_path);
+    drop(writer);
+
+    // Reopen storage and fresh checked builds, not the compiled/checked Arc.
+    let reader = fixture.parent.store(1, 12);
+    fs::write(fixture.client.join("asset.bin"), b"x").unwrap();
+    let (unchanged, unchanged_coff, hit) = check_and_get(&fixture.client, &reader);
+    assert!(hit);
+    assert_eq!(old_client, unchanged);
+    assert_eq!(unchanged_coff.0, a.0);
+    fs::write(fixture.client.join("vendor/lib.wang"),
+        "pub fn value() -> int { return 4; }").unwrap();
+    let (new_client, b, hit) = check_and_get(&fixture.client, &reader);
+    assert!(!hit);
+    assert_eq!(old_client.scope, new_client.scope);
+    assert_ne!(old_client.exact, new_client.exact);
+    assert_ne!(a.0, b.0);
+    assert_eq!(reader.resident_path(&new_client).unwrap(), old_client_path);
+    assert!(reader.load(&old_client).is_none());
+    assert_eq!(calls.get(), 3);
+
+    let (new_tools, reused, hit) = check_and_get(&fixture.tools, &reader);
+    assert!(hit);
+    assert_eq!(calls.get(), 3, "unchanged root did not regenerate any object");
+    assert_eq!(new_tools, old_tools);
+    assert_eq!(reused.0, tools.0);
+    assert_eq!(serde_json::to_value(&reused.2).unwrap(), serde_json::to_value(&tools.2).unwrap());
+    assert_eq!(fs::read(&tool_path).unwrap(), tool_file, "client update did not replace tools way");
+
+    fs::write(fixture.client.join("vendor/lib.wang"),
+        "pub fn value(x: int) -> int { return x; }").unwrap();
+    assert!(build_native_source(&fixture.client, None).is_err(), "invalid current import must fail before cache");
+    assert_eq!(reader.load(&new_client).unwrap().0, b.0);
+    assert_eq!(reader.load(&new_tools).unwrap().0, tools.0);
+}
+
+#[test]
+fn native_root_cache_full_stages_leave_existing_entries_unchanged() {
+    let fixture = Fixture::new();
+    fixture.write("main.wang", "fn main() { Io.Println(5); }");
+    let source = build_native_source(&fixture.0, None).unwrap();
+    let writer = fixture.store(1, 12);
+    let same_bucket = |byte| EntryKey { scope: [byte; 32], exact: [byte; 32] };
+    let keys = [same_bucket(0), same_bucket(2), same_bucket(4)];
+    let (object, _, evidence) = plan(&source, false).compile().unwrap();
+    for key in &keys[..2] { writer.save(key, &object, &evidence); }
+    for key in &keys[..2] { assert!(writer.load(key).is_some()); }
+    let bucket = bucket(&keys[2].scope);
+    for index in 0..STAGES_PER_BUCKET {
+        fs::write(stage_path(&fixture.0, bucket, index), b"prior incomplete stage").unwrap();
+    }
+    writer.save(&keys[2], &object, &evidence);
+    assert!(writer.load(&keys[2]).is_none());
+    for key in &keys[..2] { assert!(writer.load(key).is_some()); }
+    for index in 0..STAGES_PER_BUCKET {
+        assert_eq!(fs::read(stage_path(&fixture.0, bucket, index)).unwrap(), b"prior incomplete stage");
+    }
+
+    // A known clean staging slot permits only the deterministic bucket victim.
+    fs::remove_file(stage_path(&fixture.0, bucket, 1)).unwrap();
+    writer.save(&keys[2], &object, &evidence);
+    assert!(writer.load(&keys[0]).is_none());
+    assert!(writer.load(&keys[1]).is_some());
+    assert!(writer.load(&keys[2]).is_some());
+}
+
+
+#[test]
+fn native_root_cache_unavailable_way_is_not_recyclable() {
+    let scope = [0; 32];
+    assert_eq!(choose_way(&scope, |_| Placement::Unavailable), None);
+    let peer = [7; 32];
+    assert_eq!(choose_way(&scope, |way| if way == 0 {
+        Placement::Unavailable
+    } else {
+        Placement::Authenticated(peer)
+    }), None, "an unknown way might already be ours; preserve the known peer");
+    assert_eq!(choose_way(&scope, |way| if way == 0 {
+        Placement::Unavailable
+    } else {
+        Placement::Authenticated(scope)
+    }), Some(1), "still refresh a confirmed own way");
+    assert_eq!(choose_way(&scope, |way| if way == 0 {
+        Placement::Unavailable
+    } else {
+        Placement::Recyclable
+    }), Some(1));
+    assert_eq!(choose_way(&scope, |way| if way == 0 {
+        Placement::Recyclable
+    } else {
+        Placement::Authenticated(scope)
+    }), Some(1), "available space does not displace the existing authenticated scope");
+}
+
+#[cfg(all(windows, target_env = "msvc"))]
+#[test]
+fn native_root_cache_own_sharing_refusal_does_not_offer_that_way() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+
+    let fixture = Fixture::new();
+    let store = fixture.store(1, 12);
+    let key = EntryKey { scope: [0; 32], exact: [1; 32] };
+    let bucket = bucket(&key.scope);
+    let occupied = entry_path(&fixture.0, bucket, 0);
+    fs::write(&occupied, b"owned test way").unwrap();
+    // A normal private fixture handle, not an ACL, reparse trick, or user file.
+    // Do not try to delete or replace it while this handle exists.
+    let held = OpenOptions::new().read(true).share_mode(FILE_SHARE_DELETE).open(&occupied).unwrap();
+    let error = open_options(true).read(true).open(&occupied).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+    assert_eq!(store.placement(&occupied), Placement::Unavailable);
+    assert_eq!(store.target(&key), Some(entry_path(&fixture.0, bucket, 1)));
+    drop(held);
+    assert_eq!(store.placement(&occupied), Placement::Recyclable, "fully readable invalid data is recyclable");
+    assert_eq!(fs::read(&occupied).unwrap(), b"owned test way");
 }
