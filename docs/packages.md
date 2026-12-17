@@ -369,6 +369,18 @@ wang module export-range .\MyModule > .\MyModule-preview.wangtr
 
 导出不读取账户审批或共享库，不联网、不安装、不启用、不写锁。规划元数据不等于普通运行时依赖，现有普通离线叶子激活会拒绝这种包。此命令也不自动选版或证明发布来源。
 
+### 7.7 打包普通离线模块（Windows x64 MSVC）
+
+`wang module export ROOT` 将普通 `wang.toml` 与其唯一的无导入源入口打包为 `WANGTR01`。清单显式写出包名、稳定版本和入口，不包含规划元数据或依赖。打包前检查入口；当前只接受普通标量函数签名的叶模块，不是整个项目或工作区的打包器。
+
+在 `cmd.exe` 中重定向到一个新文件：
+
+```bat
+wang module export .\MyModule > .\MyModule.wangtr
+```
+
+二进制帧写入非终端 stdout，内容 ID 写入 stderr。内容 ID 不是发布来源、签名或使用许可。该命令不查询也不修改账户策略或共享库，不安装、不启用、不联网、不写项目锁。重定向由 shell 处理，失败时可能留下空文件或不完整文件；检查退出码后再使用结果。
+
 ## 8. 构建与交付形态
 
 > 原生构建见 [Cranelift](aot-cranelift.md)，源码归档见 [wanglib-packaging](../openspec/specs/wanglib-packaging/spec.md)。旧源码导出调用方请先读[迁移说明](aot.md#consumers)。

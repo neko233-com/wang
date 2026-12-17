@@ -22,10 +22,14 @@ impl Drop for Fixture {
 }
 
 fn invoke(root: &Path, code: i32) -> Capture {
+    invoke_command(root, "module export-range .", code)
+}
+
+fn invoke_command(root: &Path, command_tail: &str, code: i32) -> Capture {
     let mut command = Image::new(Path::new(env!("CARGO_BIN_EXE_wang")));
     command.cwd = Some(root);
-    command.tail = "module export-range .";
-    let capture = command.capture_native_test(Duration::from_secs(20)).expect("owned range export");
+    command.tail = command_tail;
+    let capture = command.capture_native_test(Duration::from_secs(20)).expect("owned module export");
     assert!(capture.issues.is_empty(), "{:?}", capture.issues);
     assert_eq!(capture.status.and_then(|status| status.code()), Some(code), "{:?}", capture.stderr);
     capture
@@ -41,7 +45,7 @@ fn only_original_inputs(root: &Path, manifest: &[u8], source: &[u8]) {
 
 // Independent WANGTR01 wire decoder for this tiny two-member fixture,
 // not an assertion against the same source-bundle writer's in-memory data.
-fn assert_wire(frame: &[u8], stderr_label: &[u8], source: &[u8], manifest: &[u8]) {
+fn assert_wire(frame: &[u8], stderr_label: &[u8], kind: &str, source: &[u8], manifest: &[u8]) {
     fn read<'a>(bytes: &mut &'a [u8], len: usize) -> &'a [u8] {
         assert!(len <= bytes.len(), "truncated range frame");
         let (head, tail) = bytes.split_at(len);
@@ -62,10 +66,51 @@ fn assert_wire(frame: &[u8], stderr_label: &[u8], source: &[u8], manifest: &[u8]
     let header_len = frame.len() - bytes.len();
     let content_id = format!("{:x}", Sha256::digest(&frame[..header_len]));
     let label = String::from_utf8_lossy(stderr_label).replace("\r\n", "\n");
-    assert_eq!(label, format!("[wang] range-frame content_id={content_id}\n"));
+    assert_eq!(label, format!("[wang] {kind}-frame content_id={content_id}\n"));
     assert_eq!(read(&mut bytes, source.len()), source);
     assert_eq!(read(&mut bytes, manifest.len()), manifest);
     assert!(bytes.is_empty());
+}
+
+#[test]
+fn stock_ordinary_export_writes_exact_frame_without_project_changes() {
+    let fixture = Fixture(support::exclusive_temp_dir("ordinary-export-cli"));
+    let root = &fixture.0;
+    let source = b"pub fn Answer() -> int32 { return 42; }\r\n";
+    let ordinary = "[package]\r\nname='tiny'\r\nversion='1.1.0'\r\nentry='Main.wang'\r\n\
+        # Original ordinary manifest bytes must survive.\r\n";
+    fs::write(root.join("Main.wang"), source).unwrap();
+    fs::write(root.join("wang.toml"), ordinary.as_bytes()).unwrap();
+    let out = invoke_command(root, "module export .", 0);
+    assert_wire(&out.stdout, &out.stderr, "module", source, ordinary.as_bytes());
+    only_original_inputs(root, ordinary.as_bytes(), source);
+
+    let range = format!("{ordinary}\r\n[package.metadata.wang_resolve]\r\nversion=1\r\n");
+    fs::write(root.join("wang.toml"), range.as_bytes()).unwrap();
+    let refused = invoke_command(root, "module export .", 1);
+    assert!(refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("E_STORE_BUNDLE_SOURCE"));
+    only_original_inputs(root, range.as_bytes(), source);
+
+    let prior = invoke(root, 0);
+    assert_wire(&prior.stdout, &prior.stderr, "range", source, range.as_bytes());
+    only_original_inputs(root, range.as_bytes(), source);
+
+    let invalid = ordinary.replace("version='1.1.0'", "version='1.1'");
+    fs::write(root.join("wang.toml"), invalid.as_bytes()).unwrap();
+    let refused = invoke_command(root, "module export .", 1);
+    assert!(refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("E_STORE_BUNDLE_SOURCE"));
+    only_original_inputs(root, invalid.as_bytes(), source);
+
+    let imported = b"import \"missing.wang\";\r\npub fn Answer() -> int32 { return 42; }\r\n";
+    fs::write(root.join("wang.toml"), ordinary.as_bytes()).unwrap();
+    fs::write(root.join("Main.wang"), imported).unwrap();
+    let refused = invoke_command(root, "module export .", 1);
+    assert!(refused.stdout.is_empty());
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(error.contains("E_STORE_BUNDLE_SOURCE") && error.contains("without imports"));
+    only_original_inputs(root, ordinary.as_bytes(), imported);
 }
 
 #[test]
@@ -82,7 +127,7 @@ fn stock_range_export_writes_exact_frame_and_never_writes_project_state() {
     fs::write(root.join("Main.wang"), source).unwrap();
     fs::write(root.join("wang.toml"), m.as_bytes()).unwrap();
     let out = invoke(root, 0);
-    assert_wire(&out.stdout, &out.stderr, source, m.as_bytes());
+    assert_wire(&out.stdout, &out.stderr, "range", source, m.as_bytes());
     only_original_inputs(root, m.as_bytes(), source);
 
     for invalid in [ordinary.to_owned(), m.replace("version=1\r\n", "version=2\r\n")] {

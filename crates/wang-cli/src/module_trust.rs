@@ -1,7 +1,8 @@
 use clap::{Args, Subcommand};
 use std::{io::{self, IsTerminal, Write}, path::{Path, PathBuf}};
 use wang_core::manifest::{
-    approve_module_from_attached_console, export_local_range_bundle, import_local_module,
+    approve_module_from_attached_console, export_local_module_bundle, export_local_range_bundle,
+    import_local_module, ModuleRangeExport, ModuleSourceExport,
     setup_module_policy_from_attached_console,
     ModuleImportError, ModuleImportOutcome, ModuleSetupError, ModuleTrustError, ModuleTrustOutcome,
 };
@@ -12,6 +13,8 @@ pub(crate) enum Command {
     Setup,
     /// Verify and preseed one previously approved local offline bundle without enabling it.
     Import(Import),
+    /// Write one checked ordinary source WANGTR01 bundle to non-terminal stdout.
+    Export(Export),
     /// Write one checked planning-only WANGTR01 frame to non-terminal stdout.
     ExportRange(ExportRange),
     /// Explicit account-local offline release trust.
@@ -30,7 +33,10 @@ pub(crate) enum Trust {
 pub(crate) fn run(command: Command) -> i32 {
     match command {
         Command::Import(request) => import(request),
-        Command::ExportRange(request) => export_range(&request.root),
+        Command::Export(request) => write_export(&request.root, "module", export_local_module_bundle,
+            ModuleSourceExport::bytes, ModuleSourceExport::content_id),
+        Command::ExportRange(request) => write_export(&request.root, "range", export_local_range_bundle,
+            ModuleRangeExport::bytes, ModuleRangeExport::content_id),
         Command::Setup => match setup_module_policy_from_attached_console() {
             Ok(()) => {
                 println!("Private account policy directory created. No release approved, imported or enabled.");
@@ -103,18 +109,29 @@ pub(crate) struct Import {
 }
 
 #[derive(Args)]
+pub(crate) struct Export {
+    /// Explicit ordinary local module directory with a wang.toml and a single source entry.
+    root: PathBuf,
+}
+
+#[derive(Args)]
 pub(crate) struct ExportRange {
     /// Explicit local leaf with package.metadata.wang_resolve v1 in its wang.toml.
     root: PathBuf,
 }
 
-fn export_range(root: &Path) -> i32 {
+fn write_export<T>(
+    root: &Path, kind: &str,
+    prepare: impl FnOnce(&Path) -> Result<T, Vec<wang_core::source::Diagnostic>>,
+    bytes: fn(&T) -> &[u8],
+    content_id: fn(&T) -> String,
+) -> i32 {
     let stdout = io::stdout();
     if stdout.is_terminal() {
         eprintln!("[wang] E_STORE_BUNDLE_OUTPUT: redirect binary WANGTR01 stdout to a file or pipe.");
         return 1;
     }
-    let frame = match export_local_range_bundle(root) {
+    let frame = match prepare(root) {
         Ok(frame) => frame,
         Err(diagnostics) => {
             eprintln!("{}", wang_core::source::render_diagnostics(&diagnostics));
@@ -122,12 +139,12 @@ fn export_range(root: &Path) -> i32 {
         }
     };
     let mut stdout = stdout.lock();
-    if stdout.write_all(frame.bytes()).and_then(|()| stdout.flush()).is_err() {
-        eprintln!("[wang] E_STORE_BUNDLE_OUTPUT: could not write the complete range frame.");
+    if stdout.write_all(bytes(&frame)).and_then(|()| stdout.flush()).is_err() {
+        eprintln!("[wang] E_STORE_BUNDLE_OUTPUT: could not write the complete {kind} frame.");
         return 1;
     }
     // Content-only identity: no origin approval, install or project binding.
-    let _ = writeln!(io::stderr().lock(), "[wang] range-frame content_id={}", frame.content_id());
+    let _ = writeln!(io::stderr().lock(), "[wang] {kind}-frame content_id={}", content_id(&frame));
     0
 }
 

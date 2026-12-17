@@ -222,7 +222,7 @@ On that same cold native route, `@DeriveText` can generate `ToString()` using a 
 
 ## Open Git packages
 
-The stock Win64 toolchain exposes the checked, stdout-only `wang module export-range` planning frame authoring command. It does not approve, import, select, lock, or activate modules. `wang module plan-enable` and `build-bin --module-partition` are not stock commands/options pending positive production-shaped Windows tests; ordinary `build-bin --publish-new` remains available.
+The stock Win64 toolchain exposes checked, stdout-only authoring for ordinary offline leaf bundles (`wang module export`) and planning-only frames (`wang module export-range`). Neither command approves, imports, selects, locks, or activates modules. `wang module plan-enable` and `build-bin --module-partition` are not stock commands/options pending positive production-shaped Windows tests; ordinary `build-bin --publish-new` remains available.
 
 Wang does not require a central registry. A package is a Git repository plus a tag, branch, or path. Public GitHub, an internal Git server, or a local checkout are all valid.
 
