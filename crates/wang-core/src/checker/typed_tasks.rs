@@ -1281,7 +1281,7 @@ mod tests {
             src.replace("return helper(7);", "let alias = helper; return alias(7);"),
             src.replace("let seen = Task.JoinResult(ticket);", "let seen = Result.Ok(0);"),
             src.replace("let seen = Task.JoinResult(ticket);", "if (true) { Assert(true); } let seen = Task.JoinResult(ticket);"),
-            src.replace("if (n == 7)", "for index in 0..n"),
+            src.replace("if (n == 7)", "while (n == 7)"),
         ] {
             assert!(checked(bad.clone(), stock).is_err(), "unexpectedly accepted: {bad}");
         }
@@ -1377,6 +1377,52 @@ mod tests {
             src.replacen("let r = Task.JoinResult(t);", "let r = Result.Ok(0);", 1),
             src.replace("let second = alpha(first);", "let second = zeta(first);"),
         ] { assert!(checked(invalid.clone(), profile).is_err(), "unexpectedly accepted: {invalid}"); }
+        for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
+            ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
+        { assert!(checked(src.into(), profile).is_err()); }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_private_helper_uses_the_shared_signed_range_owner_proof() {
+        let src = r#"
+            async fn worker(n: int32) -> int32 { return n + 1; }
+            fn id(n: int32) -> int32 { return n; }
+            fn helper(n: int32) -> int32 {
+                let start: int32 = 0;
+                var sum: int32 = 0;
+                for i in start..n {
+                    let t: Task<int32> = Task.Launch(worker, i);
+                    let r = Task.JoinResult(t);
+                    let value = match (r) { Result.Ok(v) => v, Result.Err(e) => e };
+                    sum += value;
+                }
+                let final: Task<int32> = Task.Launch(worker, sum);
+                let r = Task.JoinResult(final);
+                return match (r) { Result.Ok(v) => v, Result.Err(e) => e };
+            }
+            fn main() -> int32 {
+                let first = helper(2);
+                let second = helper(first);
+                return second;
+            }
+        "#;
+        let profile = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(src.into(), profile).unwrap();
+        let proof = crate::ir::CheckedTypedHelperCall::checked(&project).unwrap();
+        assert!(matches!(proof.plans.as_slice(), [(_, crate::ir::CheckedHelperPlan::Recoverable(actions))]
+            if matches!(actions.as_slice(), [crate::ir::CheckedOwnerAction::Repeat { body, .. },
+                crate::ir::CheckedOwnerAction::Pair(_)] if body.len() == 1)));
+        for bad in [
+            src.replace("sum += value;", "sum += id(value);"),
+            src.replace("let r = Task.JoinResult(t);", "if (true) { Assert(true); } let r = Task.JoinResult(t);"),
+            src.replace("for i in start..n", "while (n > start)")
+                .replace("Task.Launch(worker, i)", "Task.Launch(worker, n)"),
+            src.replace("for i in start..n", "for i in (start as uint32)..(n as uint32)")
+                .replace("Task.Launch(worker, i)", "Task.Launch(worker, i as int32)"),
+            src.replace("let final: Task<int32> = Task.Launch(worker, sum);", "")
+                .replace("let r = Task.JoinResult(final);", "let r: Result<int32, int32> = Result.Ok(sum);"),
+        ] { assert!(checked(bad.clone(), profile).is_err(), "unexpectedly accepted: {bad}"); }
         for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
             ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
         { assert!(checked(src.into(), profile).is_err()); }

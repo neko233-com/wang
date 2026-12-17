@@ -586,8 +586,8 @@ impl<'p> CheckedRootTasks<'p> {
         let i32_ty = TypedTaskKind::Int32.value_type();
         let root = std::ptr::eq(project.functions.get(&project.main_key()?)?, owner);
         // The helper wrapper separately proves the exact ordinary call, its
-        // single parameter and original FnDef. The same body scanner consumes
-        // its rows; no helper-local range replay in this source contract.
+        // single parameter and original FnDef. The same body scanner proves
+        // its closed ranges, branches and pairs from that owner's rows.
         if !module.aliases.is_empty() || !module.package_imports.is_empty() || module.is_dep
             || owner.ret != i32_ty || owner.is_async || owner.is_extern || owner.dll.is_some()
             || (root && !owner.params.is_empty()) || !owner.type_params.is_empty()
@@ -622,7 +622,6 @@ impl<'p> CheckedRootTasks<'p> {
         struct OwnerRegions<'a> {
             project: &'a CheckedProject,
             owner: &'a FnDef,
-            ranges: bool,
             seen: std::collections::BTreeSet<ExprId>,
             waits: std::collections::BTreeSet<ExprId>,
             rows: usize,
@@ -681,7 +680,7 @@ impl<'p> CheckedRootTasks<'p> {
                         Statement::Range { id, bounds, body, .. } => {
                             // Existing evaluated-once, signed, half-open
                             // range only. No live slot crosses the backedge.
-                            if !self.ranges || pending.is_some() || !matches!(bounds.integer, Integer::Signed(_)) {
+                            if pending.is_some() || !matches!(bounds.integer, Integer::Signed(_)) {
                                 return None;
                             }
                             let mut turn = Vec::new();
@@ -714,7 +713,7 @@ impl<'p> CheckedRootTasks<'p> {
             || project.typed_task_pairs().any(|(launch, wait)|
                 (root && launch.owner_entry != owner.key) || launch.owner_entry != wait.owner_entry)
         { return None; }
-        let mut regions = OwnerRegions { project, owner, ranges: root, rows, seen: Default::default(), waits: Default::default() };
+        let mut regions = OwnerRegions { project, owner, rows, seen: Default::default(), waits: Default::default() };
         let mut actions = Vec::new();
         regions.block(executable_body(project, owner).ok()??, 0, true, false, &mut actions)?;
         (regions.seen.len() == rows && CheckedOwnerAction::min_pairs(&actions) != 0).then_some(actions)

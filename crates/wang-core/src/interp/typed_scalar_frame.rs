@@ -454,6 +454,10 @@ mod tests {
             ("helper_window_alternating", "let", "", "", 0, Ok(15), old),
             ("helper_window_alternating_hard", "let", "Assert(n != 7);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("helper_window_nested_target", "let", "", "", 0, Err("E_TYPED_TASK_EXECUTOR"), old),
+            ("helper_range_repeated", "let", "", "", 0, Ok(11), old),
+            ("helper_range_empty", "let", "", "", 0, Ok(1), old),
+            ("helper_range_budget_shared", "let", "", "", 0, Err("E_TYPED_TASK_RANGE_BUDGET"), old),
+            ("helper_range_hard", "let", "Assert(n != 1);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("text_same", "let", "", "", 0, Ok(7), ("string", "森林", "int32", "")),
             ("text_distinct", "let", "", "", 0, Ok(9), ("string", "森琳", "int32", "")),
             ("text_over_limit", "let", "", "", 0, Err("E_TYPED_TASK_CAPTURE_LENGTH"), ("string", "森林", "int32", "")),
@@ -651,6 +655,32 @@ mod tests {
                         return a - b;
                     }}
                 "#)
+            } else if name.starts_with("helper_range_") {
+                let (first, second) = match name {
+                    "helper_range_empty" => (0, "0"),
+                    "helper_range_budget_shared" => (17, "16"),
+                    _ => (2, "first"),
+                };
+                format!(r#"
+                    async fn worker(n: int32) -> int32 {{ {check} return n + 1; }}
+                    fn convert(n: int32) -> int32 {{
+                        let start: int32 = 0;
+                        var sum: int32 = 0;
+                        for i in start..n {{
+                            let t: Task<int32> = Task.Launch(worker, i);
+                            let r = Task.JoinResult(t);
+                            sum += match (r) {{ Result.Ok(v) => v, Result.Err(e) => e }};
+                        }}
+                        let last: Task<int32> = Task.Launch(worker, sum);
+                        let r = Task.JoinResult(last);
+                        return match (r) {{ Result.Ok(v) => v, Result.Err(e) => e }};
+                    }}
+                    fn main() -> int32 {{
+                        let first = convert({first});
+                        let second = convert({second});
+                        return second;
+                    }}
+                "#).lines().map(str::trim).collect::<Vec<_>>().join("\n")
             } else if name.starts_with("helper_window_alternating") || name == "helper_window_nested_target" {
                 let nested = if name == "helper_window_nested_target" { "alpha(seed)" } else { "seed" };
                 format!(r#"
@@ -855,6 +885,9 @@ mod tests {
                 "helper_window_alternating" => 3,
                 "helper_window_alternating_hard" => 2,
                 "helper_window_nested_target" => 0,
+                "helper_range_repeated" => 8,
+                "helper_range_empty" | "helper_range_hard" => 2,
+                "helper_range_budget_shared" => 18,
                 "helper_recoverable_hard" | "helper_recoverable_unselected" => 1,
                 "serial_chain" => 3,
                 "serial_ok" | "serial_failed_middle" => 2,

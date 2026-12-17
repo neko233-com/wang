@@ -104,26 +104,27 @@ struct GroupSlot {
 enum OwnerAction {
     Pair(Sites),
     Choose {
-        site: ExprId, original: usize, root: RootThread,
+        site: ExprId, original: usize, root: RootThread, function: usize,
         yes: std::collections::VecDeque<Self>, no: std::collections::VecDeque<Self>,
     },
     Repeat {
-        id: crate::ir::LoopId, site: ExprId, original: usize, root: RootThread,
+        id: crate::ir::LoopId, site: ExprId, original: usize, root: RootThread, function: usize,
         turn: std::collections::VecDeque<Self>,
     },
 }
 
 impl OwnerAction {
-    fn bind(actions: Vec<CheckedOwnerAction<'_>>, root: RootThread) -> std::collections::VecDeque<Self> {
+    fn bind(actions: Vec<CheckedOwnerAction<'_>>, root: RootThread, owner: &FnDef) -> std::collections::VecDeque<Self> {
+        let function = owner as *const FnDef as usize;
         actions.into_iter().map(|action| match action {
             CheckedOwnerAction::Pair(site) => Self::Pair(Sites::new(&site, root)),
             CheckedOwnerAction::Choose { condition, yes, no } => Self::Choose {
-                site: condition.id, original: condition as *const Expr as usize, root,
-                yes: Self::bind(yes, root), no: Self::bind(no, root),
+                site: condition.id, original: condition as *const Expr as usize, root, function,
+                yes: Self::bind(yes, root, owner), no: Self::bind(no, root, owner),
             },
             CheckedOwnerAction::Repeat { id, bounds, body } => Self::Repeat {
                 id, site: bounds.start.id, original: bounds as *const crate::ir::RangeBounds as usize,
-                root, turn: Self::bind(body, root),
+                root, function, turn: Self::bind(body, root, owner),
             },
         }).collect()
     }
@@ -133,9 +134,19 @@ impl OwnerAction {
 // turn plans. It bounds both normal loop body work and task submissions.
 const OWNER_TURN_FUEL: u32 = 32;
 
+// Use the original function and, for a borrowed call, its activation
+// ordinal. Re-entering the same helper creates a new range scope.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct OwnerFrame {
+    function: usize,
+    call: Option<usize>,
+}
+
 struct ActiveRange {
     id: crate::ir::LoopId,
     original: usize,
+    root: RootThread,
+    frame: OwnerFrame,
     remaining: u32,
     turn: std::collections::VecDeque<OwnerAction>,
     continuation: std::collections::VecDeque<OwnerAction>,
@@ -158,6 +169,31 @@ pub(super) struct Grant {
 impl Grant {
     pub(super) fn matches(&self, program: &Arc<CheckedProject>) -> bool {
         Arc::ptr_eq(&self.program, program)
+    }
+
+    fn owner_frame(&self, project: &Arc<CheckedProject>, depth: usize) -> Option<OwnerFrame> {
+        if !self.matches(project) { return None; }
+        match (&self.helper, depth) {
+            (None, 1) => {
+                let main = project.functions.get(&project.main_key()?)?;
+                Some(OwnerFrame { function: main as *const FnDef as usize, call: None })
+            }
+            (Some(window), 2) if window.phase == HelperPhase::Active => {
+                let call = window.retired.len();
+                let &(_, owner, _) = window.calls.get(call)?;
+                let &(function, _) = window.templates.get(owner)?;
+                Some(OwnerFrame { function, call: Some(call) })
+            }
+            _ => None,
+        }
+    }
+
+    fn owns_scheduler(&self, scheduler: &Option<SchedulerBinding>) -> bool {
+        match (self.serial_scheduler, scheduler) {
+            (None, None) => true,
+            (Some(id), Some(binding @ SchedulerBinding::Owned(_))) => binding.queue().identity() == id,
+            _ => false,
+        }
     }
 
     pub(super) fn is_leaf(&self) -> bool { matches!(self.phase, Phase::Leaf) }
@@ -215,7 +251,8 @@ impl Grant {
         let mut actions = None;
         let (first, serial, helper) = match shape {
             CheckedRootTasks::Conditional(plan) => {
-                actions = Some(OwnerAction::bind(plan, owner));
+                let main = program.functions.get(&program.main_key()?)?;
+                actions = Some(OwnerAction::bind(plan, owner, main));
                 (None, true, None)
             }
             CheckedRootTasks::Group(sites) => {
@@ -237,7 +274,7 @@ impl Grant {
                     let template = match plan {
                         CheckedHelperPlan::Plain(site) => HelperTemplate::Plain(Sites::new(&site, owner)),
                         CheckedHelperPlan::Recoverable(plan) =>
-                            HelperTemplate::Recoverable(OwnerAction::bind(plan, owner)),
+                            HelperTemplate::Recoverable(OwnerAction::bind(plan, owner, helper)),
                     };
                     (helper as *const FnDef as usize, template)
                 }).collect();
@@ -460,20 +497,19 @@ impl<H: Host> Vm<H> {
     ) -> Result<(), RuntimeError> {
         let Some(grant) = &mut self.typed_task else { return Ok(()); };
         let Some(actions) = &grant.actions else { return Ok(()); };
-        let Some(OwnerAction::Choose { site, original, root, .. }) = actions.front() else {
+        let Some(OwnerAction::Choose { site, original, root, function, .. }) = actions.front() else {
             return Ok(());
         };
         if *site != condition.id { return Ok(()); } // Ordinary branch with no typed actions.
         let fail = || RuntimeError::new(module, condition.span, "invalid typed owner branch")
             .with_code("E_TYPED_TASK_OWNER");
         let program = self.project.as_ref().ok_or_else(fail)?;
-        let owner_frame = matches!((grant.helper.as_ref().map(|window| window.phase), self.call_depth),
-            (None, 1) | (Some(HelperPhase::Active), 2));
         if *original != condition as *const Expr as usize || !root.is_current()
             || grant.sites.is_some() || !matches!(grant.phase, Phase::Ready)
-            || module != program.entry || !owner_frame || self.in_worker
+            || module != program.entry || self.in_worker || self.current_task.is_some() || self.cancel_flag.is_some()
             || self.publication_phase != PublicationPhase::OneShotMain
-            || !grant.matches(program)
+            || !grant.owner_frame(program, self.call_depth).is_some_and(|frame| frame.function == *function)
+            || !grant.owns_scheduler(&self.scheduler)
             || !self.ordinary_owner.as_ref().is_some_and(|o| o.is_fresh_global_free_entry())
         { return Err(fail()); }
         let actions = grant.actions.as_mut().ok_or_else(fail)?;
@@ -491,7 +527,7 @@ impl<H: Host> Vm<H> {
     ) -> Result<bool, RuntimeError> {
         let Some(grant) = &mut self.typed_task else { return Ok(false); };
         let Some(actions) = &grant.actions else { return Ok(false); };
-        let Some(OwnerAction::Repeat { id: expected, site, original, root, .. }) = actions.front() else {
+        let Some(OwnerAction::Repeat { id: expected, site, original, root, function, .. }) = actions.front() else {
             return Ok(false);
         };
         if *site != bounds.start.id { return Ok(false); }
@@ -499,11 +535,14 @@ impl<H: Host> Vm<H> {
             .with_code("E_TYPED_TASK_OWNER");
         let program = self.project.as_ref().ok_or_else(fail)?;
         let identity = bounds as *const crate::ir::RangeBounds as usize;
+        let root = *root;
+        let frame = grant.owner_frame(program, self.call_depth)
+            .filter(|frame| frame.function == *function).ok_or_else(fail)?;
         if *expected != id || *original != identity || !root.is_current()
             || !matches!(bounds.integer, crate::ir::Integer::Signed(_))
             || grant.sites.is_some() || !matches!(grant.phase, Phase::Ready)
-            || module != program.entry || self.call_depth != 1 || self.in_worker
-            || self.publication_phase != PublicationPhase::OneShotMain || !grant.matches(program)
+            || module != program.entry || self.in_worker || self.current_task.is_some() || self.cancel_flag.is_some()
+            || self.publication_phase != PublicationPhase::OneShotMain || !grant.owns_scheduler(&self.scheduler)
             || !self.ordinary_owner.as_ref().is_some_and(|o| o.is_fresh_global_free_entry())
         { return Err(fail()); }
 
@@ -516,7 +555,8 @@ impl<H: Host> Vm<H> {
         let actions = grant.actions.as_mut().ok_or_else(fail)?;
         let Some(OwnerAction::Repeat { turn, .. }) = actions.pop_front() else { return Err(fail()); };
         let continuation = std::mem::take(actions);
-        grant.ranges.push(ActiveRange { id, original: identity, remaining: turns as u32, turn, continuation });
+        grant.ranges.push(ActiveRange { id, original: identity, root, frame,
+            remaining: turns as u32, turn, continuation });
         grant.next_owner_action();
         Ok(true)
     }
@@ -528,13 +568,20 @@ impl<H: Host> Vm<H> {
         let fail = || RuntimeError::new(module, bounds.start.span, "typed range edge still owns an observation")
             .with_code("E_TYPED_TASK_STATE");
         let grant = self.typed_task.as_mut().ok_or_else(fail)?;
-        let range = grant.ranges.last_mut().ok_or_else(fail)?;
-        let actions = grant.actions.as_mut().ok_or_else(fail)?;
-        // Only the original Range invocation that selected this frame can
-        // refresh its template, and only from zero outstanding custody.
+        let range = grant.ranges.last().ok_or_else(fail)?;
+        let program = self.project.as_ref().ok_or_else(fail)?;
+        // Only the same original Range and function activation can refresh
+        // this template, and only from zero outstanding custody.
         if range.id != id || range.original != bounds as *const crate::ir::RangeBounds as usize
-            || !matches!(grant.phase, Phase::Consumed) || grant.sites.is_some() || !actions.is_empty()
+            || !range.root.is_current() || grant.owner_frame(program, self.call_depth) != Some(range.frame)
+            || module != program.entry || self.in_worker || self.current_task.is_some() || self.cancel_flag.is_some()
+            || self.publication_phase != PublicationPhase::OneShotMain || !grant.owns_scheduler(&self.scheduler)
+            || !self.ordinary_owner.as_ref().is_some_and(|o| o.is_fresh_global_free_entry())
+            || !matches!(grant.phase, Phase::Consumed) || grant.sites.is_some()
+            || !grant.actions.as_ref().is_some_and(|actions| actions.is_empty())
         { return Err(fail()); }
+        let actions = grant.actions.as_mut().ok_or_else(fail)?;
+        let range = grant.ranges.last_mut().ok_or_else(fail)?;
         if exit {
             if range.remaining != 0 { return Err(fail()); }
             let range = grant.ranges.pop().ok_or_else(fail)?;
@@ -663,9 +710,10 @@ impl<H: Host> Vm<H> {
         let state = || fail("E_TYPED_TASK_STATE");
         let admission = || fail("E_TYPED_TASK_ADMISSION");
         let program = self.project.clone().ok_or_else(state)?;
-        let correct_depth = matches!((grant.helper.as_ref().map(|window| window.phase), self.call_depth),
-            (None, 1) | (Some(HelperPhase::Active), 2));
-        if !grant.matches(&program) || module != program.entry || !correct_depth
+        let owner = program.functions.get(&sites.launch.owner_entry).ok_or_else(state)?;
+        let original_frame = grant.owner_frame(&program, self.call_depth)
+            .is_some_and(|frame| frame.function == owner as *const FnDef as usize);
+        if module != program.entry || !original_frame
             || self.publication_phase != PublicationPhase::OneShotMain || !root_thread.is_current()
             || self.in_worker || self.current_task.is_some() || self.cancel_flag.is_some()
             || !self.ordinary_owner.as_ref().is_some_and(|o| o.is_fresh_global_free_entry())

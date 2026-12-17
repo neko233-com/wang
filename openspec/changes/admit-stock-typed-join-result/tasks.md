@@ -16,5 +16,6 @@
 - [x] Reuse the closed owner proof for a single exact private helper; author selected, skipped, hard and alias/refusal controls.
 - [x] Bind a recoverable helper's checked activation window to exact call sites and retired scalar dependencies on the same scheduler; add independent, dependent and early hard-failure fixtures.
 - [x] Isolate checker observations per private function and bind alternating original call targets on one scheduler; author cross-owner dependency, hard-stop and nested target denial controls.
+- [x] Share signed range replay across original helper activations without renewing the root turn budget; author repeated, empty, budget and hard-failure controls.
 - [ ] Run the selected Windows stock source and admission tests when the aggregate source closes.
 - [ ] Confirm unchanged archive/native/existing executor denial during grouped acceptance. Do not mark C02 complete on this slice.

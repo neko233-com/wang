@@ -75,9 +75,9 @@ The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.Join
 #### Scenario: Borrow custody through one exact source helper
 
 - **GIVEN** the fresh source entry directly returns one checked call to an unexported, non-generic, synchronous Int32 helper with an exact Int32 input
-- **WHEN** the original helper body uses the existing closed owner plan for serial pairs and idle branches
+- **WHEN** the original helper body uses the existing closed owner plan for serial pairs, idle branches and admitted signed ranges
 - **THEN** only the original call expression and function can activate that plan, using the entry's thread, scheduler and terminal cleanup
-- **AND** no live receipt may cross a branch or escape the helper; a call outside the proved window, an alias, helper-local range replay, cancellation or other hard failure cannot acquire or recreate the ownership plan
+- **AND** no live receipt may cross a branch or escape the helper; a call outside the proved window, an alias, an unproved loop, cancellation or other hard failure cannot acquire or recreate the ownership plan
 - **AND** ordinary callees may read a settled checked Result but do not borrow the task owner
 
 #### Scenario: Reuse a closed helper at distinct direct call sites
@@ -87,6 +87,14 @@ The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.Join
 - **THEN** the next original call may use an exact literal or the exact recorded result of an earlier binding, on the same root scheduler
 - **AND** its fresh template MUST NOT reuse a previous observer or branch decision; an unretired or failed invocation MUST NOT advance the window
 - **AND** aliases, expression arithmetic inputs, nested or otherwise unproved calls into a task-owning helper, recursion, missing final bindings and conditional caller windows remain unsupported
+
+#### Scenario: Replay signed ranges in a borrowed frame without renewing root fuel
+
+- **GIVEN** an activated private helper range has exact evaluated-once signed half-open bounds and a closed local turn plan
+- **WHEN** its original range enters, advances or exits, including across repeated calls to that helper
+- **THEN** only the original range, function, activation and root scheduler can authorize a turn; the total bound MUST fit the remaining root-wide turn fuel before the next offer
+- **AND** an empty range produces no range offer; only its proved continuation can proceed
+- **AND** no observer or side effect is carried over the backedge; a hard error, exhausted fuel or cancellation prevents later turns and calls
 
 #### Scenario: Do not mint authority from another route
 
