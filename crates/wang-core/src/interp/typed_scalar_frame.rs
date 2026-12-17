@@ -871,7 +871,13 @@ mod tests {
             }
             match (actual, expected) {
                 (Ok(actual), Ok(wanted)) => assert_eq!(actual, wanted),
-                (Err(FreshCliFailure::Run(errors)), Err(code)) => {
+                (Err(FreshCliFailure::Load(errors)), Err("E_TYPED_TASK_EXECUTOR"))
+                    if name == "helper_window_nested_target" =>
+                {
+                    assert_eq!(errors.len(), 1, "nested ownership must fail before execution");
+                    assert_eq!(errors[0].code.as_deref(), Some("E_TYPED_TASK_EXECUTOR"));
+                }
+                (Err(FreshCliFailure::Run(errors)), Err(code)) if name != "helper_window_nested_target" => {
                     assert_eq!(errors[0].code.as_deref(), Some(code));
                     assert_eq!(errors.len(), 1, "the pool should be physically joined");
                 }

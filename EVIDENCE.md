@@ -6,6 +6,15 @@
 
 截至 W46，原文取自 [主线记录 6c78a4e](https://github.com/neko233-com/wang/commit/6c78a4e12823562426ce6efc089682c88e9f8c91)。下列节号和交叉引用沿用[当时的完整计划](https://github.com/neko233-com/wang/blob/6c78a4e12823562426ce6efc089682c88e9f8c91/PLAN.md)。现行合同、工作项和验收条件继续在根计划维护；本账本保留原始估分、测试边界、失败记录和当时的勾选顺序。
 
+## 近期公开主线：Windows 局部验收
+
+| 主线提交 / Git 树 | 已核对的范围 |
+|---|---|
+| [`bd20b96b`](https://github.com/neko233-com/wang/commit/bd20b96bc5a4c2eb81a6c4bbcce4ab1b0533812e) / `19f245ab88a95850367ea0e86269020b597015c7` | Windows x64 本机跨修复轮次累计 116 个不同的定向用例通过，并保留修复前的失败记录；两个行为样本各在 VM 与真实独立 Win64 PE 对拍。Windows 长路径 Git 缓存的完整定向组通过。不是在最终提交上重跑全部 116 项。 |
+| [`cb8b113f`](https://github.com/neko233-com/wang/commit/cb8b113f48c7f7e740f6b86c7413bce496451ffc) / `dbd5389098c9bbdd39e4643a9a640fedc4a6de61` | 该精确树的 18 项受影响范围检查通过：1 项真实 stock 执行、7 项 Core、6 项解析器、4 项 AOT。核对了测试进程退出与临时产物清理。 |
+
+两批覆盖可能重叠，不合计为新的去重用例总数，也不推定后续候选通过。本节不构成 Windows 整仓、MSI 实装、长稳或跨平台签收；没有启用私有 typed-frame `ROLE`，没有执行 D07 C 归档宿主路径，也没有运行 GitHub Actions。按 [PLAN.md](PLAN.md) 的同一口径，总进度估算仍为 **79.30%**，完整基础契约仍为 **7/25**。
+
 ## 进度基线
 
 > 历史起点，不是现行进度。
