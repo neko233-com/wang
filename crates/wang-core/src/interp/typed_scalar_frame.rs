@@ -419,6 +419,10 @@ mod tests {
             ("join_result_range_hard", "let", "Assert(n != 1);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("join_result_range_budget", "let", "Assert(false);", "", 0, Err("E_TYPED_TASK_RANGE_BUDGET"), old),
             ("join_result_cancel_owned", "let", "", "", 0, Ok(0), old),
+            ("join_result_i64_precise", "let", "", "", 0, Ok(37), old),
+            ("join_result_i64_min", "let", "", "", 0, Ok(37), old),
+            ("join_result_i64_max", "let", "", "", 0, Ok(37), old),
+            ("join_result_i64_err", "let", "Assert(false);", "", 0, Ok(1), old),
             ("group_ok", "let", "", "", 0, Ok(7), old),
             ("group_four", "let", "", "", 0, Ok(4), old),
             ("group_depend_ok", "let", "", "", 0, Ok(7), old),
@@ -444,7 +448,35 @@ mod tests {
             ("text_over_limit", "let", "", "", 0, Err("E_TYPED_TASK_CAPTURE_LENGTH"), ("string", "森林", "int32", "")),
         ] {
             let path = root.join(format!("{name}.wang"));
-            let source = if name == "join_result_cancel_owned" {
+            let source = if name.starts_with("join_result_i64_") {
+                let bits = match name {
+                    "join_result_i64_min" => i64::MIN,
+                    "join_result_i64_max" => i64::MAX,
+                    _ => 9_007_199_254_740_993,
+                };
+                let rejects = name == "join_result_i64_err";
+                format!(r#"
+                    async fn worker(n: int64) -> int64 {{ {check} return n; }}
+                    fn same(n: int64, want: int64, rejects: bool) -> int32 {{
+                        Assert(n == want); Assert(!rejects); return 37;
+                    }}
+                    fn rejected(code: int32, rejects: bool) -> int32 {{
+                        Assert(rejects); Assert(code == 1); return code;
+                    }}
+                    fn decode(v: Result<int64, int32>, want: int64, rejects: bool) -> int32 {{
+                        return match (v) {{
+                            Result.Ok(n) => same(n, want, rejects),
+                            Result.Err(code) => rejected(code, rejects),
+                        }};
+                    }}
+                    fn main() -> int32 {{
+                        let expected: int64 = {bits};
+                        let t: Task<int64> = Task.Launch(worker, expected);
+                        let r = Task.JoinResult(t);
+                        return decode(r, expected, {rejects});
+                    }}
+                "#).lines().map(str::trim).collect::<Vec<_>>().join("\n")
+            } else if name == "join_result_cancel_owned" {
                 r#"
                     async fn worker(n: int32) -> int32 { return n + 1; }
                     fn main() -> int32 {
@@ -735,6 +767,7 @@ mod tests {
                 "join_result_nested_empty" | "join_result_range_equal" | "join_result_range_reverse" => 1,
                 "join_result_range" => 4,
                 "join_result_range_top" | "join_result_range_hard" | "join_result_cancel_owned" => 2,
+                name if name.starts_with("join_result_i64_") => 1,
                 "join_result_range_budget" => 0,
                 "join_result_path_hard" => 1,
                 "join_result_serial_err" | "join_result_serial_ok" => 2,

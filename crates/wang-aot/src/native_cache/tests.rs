@@ -129,6 +129,53 @@ tone = { path = "vendor" }
 }
 
 #[test]
+fn native_package_cut_refuses_a_kept_nominal_constructor() {
+    let fixture = Fixture::new();
+    fixture.write("wang.toml", r#"[package]
+name = "gateway"
+entry = "main.wang"
+[dependencies]
+Wire = { path = "vendor" }
+"#);
+    fs::create_dir(fixture.0.join("vendor")).unwrap();
+    fixture.write("vendor/wang.toml", "[package]\nname=\"wire\"\nentry=\"lib.wang\"\n");
+    for source in ["vendor/lib.wang", "value.wang"] {
+        fixture.write(source, "pub class Packet { port: int32; }");
+    }
+
+    for (body, denied) in [
+        ("fn main() { let packet = new local.Packet { port: 4000 }; Io.Println(packet.port); }", false),
+        (r#"fn next_port() -> int32 { Io.Println("field operand"); return 4000; }
+fn main() { let packet = new other.Packet { port: next_port() }; Io.Println(packet.port); }"#, true),
+        (r#"let boot = new other.Packet { port: ParseI32("bad port") };
+fn main() { Io.Println(boot.port); }"#, true),
+    ] {
+        let text = format!(r#"import Wire as other;
+import "value.wang" as local;
+{body}"#);
+        fixture.write("main.wang", &text);
+        let origin = build_native_source(&fixture.0, None).unwrap();
+        let selected = std::collections::BTreeSet::from(["Wire".to_owned()]);
+        let compiler = AotCompiler::with_packages(
+            origin.build(), false, Some("x86_64-pc-windows-msvc"), Vec::new(), false, &selected,
+        ).unwrap();
+        assert_eq!(compiler.pruned_modules.len(), 1);
+        let (&module, reason) = compiler.pruned_modules.iter().next().unwrap();
+        assert_eq!(reason, "pkg:Wire");
+        let result = compiler.compile();
+        if denied {
+            let error = result.unwrap_err();
+            assert!(error.contains(&format!(
+                "module `pkg:Wire` is pruned from the product; constructor `m{module}::Packet`"
+            )), "{error}");
+        } else {
+            let (object, _, _) = result.unwrap();
+            assert!(!object.is_empty(), "same short name from retained module compiles");
+        }
+    }
+}
+
+#[test]
 fn persisted_coff_hit_reuses_exact_object_and_never_calls_codegen() {
     let fixture = Fixture::new();
     fixture.write("main.wang", r#"

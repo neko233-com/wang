@@ -12,5 +12,6 @@
 - [x] Consume an exact owned ticket with same-slot cancellation and proof of terminal packet, active index removal and original worker-body retirement before binding.
 - [x] Add authored racing cancellation/common successor and deterministic private cancellation, completion, timeout, revocation, wrong-owner and failure controls.
 - [x] Freeze actual typed worker exit evidence before legacy cancellation sampling; add the failed-body / request / cancelled-publication race control.
+- [x] Share one nominal signed result shape across checked type, worker proof, retired observation and existing inline codec; add int64 endpoints, callee flow, type/owner and carrier refusal controls.
 - [ ] Run the selected Windows stock source and admission tests when the aggregate source closes.
 - [ ] Confirm unchanged archive/native/existing executor denial during grouped acceptance. Do not mark C02 complete on this slice.

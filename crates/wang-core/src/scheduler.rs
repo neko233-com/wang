@@ -1246,8 +1246,13 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 vm.mark_worker();
                 vm.enter_task(Some(id), flag.clone());
                 vm.enter_ordinary_worker(owner);
-                let reject_project = matches!(&capture, TypedInput::Integer(crate::ir::TypedTaskCapture::Int32(_)))
-                    .then(|| program.clone());
+                use crate::ir::{TypedResultShape, TypedTaskCapture};
+                let reject_project = match (&capture, retirement.signed_shape()) {
+                    (TypedInput::Integer(TypedTaskCapture::Int32(_)), Some(shape @ TypedResultShape::I32))
+                    | (TypedInput::Integer(TypedTaskCapture::Int64(_)), Some(shape @ TypedResultShape::I64)) =>
+                        Some((program.clone(), shape)),
+                    _ => None,
+                };
                 vm.load_typed_leaf(program).ok()?;
                 let (capture, record) = match capture {
                     TypedInput::Integer(n) => (crate::Value::Int(n.into_bits()), false),
@@ -1258,8 +1263,11 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                     Ok(value) => value,
                     Err(diagnostics) if Vm::<StdHost>::is_typed_cancellation(&diagnostics) =>
                         return Some(Completed::Cancelled),
-                    Err(diagnostics) => return crate::ir::AuthoredLeafRejection::prove(
-                        reject_project.as_deref()?, module, &name, &diagnostics).map(Completed::Rejected),
+                    Err(diagnostics) => {
+                        let (project, shape) = reject_project?;
+                        return crate::ir::AuthoredLeafRejection::prove(
+                            &project, module, &name, shape, &diagnostics).map(Completed::Rejected);
+                    }
                 };
                 drop(vm);
                 match (record, value) {

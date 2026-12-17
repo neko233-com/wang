@@ -81,17 +81,53 @@ pub(crate) enum TypedObservation { Await, JoinResult, CancelAndJoin }
 impl TypedObservation {
     pub(crate) fn requires_stock(self) -> bool { self != Self::Await }
 
-    pub(crate) fn value_type(self, payload: Type) -> Type {
-        match self {
+    pub(crate) fn value_type(self, payload: Type, kind: TypedTaskKind) -> Option<Type> {
+        Some(match self {
             Self::Await => payload,
-            Self::JoinResult => TYPED_JOIN_RESULT_LAYOUT.ty(),
-            Self::CancelAndJoin => Type::Bool,
-        }
+            Self::JoinResult => TypedResultShape::for_kind(kind)?.layout().ty(),
+            Self::CancelAndJoin if kind == TypedTaskKind::Int32 => Type::Bool,
+            Self::CancelAndJoin => return None,
+        })
     }
 }
 
-pub(crate) const TYPED_JOIN_RESULT_LAYOUT: crate::types::InlineSum =
-    crate::types::InlineFamily::Result.default_layout();
+// This maps admitted checked worker kinds, not a caller-provided layout or
+// bit width. It is also the required nominal decoded packet shape.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TypedResultShape { I32, I64 }
+
+impl TypedResultShape {
+    pub(crate) fn for_kind(kind: TypedTaskKind) -> Option<Self> {
+        match kind {
+            TypedTaskKind::Int32 => Some(Self::I32),
+            TypedTaskKind::Int64 => Some(Self::I64),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn kind(self) -> TypedTaskKind {
+        match self { Self::I32 => TypedTaskKind::Int32, Self::I64 => TypedTaskKind::Int64 }
+    }
+
+    pub(crate) fn layout(self) -> crate::types::InlineSum {
+        use crate::types::{InlineSum, SumPayload::Signed, SumWidth};
+        let ok = match self { Self::I32 => SumWidth::W32, Self::I64 => SumWidth::W64 };
+        InlineSum::Result(Signed(ok), Signed(SumWidth::W32))
+    }
+
+    fn capture_ready(self, project: &CheckedProject, expr: &Expr) -> bool {
+        if project.types.get(expr.id as usize) != Some(&self.kind().capture_type()) {
+            return false;
+        }
+        match (&expr.kind, self) {
+            (ExprKind::Ident(_), _) => matches!(project.resolutions.get(expr.id as usize), Some(Res::None)),
+            (_, Self::I32) => matches!(checked_int32_leaf(project, expr, "", 2, &mut 2),
+                Some(Int32LeafValue::Constant(_))),
+            (ExprKind::Int(_), Self::I64) => matches!(project.resolutions.get(expr.id as usize), Some(Res::None)),
+            _ => false,
+        }
+    }
+}
 
 pub(crate) fn typed_wait_operand(expr: &Expr) -> Option<(&Expr, TypedObservation)> {
     match &expr.kind {
@@ -465,7 +501,9 @@ impl<'p> CheckedRootTasks<'p> {
         fn repeat_local(project: &CheckedProject, expr: &Expr, depth: usize) -> bool {
             if depth == 0 { return false; }
             let Some(ty) = project.types.get(expr.id as usize) else { return false; };
-            if !matches!(ty, Type::Int(_) | Type::Bool) && ty != &TYPED_JOIN_RESULT_LAYOUT.ty() {
+            if !matches!(ty, Type::Int(_) | Type::Bool)
+                && ![TypedResultShape::I32, TypedResultShape::I64].iter().any(|shape| ty == &shape.layout().ty())
+            {
                 return false;
             }
             let inner = |e: &Expr| repeat_local(project, e, depth - 1);
@@ -498,21 +536,19 @@ impl<'p> CheckedRootTasks<'p> {
                     match &instruction.op {
                         Statement::Bind { name, init } => {
                             if let Some(row) = self.project.typed_task_launch(init) {
-                                if row.result != TypedTaskKind::Int32 { return None; }
+                                let shape = TypedResultShape::for_kind(row.result)?;
                                 let (_, capture) = launch_operands(init)?;
-                                let ready = match &capture.kind {
-                                    ExprKind::Ident(_) => matches!(
-                                        self.project.resolutions.get(capture.id as usize), Some(Res::None)),
-                                    _ => matches!(checked_int32_leaf(self.project, capture, "", 2, &mut 2)?,
-                                        Int32LeafValue::Constant(_)),
-                                };
-                                if !ready || pending.replace((name.as_str(), init)).is_some() { return None; }
+                                if !shape.capture_ready(self.project, capture)
+                                    || pending.replace((name.as_str(), init)).is_some()
+                                { return None; }
                                 continue;
                             }
                             if self.project.typed_task_await(init).is_some() {
                                 let site = CheckedTypedHandoff::checked_ordered_bindings(self.project,
                                     self.main, pending.take()?, (name, init))?;
                                 if (depth > 0 && !site.wait().mode.requires_stock())
+                                    || (site.wait().result == TypedTaskKind::Int64
+                                        && site.wait().mode != TypedObservation::JoinResult)
                                     || !self.seen.insert(site.launch().site) || !self.waits.insert(site.wait().site)
                                 { return None; }
                                 actions.push(CheckedOwnerAction::Pair(site));
@@ -886,7 +922,7 @@ impl CheckedTypedAwait {
         let Some((task, mode)) = typed_wait_operand(expr) else { return false; };
         if mode != self.mode { return false; }
         let payload = result_type(self.result, self.record_key.as_ref());
-        let result = mode.value_type(payload.clone());
+        let Some(result) = mode.value_type(payload.clone(), self.result) else { return false; };
         self.site == expr.id && self.task_use == task.id
             && matches!(&task.kind, ExprKind::Ident(_))
 
@@ -1155,16 +1191,19 @@ fn stock_record_leaf(project: &CheckedProject, worker: &FnDef) -> Option<()> {
 // observer can consume that rejection after retirement.
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct AuthoredLeafRejection { assertion: ExprId }
+pub(crate) struct AuthoredLeafRejection { assertion: ExprId, result: TypedResultShape }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 impl AuthoredLeafRejection {
+    pub(crate) fn result_shape(&self) -> TypedResultShape { self.result }
+
     pub(crate) fn prove(
-        project: &CheckedProject, module: usize, name: &str, diagnostics: &[crate::Diagnostic],
+        project: &CheckedProject, module: usize, name: &str, result: TypedResultShape,
+        diagnostics: &[crate::Diagnostic],
     ) -> Option<Self> {
         let worker = project.functions.get(&format!("m{module}::{name}"))?;
         if worker.module != module || worker.name != name || worker.dll.is_some()
-            || !leaf(project, worker, TypedTaskKind::Int32) { return None; }
+            || !leaf(project, worker, result.kind()) { return None; }
         let body = executable_body(project, worker).ok()??;
         let [check, _] = body.instructions.as_ref() else { return None; };
         let Statement::Evaluate(assertion) = &check.op else { return None; };
@@ -1181,7 +1220,7 @@ impl AuthoredLeafRejection {
             && diagnostic.file.as_ref().is_some_and(|file|
                 std::sync::Arc::ptr_eq(file, source))
             && diagnostic.message == format!("runtime error: {}", super::AssertionFailure::FalseCondition.message()))
-            .then_some(Self { assertion: assertion.id })
+            .then_some(Self { assertion: assertion.id, result })
     }
 }
 

@@ -724,15 +724,8 @@ impl<H: Host> Vm<H> {
             let value = if wait.mode == crate::ir::TypedObservation::CancelAndJoin {
                 Value::Bool(observer.cancel_and_wait_retired(scheduler, budget).map_err(fail)?)
             } else if wait.mode == crate::ir::TypedObservation::JoinResult {
-                use crate::builtins::typed_result::RetiredInt32;
-                use crate::types::InlineVariant;
-                let (tag, bits) = match observer.wait_retired_int32_terminal(scheduler, budget).map_err(fail)? {
-                    RetiredInt32::Value(n) => (InlineVariant::Ok, n),
-                    // Stable scoped code: 1 = exact authored Assert(false).
-                    RetiredInt32::Rejected(_) => (InlineVariant::Err, 1),
-                };
-                crate::value::InlineSumValue::new(crate::ir::TYPED_JOIN_RESULT_LAYOUT, tag,
-                    Some(&Value::Int(i64::from(bits)))).map(Value::InlineSum).ok_or_else(state)?
+                let shape = crate::ir::TypedResultShape::for_kind(wait.result).ok_or_else(state)?;
+                observer.wait_retired_join_result(scheduler, budget, shape).map(Value::InlineSum).map_err(fail)?
             } else if let Some((key, fields)) = record {
                 let bits = observer.wait_retired_record(scheduler, budget, key, fields).map_err(fail)?;
                 // The original checked await has the exact nominal local

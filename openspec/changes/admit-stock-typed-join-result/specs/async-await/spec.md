@@ -2,7 +2,7 @@
 
 ### Requirement: Scoped recoverable Int32 task observation
 
-The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.JoinResult(ticket)` observations for eligible serial `Task<int32>` launches in main. It SHALL produce the existing checked `Result<int32, int32>` type. Only an uncancelled, authenticated retired rejection from the exact authored `Assert(false)` edge SHALL become `Err(1)`. This value denotes that authored rejection only. The normal result SHALL become `Ok(payload)` with the exact signed Int32 payload. No numeric sentinel SHALL indicate success or failure.
+The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.JoinResult(ticket)` observations for eligible serial signed scalar launches in main. It SHALL produce the existing checked `Result<int32, int32>` or `Result<int64, int32>` type corresponding exactly to the original checked worker result. Only an uncancelled, authenticated retired rejection from the exact authored `Assert(false)` edge SHALL become `Err(1)`. This value denotes that authored rejection only. The normal result SHALL become `Ok(payload)` with the exact signed worker-width payload; the Int64 payload and tag SHALL remain independent. The signed Int32 error lane SHALL use canonical padding. A mismatched packet width, nominal record carrier or malformed tag SHALL NOT synthesize a recovery value. No numeric sentinel SHALL indicate success or failure. An Int64 pair in a structured owner SHALL use its own exact JoinResult observer; a different pair cannot grant it a new typed await route.
 
 #### Scenario: Authenticate and select the authored rejection
 
@@ -64,6 +64,13 @@ The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.Join
 - **AND** `false` SHALL require a completed retired Int32 packet, not an earlier state hint
 - **AND** external/pre-existing cancellation, scope revocation, deadline/timeout, malformed or failed packets or unproved retirement MUST remain hard
 - **AND** physical stock pool retirement MUST still precede a normal CLI process result
+
+#### Scenario: Preserve the complete wide result through ordinary checked calls
+
+- **GIVEN** an admitted Int64 worker returns a signed endpoint or a value above the exact floating-point integer range
+- **WHEN** the original observer produces the canonical `Result<int64, int32>` and a checked callee matches it
+- **THEN** `Ok` MUST preserve the exact signed bits independent of tag, and a proved `Err(1)` MUST preserve its separate Int32 payload with cleared unused bits
+- **AND** no alternate callee, mismatched width, wrong scheduler or forged record payload may supply that result
 
 #### Scenario: Do not mint authority from another route
 

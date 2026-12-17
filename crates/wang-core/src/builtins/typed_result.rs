@@ -1,4 +1,5 @@
 use super::*;
+use crate::ir::TypedResultShape;
 use std::time::{Duration, Instant};
 use std::future::Future;
 use std::pin::Pin;
@@ -47,6 +48,14 @@ impl StockRecordTag {
 }
 
 impl ResultWidth {
+    fn signed_shape(self) -> Option<TypedResultShape> {
+        match self {
+            Self::I32 => Some(TypedResultShape::I32),
+            Self::I64 => Some(TypedResultShape::I64),
+            Self::Record => None,
+        }
+    }
+
     fn accept(self, value: &TaskValue) -> bool {
         matches!((self, value),
             (Self::I32, TaskValue::I32(_)) | (Self::I64, TaskValue::I64(_)) | (Self::Record, TaskValue::Record(_, _)))
@@ -89,6 +98,26 @@ fn legacy_packet(packet: TypedPacket) -> Result<TaskValue, &'static str> {
         RetiredTerminal::Rejected(_) => Err("E_TYPED_TASK_FAILED"),
         RetiredTerminal::Cancelled(_) => Err("E_TYPED_TASK_CANCELLED"),
     }
+}
+
+// Build a new canonical checked inline value, never reinterpret the
+// worker packet as a Result tag or trust unpacked caller bits.
+fn join_result_value(expected: TypedResultShape, packet: RetiredTerminal)
+    -> Result<crate::value::InlineSumValue, &'static str>
+{
+    use crate::types::InlineVariant;
+    let (tag, payload) = match (expected, packet) {
+        (TypedResultShape::I32, RetiredTerminal::Value(TaskValue::I32(bits))) =>
+            (InlineVariant::Ok, Value::Int(i64::from(bits))),
+        (TypedResultShape::I64, RetiredTerminal::Value(TaskValue::I64(bits))) =>
+            (InlineVariant::Ok, Value::Int(bits)),
+        (_, RetiredTerminal::Rejected(proof)) if proof.result_shape() == expected =>
+            (InlineVariant::Err, Value::Int(1)),
+        (_, RetiredTerminal::Cancelled(_)) => return Err("E_TYPED_TASK_CANCELLED"),
+        _ => return Err("E_TYPED_TASK_STATE"),
+    };
+    crate::value::InlineSumValue::new(expected.layout(), tag, Some(&payload))
+        .ok_or("E_TYPED_TASK_STATE")
 }
 
 fn narrow(packet: TypedPacket) -> Result<i32, &'static str> {
@@ -135,6 +164,7 @@ pub(crate) struct RetirementProducer {
 }
 
 impl RetirementProducer {
+    pub(crate) fn signed_shape(&self) -> Option<TypedResultShape> { self.width.signed_shape() }
     // Called after the actual accepted worker counters and body retire.
     pub(crate) fn complete(&self, id: i64, n: i64) -> bool {
 
@@ -182,7 +212,7 @@ impl RetirementProducer {
                     && match value { TaskValue::Record(tag, bits) => self.record.as_ref() == Some(tag) && tag.canonical(bits), _ => true }
                     => Ok(RetiredTerminal::Value(value.clone())),
                 (Some(TaskOutcome::Failed), None) => match rejection {
-                    Some(proof) if self.width == ResultWidth::I32 => Ok(RetiredTerminal::Rejected(proof)),
+                    Some(proof) if self.signed_shape() == Some(proof.result_shape()) => Ok(RetiredTerminal::Rejected(proof)),
                     _ => Err("E_TYPED_TASK_FAILED"),
                 },
                 (Some(TaskOutcome::Cancelled), None) => Ok(RetiredTerminal::Cancelled(exit)),
@@ -413,6 +443,14 @@ impl Observer {
 
     pub(crate) fn cancel_and_wait_retired(self, scheduler: u64, budget: Duration) -> Result<bool, &'static str> {
         self.begin_cancel(scheduler)?.wait_retired(budget)
+    }
+
+    pub(crate) fn wait_retired_join_result(
+        self, scheduler: u64, budget: Duration, expected: TypedResultShape,
+    ) -> Result<crate::value::InlineSumValue, &'static str> {
+        let width = match expected { TypedResultShape::I32 => ResultWidth::I32, TypedResultShape::I64 => ResultWidth::I64 };
+        let packet = self.subscribe_width(scheduler, width)?.wait_scalar(budget)?;
+        join_result_value(expected, packet)
     }
 
     pub(crate) fn wait_retired_int32_terminal(
@@ -684,6 +722,48 @@ fn typed_completion_subscription_wakes_once_after_retirement_and_never_replays()
         drop(pending);
         assert!(slot.upgrade().is_none());
         assert_eq!(ledger.snapshot().2.iter().filter(|event| matches!(event, Event::Retired(_))).count(), 1);
+    }
+}
+
+#[test]
+fn join_result_scalar_contract_preserves_full_i64_and_refuses_foreign_carriers() {
+    use crate::types::InlineVariant;
+    for expected in [i64::MIN, 9_007_199_254_740_993, i64::MAX] {
+        let checked = join_result_value(TypedResultShape::I64,
+            RetiredTerminal::Value(TaskValue::I64(expected))).unwrap();
+        assert_eq!(checked.variant(), InlineVariant::Ok);
+        assert_eq!(checked.split_words(), Some((expected as u64, 0)));
+        assert!(matches!(checked.payload(), Some(Value::Int(actual)) if actual == expected));
+    }
+    // The same ordinary checked codec used by authenticated rejections
+    // canonically clears unused upper payload bits for the Int32 Err lane.
+    let err = crate::value::InlineSumValue::new(TypedResultShape::I64.layout(),
+        InlineVariant::Err, Some(&Value::Int(1))).unwrap();
+    assert_eq!(err.split_words(), Some((1, 1)));
+    let record = StockRecordTag { key: Arc::from("m0::Other"), fields: 1 };
+    for forged in [
+        RetiredTerminal::Value(TaskValue::I32(7)),
+        RetiredTerminal::Value(TaskValue::Record(record.clone(), [7, 0, 0, 0])),
+        RetiredTerminal::Value(TaskValue::Record(record, [7, 0, 0, 1])),
+    ] {
+        assert!(matches!(join_result_value(TypedResultShape::I64, forged), Err("E_TYPED_TASK_STATE")));
+    }
+    assert!(matches!(join_result_value(TypedResultShape::I64,
+        RetiredTerminal::Cancelled(WorkerExit::AtCancellationGate)), Err("E_TYPED_TASK_CANCELLED")));
+
+    let root = RootThread::capture().unwrap();
+    let (ledger, entry) = crate::scheduler::ordinary_ownership::Ledger::test_entry();
+    for scheduler in [41, 42] {
+        let (id, flag, body, mut observer) = reserve(root, 41, entry.reserve().unwrap()).unwrap();
+        let producer = observer.prepare_retirement();
+        body.reject_offer();
+        complete(id, 7);
+        drop(body);
+        producer.after_worker_retired(None, WorkerExit::ValidReturn);
+        assert!(matches!(observer.wait_retired_join_result(scheduler, Duration::ZERO, TypedResultShape::I64),
+            Err(code) if code == if scheduler == 41 { "E_TYPED_TASK_STATE" } else { "E_TYPED_TASK_OWNER" }));
+        assert!(!flag.is_cancelled());
+        assert_eq!(ledger.snapshot().1, 0);
     }
 }
 

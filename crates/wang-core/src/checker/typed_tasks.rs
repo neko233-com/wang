@@ -280,18 +280,22 @@ impl Checker {
             let admitted = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
             #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
             let admitted = false;
-            if !admitted || kind != TypedTaskKind::Int32 || self.typed_tasks.grouped
+            if !admitted || self.typed_tasks.grouped
                 || self.typed_tasks.helper.is_some()
                 || self.typed_tasks.checking_arm.is_some() || self.is_local("Task")
                 || self.lookup_global(module, "Task").is_some() || self.modules[module].aliases.contains_key("Task")
             {
                 self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
-                    "structured observation requires one immutable direct stock Windows int32 task");
+                    "structured observation requires one immutable direct stock Windows signed scalar task");
                 return true;
             }
         }
         let payload = site.value_type();
-        let want = mode.value_type(payload.clone());
+        let Some(want) = mode.value_type(payload.clone(), kind) else {
+            self.error_code(module, span, "E_TYPED_TASK_TYPE",
+                "JoinResult requires exact int32 or int64; CancelAndJoin requires int32");
+            return true;
+        };
         if annotation.is_some_and(|ty| self.resolve_type(ty, module) != want) {
             self.error_code(module, span, "E_TYPED_TASK_TYPE", format!("typed task result must be {want}"));
             return true;
@@ -401,8 +405,12 @@ impl Checker {
             TypedTaskKind::Int32
         };
 
-        if (group || in_owner_block) && kind != TypedTaskKind::Int32 {
+        if group && kind != TypedTaskKind::Int32 {
             self.error_code(module, span, "E_TYPED_TASK_CONTEXT", "overlapping tickets require int32 leaves");
+            return;
+        }
+        if in_owner_block && crate::ir::TypedResultShape::for_kind(kind).is_none() {
+            self.error_code(module, span, "E_TYPED_TASK_CONTEXT", "a structured owner requires a signed scalar leaf");
             return;
         }
         let site = CheckedTypedLaunch {
@@ -969,6 +977,42 @@ mod tests {
             src.replace("if (cancelled)", "let twice = Task.CancelAndJoin(ticket); if (cancelled)"),
             src.replace("let cancelled:", "let alias = ticket; let cancelled:")
                 .replace("CancelAndJoin(ticket)", "CancelAndJoin(alias)"),
+        ] { assert!(checked(bad, stock).is_err()); }
+        for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
+            ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
+        { assert!(checked(src.into(), profile).is_err()); }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn wide_join_result_retains_nominal_worker_output_and_accepts_only_exact_layout() {
+        let src = r#"
+            async fn worker(n: int64) -> int64 { return n; }
+            fn main() -> int32 {
+                let expected: int64 = 9007199254740993;
+                let ticket: Task<int64> = Task.Launch(worker, expected);
+                let result: Result<int64, int32> = Task.JoinResult(ticket);
+                return match (result) { Result.Ok(n) if (n == expected) => 1,
+                    Result.Ok(n) => 2, Result.Err(code) => code };
+            }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(src.into(), stock).unwrap();
+        let main = &project.functions[&project.main_key().unwrap()];
+        let Some(crate::ir::CheckedRootTasks::Single(site)) =
+            crate::ir::CheckedRootTasks::ordinary(&project, main) else { panic!("wide signed carrier") };
+        assert!(std::ptr::eq(site.worker(), &project.functions[&format!("m{}::worker", main.module)]));
+        assert_eq!(site.wait().result, TypedTaskKind::Int64);
+        assert_eq!(site.wait().mode, crate::ir::TypedObservation::JoinResult);
+        assert!(crate::ir::CheckedRootTasks::deadline(&project, main).is_none());
+        for bad in [
+            src.replace("Result<int64, int32>", "Result<int32, int32>"),
+            src.replace("Result<int64, int32>", "Result<int64, uint32>"),
+            src.replace("JoinResult", "CancelAndJoin"),
+            src.replace("return match", "let extra: Task<int64> = Task.Launch(worker, expected); return match"),
+            src.replace("return match", "let extra: Task<int64> = Task.Launch(worker, expected); let plain = await extra; return match"),
+            src.replace("Task.Launch(worker, expected)", "Task.Launch(alias, expected)")
+                .replace("let ticket:", "let alias = worker; let ticket:"),
         ] { assert!(checked(bad, stock).is_err()); }
         for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
             ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]

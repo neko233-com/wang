@@ -1386,6 +1386,18 @@ impl Parser {
             let mut items = Vec::new();
             let mut rest = None;
             while !self.at_eof() && !self.at(&TokenKind::RBracket) {
+                if let Some(comma) = self.eat(&TokenKind::Comma) {
+                    // Keep a missing element local to this list. Treating its
+                    // separator as an expression would lose the next element,
+                    // then confuse the enclosing list and the next match arm.
+                    if !self.depth_error() {
+                        self.diagnostics.push(Diagnostic::error_code(
+                            Some(self.file.clone()), comma.span, "E_MATCH_PATTERN_ELEMENT",
+                            "expected a list pattern element before `,`",
+                        ));
+                    }
+                    continue;
+                }
                 if let Some(token) = self.eat(&TokenKind::DotDot) {
                     if rest.replace(items.len()).is_some() {
                         self.error(token.span, "only one `..` is allowed in a list pattern");

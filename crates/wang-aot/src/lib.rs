@@ -3683,6 +3683,15 @@ impl<'a> AotCompiler<'a> {
         state: &mut FnState,
         plan: ConstructorPlan<'_>,
     ) -> Result<Value, String> {
+        // The definition remains in the shared checked graph after a native
+        // cut. Its presence is not permission to materialize that nominal
+        // identity (even through a constructor with no method call).
+        if let Some(name) = self.pruned_modules.get(&plan.definition.module) {
+            return Err(format!(
+                "AOT: module `{name}` is pruned from the product; constructor `{}` cannot be compiled",
+                plan.definition.key
+            ));
+        }
         if plan.definition.is_value {
             if self.program.value_layout(&plan.definition.key).is_some_and(|l| !l.is_pod()) {
                 return Err("unproved owning record construction".into());

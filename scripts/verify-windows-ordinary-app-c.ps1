@@ -4,7 +4,8 @@
 param(
     [Parameter(Mandatory)][string]$Plan,
     [Parameter(Mandatory)][ValidatePattern('\A[0-9A-F]{64}\z')][string]$PlanSha256,
-    [Parameter(Mandatory)][string]$ScratchRoot
+    [Parameter(Mandatory)][string]$ScratchRoot,
+    [switch]$VerifyPreparedOnly
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -80,6 +81,69 @@ function Hold([string]$Path,[string]$Sha,[long]$Cap,[switch]$ReadBytes) {
     return $owner
 }
 
+
+# Corroborate the measured DLL/library/header trio against the held output
+# manifest from the separately admitted SDK package producer.
+function Confirm-PreparedSdk($Files,[string]$Source) {
+    $sdk=ReadHeldJson $Files.sdk_manifest
+    ExactKeys $sdk @('format','source','version','target','abi_version','license','files') 'Embed SDK manifest'
+    Need ($sdk.format -is [string] -and $sdk.format -ceq 'wang-embed-sdk/1' -and
+        $sdk.source -is [string] -and $sdk.source -ceq $Source -and
+        $sdk.version -is [string] -and $sdk.version -cmatch '\A(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}\z' -and
+        $sdk.target -is [string] -and $sdk.target -ceq 'x86_64-pc-windows-msvc' -and
+        ($sdk.abi_version -is [int] -or $sdk.abi_version -is [long]) -and $sdk.abi_version -eq 1 -and
+        $sdk.license -is [string] -and $sdk.license -ceq 'MIT') 'Expected the same-source public Win64 Embed ABI 1 SDK'
+    ExactKeys $sdk.files @('LICENSE','wang_embed.dll','wang_embed.dll.lib','wang_embed.h') 'Embed SDK file roster'
+    foreach ($leaf in $sdk.files.Keys) {
+        $row=$sdk.files[$leaf]
+        ExactKeys $row @('sha256','bytes') "SDK manifest file $leaf"
+        Need ($row.sha256 -is [string] -and $row.sha256 -cmatch '\A[0-9A-F]{64}\z' -and
+            ($row.bytes -is [int] -or $row.bytes -is [long]) -and $row.bytes -gt 0) "Malformed SDK file receipt: $leaf"
+    }
+    foreach ($role in @('embed','import','header')) {
+        $held=$Files[$role]
+        $row=$sdk.files[[IO.Path]::GetFileName($held.Path)]
+        Need ($row.sha256 -ceq $held.Sha256 -and $row.bytes -eq $held.Length) "Mixed SDK artifact: $role"
+    }
+}
+
+# This is an exact fixture-payload comparison, not an alternative Wang
+# validator. The VM still decodes/checks each App during the separate run.
+function Confirm-PreparedArchive($Archive,$Main,$Logic) {
+    [byte[]]$raw=$Archive.Bytes
+    $magic=([Text.Encoding]::ASCII.GetBytes('WANGLIB') + [byte]1)
+    Need ($raw.Length -gt $magic.Length) 'Truncated App archive'
+    for ($i=0;$i -lt $magic.Length;$i++) {
+        Need ($raw[$i] -eq $magic[$i]) 'Expected ordinary WANGLIB magic'
+    }
+    $json=ReadHeldJson ([pscustomobject]@{Bytes=[byte[]]$raw[$magic.Length..($raw.Length-1)]})
+    ExactKeys $json @('format','abi','name','version','package_version','entry','target','files','links','required','policy') 'ordinary App header'
+    Need ($json.format -is [string] -and $json.format -ceq 'wanglib/1' -and
+        ($json.abi -is [int] -or $json.abi -is [long]) -and $json.abi -eq 2 -and
+        $json.entry -is [string] -and $json.entry -ceq 'main.wang' -and
+        $json.target -is [string] -and $json.target -ceq 'app' -and
+        $json.name -is [string] -and $json.name.Length -gt 0 -and $json.version -is [string] -and
+        $json.package_version -is [string] -and $json.files -is [array] -and $json.files.Count -eq 2 -and
+        $json.links -is [array] -and $json.links.Count -eq 0 -and $json.required -is [array]) 'Not the exact two-source ordinary App fixture shape'
+    foreach ($capability in $json.required) {
+        Need ($capability -is [string]) 'Malformed ordinary capability list'
+    }
+    ExactKeys $json.policy @('allow','deny','profiles') 'ordinary App default module policy'
+    Need ($json.policy.allow -is [array] -and $json.policy.allow.Count -eq 0 -and
+        $json.policy.deny -is [array] -and $json.policy.deny.Count -eq 0 -and
+        $json.policy.profiles -is [Collections.IDictionary] -and $json.policy.profiles.Count -eq 0) 'Unexpected nondefault App fixture policy'
+    $expected=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    $expected.Add('main.wang',$utf8.GetString($Main.Bytes))
+    $expected.Add('logic.wang',$utf8.GetString($Logic.Bytes))
+    foreach ($file in $json.files) {
+        ExactKeys $file @('name','source') 'App fixture source member'
+        Need ($file.name -is [string] -and $file.source -is [string] -and
+            $expected.ContainsKey($file.name) -and
+            [string]::Equals($file.source,$expected[$file.name],[StringComparison]::Ordinal)) 'Archive source differs from the held authored fixture'
+        [void]$expected.Remove($file.name)
+    }
+    Need ($expected.Count -eq 0) 'Missing authored App source'
+}
 
 # The generic Launch helper inherits stdin. This fixed-role adapter
 # instead uses its pre-exec Job, stream, completion and stop primitives.
@@ -166,7 +230,7 @@ try {
     # PowerShell comparisons can filter collections. Check scalar strings
     # before every untrusted identity comparison, regex or typed Hold call.
     Need ($spec.schema -is [string] -and $spec.source -is [string] -and $spec.tree -is [string] -and
-        $spec.schema -ceq 'wang-ordinary-app-c-assay/1' -and
+        $spec.schema -ceq 'wang-ordinary-app-c-assay/2' -and
         $spec.source -cmatch '\A[0-9a-f]{40}\z' -and $spec.tree -cmatch '\A[0-9a-f]{40}\z') 'Expected exact source and tree'
     ExactKeys $spec.producer @('path','sha256') 'external grouped producer binding'
     Need ($spec.producer.path -is [string] -and $spec.producer.sha256 -is [string] -and
@@ -176,7 +240,7 @@ try {
     ExactKeys $binding @('schema','source','tree','target','purpose','roles') 'producer binding'
     Need ($binding.schema -is [string] -and $binding.source -is [string] -and $binding.tree -is [string] -and
         $binding.target -is [string] -and $binding.purpose -is [string] -and
-        $binding.schema -ceq 'wang-ordinary-app-c-producer-binding/1' -and
+        $binding.schema -ceq 'wang-ordinary-app-c-producer-binding/2' -and
         $binding.source -ceq $spec.source -and $binding.tree -ceq $spec.tree -and
         $binding.target -ceq 'x86_64-pc-windows-msvc' -and
         $binding.purpose -ceq 'ordinary-app-embed-initializer-rollback') 'Wrong external producer binding identity or intent'
@@ -190,6 +254,7 @@ try {
         embed=@('wang_embed.dll',64MB,'ordinary-embed-abi1-dll','')
         import=@('wang_embed.dll.lib',2MB,'same-source-embed-import-library','')
         header=@('wang_embed.h',128KB,'same-source-embed-header','examples/embed/wang_embed.h')
+        sdk_manifest=@('manifest.json',8192,'same-source-embed-sdk-package-manifest','')
         first=@('app_a.wanglib',4096,'ordinary-app-a','')
         second=@('app_b.wanglib',4096,'ordinary-app-b','')
         rejected=@('app_rejected.wanglib',4096,'ordinary-app-staged-init-rejection','')
@@ -219,7 +284,9 @@ try {
         ExactKeys $bound @('kind','sha256') "external producer role $role"
         Need ($bound.kind -is [string] -and $bound.kind -ceq $roles[$role][2] -and
             $bound.sha256 -is [string] -and $bound.sha256 -ceq $pin.sha256) "Producer and independent plan role differ: $role"
-        $files[$role]=Hold $pin.path $pin.sha256 $roles[$role][1]
+        $readBytes=$role -cin @('sdk_manifest','first','second','rejected','main_source',
+            'first_source','second_source','rejected_source')
+        $files[$role]=Hold $pin.path $pin.sha256 $roles[$role][1] -ReadBytes:$readBytes
     }
     $bin=[IO.Path]::GetDirectoryName($files.consumer.Path)
     Need ($files.embed.Path -ceq (Join-Path $bin 'wang_embed.dll')) 'Consumer must import the pinned sibling Embed DLL'
@@ -228,6 +295,21 @@ try {
         @($entries.Name) -ccontains 'wang_embed.dll') 'Expected an isolated PE and DLL directory'
     Need ($files.first.Sha256 -cne $files.second.Sha256 -and $files.first.Sha256 -cne $files.rejected.Sha256 -and
         $files.second.Sha256 -cne $files.rejected.Sha256) 'The three ordinary App archives must differ'
+
+    Confirm-PreparedSdk $files $spec.source
+    Confirm-PreparedArchive $files.first $files.main_source $files.first_source
+    Confirm-PreparedArchive $files.second $files.main_source $files.second_source
+    Confirm-PreparedArchive $files.rejected $files.main_source $files.rejected_source
+    if ($VerifyPreparedOnly) {
+        $held=[ordered]@{}
+        foreach ($role in $roles.Keys) { $held[$role]=$files[$role].Sha256 }
+        [ordered]@{
+            schema='wang-ordinary-app-c-prepared/1'; plan_sha256=$PlanSha256; source=$spec.source; tree=$spec.tree
+            external_producer_binding_sha256=$producer.Sha256; held_sha256=$held; helpers=$usedHelpers
+            sdk_manifest_matches=$true; archive_sources_match=$true; process_started=$false
+        } | ConvertTo-Json -Depth 10 -Compress
+        return
+    }
 
     Initialize-ResumableJob
     Initialize-FocusedScratch

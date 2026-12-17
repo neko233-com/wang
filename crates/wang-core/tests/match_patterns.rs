@@ -40,6 +40,40 @@ fn list_patterns_reject_invalid_shapes() {
 }
 
 #[test]
+fn nested_list_pattern_reports_missing_element_without_losing_later_arms() {
+    use wang_core::{
+        ast::{ExprKind, Item, MatchPattern, Stmt},
+        parser::parse_file,
+        SourceFile, Span,
+    };
+    let source = concat!(
+        "\u{feff}fn classify(rows: [[int32]]) -> int32 {\r\n",
+        "    return match (rows) { [[1, /* \u{1f43e} */ , 2], ..] => 7, _ => 0 };\r\n",
+        "}\r\n",
+        "fn tail() {}\r\n",
+    );
+    let (ast, errors) = parse_file(SourceFile::new("main.wang", source));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let comma = source.find("*/ ,").unwrap() + 3;
+    assert_eq!(errors[0].code.as_deref(), Some("E_MATCH_PATTERN_ELEMENT"));
+    assert_eq!(errors[0].span, Some(Span::new(comma, comma + 1)));
+
+    let [Item::Fn(classify), Item::Fn(tail)] = ast.items.as_slice() else { panic!("{ast:?}"); };
+    assert_eq!(tail.name, "tail");
+    let [Stmt::Return { value: Some(result), .. }] = classify.body.as_ref().unwrap().stmts.as_slice()
+        else { panic!("{classify:?}"); };
+    let ExprKind::Match { arms, .. } = &result.kind else { panic!("{result:?}"); };
+    assert_eq!(arms.len(), 2);
+    assert!(matches!(&arms[0].pattern, MatchPattern::Sequence { items, rest: Some(1) }
+        if matches!(items.as_slice(), [MatchPattern::Sequence { items: inner, rest: None }] if inner.len() == 2)));
+    assert!(matches!(&arms[1].pattern, MatchPattern::Any));
+
+    let repaired = source.replace("*/ ,", "*/");
+    build_sources("main.wang", &[("main.wang".into(), repaired)])
+        .expect("the repaired nested pattern, suffix arm and trailing function all check");
+}
+
+#[test]
 fn possible_moves_merge_after_all_arms() {
     let source = r#"
 class Cell { n: int; }

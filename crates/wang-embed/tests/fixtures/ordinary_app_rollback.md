@@ -30,14 +30,24 @@ DLL. Do not relabel it as this App check or skip the App assertions.
    server-only hosted-idle harness. Admit its source and exact reviewed helper
    bytes (pinned Git UTF-8/LF or exact uniform Windows UTF-8/CRLF; no
    normalization), a separately reviewed same-source producer binding, and the plan
-   digest before invocation. The adapter accepts only "-Plan", "-PlanSha256",
-   and "-ScratchRoot". The plan is "wang-ordinary-app-c-assay/1", fields
+   digest before invocation. The adapter accepts "-Plan", "-PlanSha256",
+   "-ScratchRoot", and the optional read-only "-VerifyPreparedOnly". The
+   plan is "wang-ordinary-app-c-assay/2", fields
    schema/source/tree/producer/inputs; producer and each input pin is an
    absolute canonical local path plus uppercase SHA-256. The external
-   "wang-ordinary-app-c-producer-binding/1" binds exact source, tree, Win64 MSVC,
+   "wang-ordinary-app-c-producer-binding/2" binds exact source, tree, Win64 MSVC,
    ordinary App initialization-rollback intent, and the exact kind/digest for
    every fixed role listed in the adapter. A binding attests producer review
    separately; the adapter doesn't compile or infer binary provenance.
+   Pin the official SDK package manifest too. Before any Job is initialized,
+   the adapter confirms the same-source public Embed v1 DLL/import/header
+   lengths and SHA-256 digests against the package manifest and verifies each
+   ordinary App ABI 2 contains the exact held "main.wang" and variant
+   "logic.wang" UTF-8 source bytes (no newline normalization). For the
+   source-only envelope use bare project directories with no package links
+   or custom policy. "-VerifyPreparedOnly" emits only a prepared-input receipt,
+   never a launch or runtime receipt. The process path repeats these checks
+   on its own held inputs; no old prepared receipt substitutes for them.
    Use only an owned binary directory with "ordinary-app-c.exe" and
    "wang_embed.dll" beside one another. The argv order is fixed: App A, App B,
    failing App, pinned sibling DLL. The fresh cwd and effective minimal
