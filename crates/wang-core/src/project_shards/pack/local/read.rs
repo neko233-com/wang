@@ -62,6 +62,28 @@ pub fn read_local_resource_partition_range(
     read_held_partition_range(root, catalog, admitted.index(), id, offset, length, budget)
 }
 
+/// Open the requested range only after a witnessed transition in one local
+/// session. This does not persist a selection or modify the store. The returned
+/// stream retains the verified shard even after the local selection is dropped.
+pub fn open_local_resource_partition_revision_range(
+    store: &Path, namespace: &str, parent: &str, next: &str, partition: &str,
+    asset: &str, offset: &str, length: &str, max_verify_bytes: &str,
+) -> io::Result<super::LocalResourceAssetStream> {
+    let parent = super::product::exact_hex(parent)?;
+    let next = super::product::exact_hex(next)?;
+    let partition = super::product::exact_hex(partition)?;
+    let (asset, offset, length, budget) = parse_range_arguments(asset, offset, length, max_verify_bytes)?;
+    if length == 0 || parent == next {
+        return Err(invalid("resource partition revision read requires a nonempty range and distinct pins"));
+    }
+    let mut selection = super::LocalPartitionSelection::open(store, namespace, parent)?;
+    let expected = selection.version();
+    let (_, stream) = selection.select_verified_revision_range(
+        expected, partition, next, asset, offset, length as u64, budget,
+    )?;
+    Ok(stream)
+}
+
 pub(super) fn read_held_partition_range(
     root: HeldDir, catalog: HeldDir, index: &ResourcePartitionIndex,
     asset: AssetId, offset: u64, length: usize, max_verify_bytes: u64,

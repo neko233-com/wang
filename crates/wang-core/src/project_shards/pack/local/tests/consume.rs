@@ -610,6 +610,26 @@ fn partition_selection_rejects_stale_and_invalid_without_replacing_incumbent() {
     assert_eq!(witness.remaining(), 0);
     drop(witness);
     drop(verified_reader);
+    for (pin, partition, offset, length) in [
+        (hex::encode(bad), hex::encode(LEFT), "4", "2"),
+        (hex::encode(next), hex::encode(RIGHT), "4", "2"),
+        (hex::encode(next), hex::encode(LEFT), "4", "0"),
+        (hex::encode(next), hex::encode(LEFT), "5", "2"),
+    ] {
+        assert!(super::super::open_local_resource_partition_revision_range(
+            &fixture.root, NS, &hex::encode(old), &pin, &partition, &hex::encode(A),
+            offset, length, "6",
+        ).is_err());
+    }
+    let mut revision_stream = super::super::open_local_resource_partition_revision_range(
+        &fixture.root, NS, &hex::encode(old), &hex::encode(next), &hex::encode(LEFT),
+        &hex::encode(A), "4", "2", "6",
+    ).unwrap();
+    let mut tail = [0; 2];
+    revision_stream.read_exact(&mut tail).unwrap();
+    assert_eq!(&tail, b"t!");
+    assert_eq!(revision_stream.remaining(), 0);
+    drop(revision_stream);
     let mut next_stream = reader.open_asset_stream(selected, A, 0, 6, 6).unwrap();
     assert_eq!(next_stream.verified_shard_bytes(), 6);
     let mut old_bytes = [0; 4];
