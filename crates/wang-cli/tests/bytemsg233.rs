@@ -43,7 +43,7 @@ fn win64_native_bytemsg233_generated_wire_vectors() {
 fn run_vectors(native: bool) {
     let fixture = Fixture(support::exclusive_temp_dir("bytemsg233"));
     let schema = fixture.0.join("move.bmsg.json");
-    fs::write(&schema, r#"{"schema":"bymsg/v1","Legacy":{"Tick":"uint32"}}"#).unwrap();
+    fs::write(&schema, r#"{"schema":"bymsg/v1","Legacy":{"Tick":"uint32","MapA":{"map":{"key":"uint32","value":"int32"}},"MapB":"map<uint32,int32>"}}"#).unwrap();
     let legacy = fixture.call("bytemsg233 move.bmsg.json");
     assert_eq!(legacy.status.and_then(|status| status.code()), Some(0));
     let legacy = String::from_utf8(legacy.stdout).unwrap();
@@ -57,7 +57,7 @@ fn run_vectors(native: bool) {
       "PlayerMove":{"packetId":9,"Delta":"int32","Moving":{"type":"bool","tag":1},"Tick":"uint32","Name":"string","Blob":"bytes","Wide":"int64","Serial":"uint64","Single":"float32","Double":"float64"},
       "Ping":{"packetId":5,"Sequence":"uint32","Phase":"Phase","Result":"Result",
           "Flags":"list<bool>","Samples":{"list":"uint32"},"Deltas":{"type":"list<int32>"},
-          "Stage":"PositiveOnly"
+          "Stage":"PositiveOnly","Stats":{"map":["uint32","int32"]}
       },
       "Stamp":{"packetId":12,"Tick":"uint32","Rate":"float32"},
       "Wrapped":{"packetId":13,"Child":"Stamp","Nonce":"uint32"},
@@ -73,7 +73,7 @@ fn run_vectors(native: bool) {
     assert!(generated.stderr.is_empty() && !generated.stdout.is_empty());
     fs::write(fixture.0.join("codec.wang"), generated.stdout).unwrap();
     fs::write(fixture.0.join("wang.toml"),
-        "[package]\nname='bytemsg-fixture'\nentry='main.wang'\n[modules]\nallow=['binary','codec','Io','Crypto','Panic','Bytes','List','Simd','Math']\n").unwrap();
+        "[package]\nname='bytemsg-fixture'\nentry='main.wang'\n[modules]\nallow=['binary','codec','Io','Crypto','Panic','Bytes','List','Simd','Math','Map']\n").unwrap();
     // Source-derived Go goldens, not generated with Wang: upstream db7f9cf
     // file_parser.go reserves tag 1 then assigns Delta=2 and Tick=3;
     // Go SortedFieldNames visits tags 1/2/3 and omits scalar zero values.
@@ -86,9 +86,10 @@ fn main() {
     let flags: List<bool> = List.New();
     let samples: List<uint32> = List.New();
     let deltas: List<int32> = List.New();
+    let stats: Map<uint32, int32> = Map.New();
     let ping = new codec.ByteMsg_Ping {
         v_Sequence: 300, v_Phase: 0, v_Result: codec.Enum_Result_DENIED,
-        v_Flags: flags, v_Samples: samples, v_Deltas: deltas, v_Stage: codec.Enum_PositiveOnly_READY
+        v_Flags: flags, v_Samples: samples, v_Deltas: deltas, v_Stage: codec.Enum_PositiveOnly_READY, v_Stats: stats
     };
     let tiny = Bytes.New(3);
     if (codec.Append_Ping(tiny, 0, ping) != 3 || Crypto.HexEncode(tiny) != "08ac02") { Panic("second message vector"); }
@@ -158,6 +159,46 @@ fn main() {
     let plenty = Bytes.New(1024);
     plenty[0] = 99;
     if (codec.Append_Ping(plenty, 0, ping) != -1 || plenty[0] != 99) { Panic("aggregate list preflight output"); }
+
+    flags.Clear();
+    samples.Clear();
+    deltas.Clear();
+    // Insert high, zero, low. Go's numeric sort emits zero, 2, u32::MAX.
+    // Outer key 42 and length 0b; then count 03 and three key/value pairs.
+    stats.Set(4294967295, 7);
+    stats.Set(0, 0);
+    stats.Set(2, -3);
+    let mapOut = Bytes.New(13);
+    if (codec.Append_Ping(mapOut, 0, ping) != 13
+        || Crypto.HexEncode(mapOut) != "420b0300000205ffffffff0f0e") { Panic("canonical sorted map wire"); }
+    let mapRead = codec.Decode_Ping(mapOut, 0, mapOut.Len());
+    if (!mapRead.ok || mapRead.value.v_Stats.Len() != 3 || !mapRead.value.v_Stats.Has(0)
+        || mapRead.value.v_Stats.Get(0) != 0 || mapRead.value.v_Stats.Get(2) != -3
+        || mapRead.value.v_Stats.Get(4294967295) != 7) { Panic("typed map values"); }
+    let repeatedMap = Crypto.HexDecodeBytes("420502010201044203010200");
+    let firstMap = codec.Decode_Ping(repeatedMap, 0, 7);
+    let nextMap = codec.Decode_Ping(repeatedMap, 0, repeatedMap.Len());
+    if (!firstMap.ok || firstMap.value.v_Stats.Len() != 1 || firstMap.value.v_Stats.Get(1) != 2
+        || !nextMap.ok || nextMap.value.v_Stats.Len() != 1 || nextMap.value.v_Stats.Has(1)
+        || !nextMap.value.v_Stats.Has(2) || nextMap.value.v_Stats.Get(2) != 0) { Panic("Go duplicate map policy"); }
+
+    let mapTrailing = Crypto.HexDecodeBytes("420401010000");
+    let mapShort = Crypto.HexDecodeBytes("42030101ac");
+    let mapWrong = Crypto.HexDecodeBytes("4001");
+    let mapWide = Crypto.HexDecodeBytes("420701808080801000");
+    if (codec.Decode_Ping(mapTrailing, 0, mapTrailing.Len()).ok || codec.Decode_Ping(mapShort, 0, mapShort.Len()).ok
+        || codec.Decode_Ping(mapWrong, 0, mapWrong.Len()).ok || codec.Decode_Ping(mapWide, 0, mapWide.Len()).ok) { Panic("malformed map window"); }
+    // Fully present 257 pairs (all zero), not a count larger than its bytes.
+    let tooManyPairs = Bytes.New(519);
+    tooManyPairs[0] = 66;
+    tooManyPairs[1] = 132;
+    tooManyPairs[2] = 4;
+    tooManyPairs[3] = 129;
+    tooManyPairs[4] = 2;
+    if (codec.Decode_Ping(tooManyPairs, 0, tooManyPairs.Len()).ok) { Panic("map raw pair bound"); }
+    while (flags.Len() < 254) { flags.Push(false); }
+    plenty[0] = 99;
+    if (codec.Append_Ping(plenty, 0, ping) != -1 || plenty[0] != 99) { Panic("map and list aggregate preflight"); }
     let movement = new codec.ByteMsg_PlayerMove { v_Delta: -65, v_Moving: true, v_Tick: 300, v_Name: "", v_Blob: Bytes.New(0), v_Wide: 0, v_Serial: 0, v_Single: 0.0, v_Double: 0.0 };
     let output = Crypto.HexDecodeBytes("ee0000000000000000ff");
     if (codec.Append_PlayerMove(output, 1, movement) != 9) { Panic("append size"); }
@@ -316,6 +357,8 @@ fn main() {
         r#"{"schema":"bymsg/v1","enums":{"A_B":{"C":1},"A":{"B_C":2}},"Reply":{"State":"A"}}"#,
         r#"{"schema":"bymsg/v1","Reply":{"Items":"list<list<uint32>>"}}"#,
         r#"{"schema":"bymsg/v1","Reply":{"Items":{"list":"uint32","type":"int32"}}}"#,
+        r#"{"schema":"bymsg/v1","Reply":{"Stats":"map<string,int32>"}}"#,
+        r#"{"schema":"bymsg/v1","Reply":{"Stats":{"map":{"key":"uint32","value":"int32","extra":"bool"}}}}"#,
     ] {
         fs::write(&schema, invalid).unwrap();
         let refused = fixture.call("bytemsg233 move.bmsg.json");
