@@ -191,15 +191,18 @@ fn win64_native_equals_derives_readonly_utf8_fields_only() {
     let path = fixture.0.join("main.wang");
     fs::write(&path, r#"
 @Equals
+@ToString(type = text)
 class ActorKey {
     readonly Label: string;
     Kind: int32;
 }
 @Equals
+@ToString(type = text)
 class Manual {
-    // A matching handwritten method wins even if automatic generation would reject its field.
+    // Matching handwritten methods win even on an unsupported mutable field.
     Label: string;
     fn Equals(other: Manual) -> bool { return false; }
+    fn ToString() -> string { return self.Label; }
 }
 fn main() {
     let left = new ActorKey { Label: "星\0海", Kind: 7 };
@@ -214,6 +217,13 @@ fn main() {
     Io.Println(left.Equals(prefix));
     Io.Println(left.Equals(otherKind));
     Io.Println(m1.Equals(m2));
+    let display = new ActorKey { Label: "星\0e\u{0301}\"\\終", Kind: 7 };
+    let empty = new ActorKey { Label: "", Kind: 0 };
+    Io.Println(display.ToString());
+    Io.Println(display.ToString());
+    Io.Println(display.Label);
+    Io.Println(empty.ToString());
+    Io.Println(m1.ToString());
 }
 "#).unwrap();
 
@@ -226,7 +236,14 @@ fn main() {
     let run = fixture.run(&exe, "");
     assert_eq!(run.status.and_then(|s| s.code()), Some(0));
     assert!(run.stderr.is_empty());
-    assert_eq!(run.stdout, b"true\nfalse\nfalse\nfalse\nfalse\n");
+    assert_eq!(run.stdout, concat!(
+        "true\nfalse\nfalse\nfalse\nfalse\n",
+        "ActorKey(Label=星\0e\u{0301}\"\\終, Kind=7)\n",
+        "ActorKey(Label=星\0e\u{0301}\"\\終, Kind=7)\n",
+        "星\0e\u{0301}\"\\終\n",
+        "ActorKey(Label=, Kind=0)\n",
+        "manual\n",
+    ).as_bytes());
 
     fs::write(&path, r#"
 @Equals
@@ -235,6 +252,12 @@ class MutableText { Label: string; }
 class OptionalText { readonly Label: Option<string>; }
 @Equals
 class Referenced { readonly Other: MutableText; }
+@ToString(type = text)
+class MutableDisplay { Label: string; }
+@ToString(type = text)
+class OptionalDisplay { readonly Label: Option<string>; }
+@ToString(type = text)
+class ReferencedDisplay { readonly Other: MutableText; }
 @ToString(type = json)
 class NotJsonText { readonly Label: string; }
 @Equals(true)
@@ -253,7 +276,7 @@ fn main() {}
     assert_eq!(rejected.status.and_then(|s| s.code()), Some(1));
     assert!(rejected.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&rejected.stderr);
-    assert_eq!(stderr.matches("E_DERIVE_FIELD").count(), 4, "{stderr}");
+    assert_eq!(stderr.matches("E_DERIVE_FIELD").count(), 7, "{stderr}");
     assert_eq!(stderr.matches("E_DERIVE_ARGUMENT").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("E_DERIVE_COLLISION").count(), 2, "{stderr}");
     assert!(!fixture.0.join("refused").exists());

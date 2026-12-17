@@ -93,8 +93,9 @@ fn supported_fields(decl: &StructDecl, kind: Kind) -> bool {
         literal_name(&field.name) && names.insert(field.name.as_str())
         && plain_name(&field.ty).and_then(Type::from_name).is_some_and(|ty| match ty {
             Type::Bool | Type::Int(_) | Type::UInt(_) => true,
-            // Never admit text to formatting, default or the custom selector.
-            Type::Str => matches!(kind, Kind::Equals) && field.readonly,
+            // Text uses ordinary borrowed interpolation. JSON would need
+            // a checked scalar quote operation, not raw interpolation.
+            Type::Str => matches!(kind, Kind::Equals | Kind::Text) && field.readonly,
             _ => false,
         }))
 }
@@ -338,6 +339,8 @@ pub(super) fn expand(
                 if !supported_fields(decl, kind) {
                     let fields = if matches!(kind, Kind::Equals) {
                         "generated Equals requires 1 to 32 direct bool, integer or readonly string fields"
+                    } else if matches!(kind, Kind::Text) {
+                        "generated ToString(type = text) requires 1 to 32 direct bool, integer or readonly string fields"
                     } else {
                         "generated methods require 1 to 32 direct bool or integer fields"
                     };

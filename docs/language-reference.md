@@ -1033,7 +1033,11 @@ fn main() {
 
 ### 静态派生：只读字符串相等
 
-Win64 MSVC 的本地独立 Server 原生构建中，具体本地类的 `@Equals` 可比较直接声明的 `readonly Label: string;` 字段。通过 `new` 初始化；比较的是完整 UTF-8 字节，不正规化、不忽略大小写，内嵌 NUL 之后的字节也参与比较。原有布尔和整数比较不变；同签名手写 `fn Equals(other: Class) -> bool` 优先。可写字符串槽、可选字符串、容器及类引用仍不生成比较。不更改 `==`、`@ToString`、`@Default`、VM、归档或客户端热更。
+Win64 MSVC 的本地独立 Server 原生构建中，具体本地类的 `@Equals` 可比较直接声明的 `readonly Label: string;` 字段。通过 `new` 初始化；比较的是完整 UTF-8 字节，不正规化、不忽略大小写，内嵌 NUL 之后的字节也参与比较。原有布尔和整数比较不变；同签名手写 `fn Equals(other: Class) -> bool` 优先。可写字符串槽、可选字符串、容器及类引用仍不生成比较。不更改 `==`、`@Default`、VM、归档或客户端热更。
+
+### 静态派生：只读字符串文本格式
+
+同一 Win64 MSVC 独立 Server AOT 构建中，`@ToString(type = text)` 也支持直接声明的 `readonly Label: string;`。按字段声明顺序插入完整文本，保留 UTF-8、空串和内嵌 NUL，不转义、不正规化；这是便于查看的文本，不是 JSON。同签名手写 `fn ToString() -> string` 优先。可写或可选字符串、容器及类引用仍不参与生成；`@ToString(type = json)` 仍不接受字符串字段。不会启用 VM、归档或客户端热更。
 
 ## 12. 协程 `wang func` `[implemented]`（基础）
 
