@@ -885,10 +885,12 @@ pub(super) fn verify_typed_runtime(bytes: &[u8]) -> Result<(), String> {
     verify_typed_defs(bytes, &TYPED_DEFS)
 }
 
+#[cfg(any(test, all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+mod typed_frame_role;
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(super) fn verify_typed_frame_runtime(bytes: &[u8]) -> Result<(), String> {
-    verify_typed_runtime(bytes)?;
-    verify_typed_defs(bytes, &["wang_task_i32_poll_ready_v1", "wang_task_i32_run_frame_v1"])
+    typed_frame_role::verify(bytes)
 }
 
 fn verify_typed_defs(bytes: &[u8], definitions: &[&str]) -> Result<(), String> {

@@ -174,8 +174,7 @@ impl Checker {
         let stock = false;
         stock && self.typed_tasks.in_entry && parent_loop == self.typed_tasks.owner_loop_depth
             && (parent_depth == 2 || self.typed_tasks.owner_block_depth == Some(parent_depth))
-            && self.typed_tasks.helper.is_none() && self.typed_tasks.record_worker.is_none()
-            && !self.typed_tasks.grouped && self.typed_tasks.join.is_none()
+            && self.typed_tasks.record_worker.is_none() && !self.typed_tasks.grouped && self.typed_tasks.join.is_none()
             && (self.typed_tasks.launch.is_none() || self.typed_tasks.wait.is_some())
     }
 
@@ -226,7 +225,7 @@ impl Checker {
         let stock_profile = false;
         let stock = stock_profile && self.typed_tasks.in_entry
             && self.loop_depth == self.typed_tasks.owner_loop_depth
-            && self.typed_tasks.helper.is_none() && !self.typed_tasks.grouped && self.typed_tasks.join.is_none();
+            && !self.typed_tasks.grouped && self.typed_tasks.join.is_none();
         let nominated = stock && (depth == 2 || self.typed_tasks.owner_block_depth == Some(depth))
             && (self.typed_tasks.launch.is_none() || self.typed_tasks.wait.is_some());
         let prior = self.typed_tasks.owner_block_depth;
@@ -281,7 +280,6 @@ impl Checker {
             #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
             let admitted = false;
             if !admitted || self.typed_tasks.grouped
-                || self.typed_tasks.helper.is_some()
                 || self.typed_tasks.checking_arm.is_some() || self.is_local("Task")
                 || self.lookup_global(module, "Task").is_some() || self.modules[module].aliases.contains_key("Task")
             {
@@ -330,7 +328,8 @@ impl Checker {
         let allow_serial = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         let allow_serial = false;
-        let group = !in_owner_block && serial && allow_serial && self.typed_tasks.wait.is_none()
+        let group = self.typed_tasks.helper.is_none()
+            && !in_owner_block && serial && allow_serial && self.typed_tasks.wait.is_none()
             && (self.typed_tasks.prior.is_empty() || self.typed_tasks.grouped) && self.modules.len() == 1
             && self.typed_tasks.launch.as_ref().is_some_and(|l| l.result == TypedTaskKind::Int32);
         if group && self.typed_tasks.prior.len() + self.typed_tasks.queued.len() + 1 >= MAX_STOCK_TYPED_GROUP {
@@ -344,7 +343,7 @@ impl Checker {
             return;
         }
         if !self.typed_tasks.in_entry || (depth != 2 && !in_owner_block) || mutable
-            || (serial && (!allow_serial || self.typed_tasks.helper.is_some()
+            || (serial && (!allow_serial
                 || (!group && (self.typed_tasks.grouped || self.typed_tasks.wait.is_none())) || self.typed_tasks.join.is_some()
                 || self.typed_tasks.ticket.as_deref() == Some(name)
                 || self.typed_tasks.queued.iter().any(|(ticket, _)| ticket == name)))
@@ -489,9 +488,15 @@ impl Checker {
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
                 "E_TYPED_TASK_CONTEXT", "a typed task requires one direct main await binding")];
         }
-        if project.typed_helper_key().is_some() && crate::ir::CheckedTypedHelperCall::checked(project).is_none() {
-            return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
-                "E_TYPED_TASK_CONTEXT", "typed helper requires one exact direct main call, local capture and returned await value")];
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if project.typed_helper_key().is_some() {
+            if crate::ir::CheckedTypedHelperCall::checked(project).is_none() {
+                return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
+                    "E_TYPED_TASK_CONTEXT", "typed helper requires one exact direct main call and a closed ownership plan")];
+            }
+            // Both the legacy exact handoff and shared recoverable plan have
+            // already proved every one-shot row and its leaf.
+            return Vec::new();
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if project.has_stock_typed_observation() {
@@ -1187,6 +1192,51 @@ mod tests {
         ] {
             assert!(checked(source, stock).is_err());
         }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_recoverable_helper_reuses_closed_branch_and_serial_plans() {
+        let src = r#"
+            async fn worker(n: int32) -> int32 { Assert(false); return n; }
+            async fn next(n: int32) -> int32 { return n + 10; }
+            fn decode(r: Result<int32, int32>) -> int32 {
+                return match (r) { Result.Ok(n) => n, Result.Err(e) => e };
+            }
+            fn helper(n: int32) -> int32 {
+                var seed: int32 = n;
+                if (n == 7) {
+                    let ticket: Task<int32> = Task.Launch(worker, n);
+                    let seen = Task.JoinResult(ticket);
+                    seed = decode(seen);
+                }
+                let second: Task<int32> = Task.Launch(next, seed);
+                let observed = Task.JoinResult(second);
+                return decode(observed);
+            }
+            fn main() -> int32 { return helper(7); }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(src.into(), stock).unwrap();
+        let main = &project.functions[&project.main_key().unwrap()];
+        let Some(crate::ir::CheckedRootTasks::Helper(proof)) =
+            crate::ir::CheckedRootTasks::ordinary(&project, main) else { panic!("exact helper owner"); };
+        assert!(std::ptr::eq(proof.helper, &project.functions[&format!("m{}::helper", main.module)]));
+        assert!(matches!(proof.plan, crate::ir::CheckedHelperPlan::Recoverable(actions)
+            if matches!(actions.as_slice(), [crate::ir::CheckedOwnerAction::Choose { .. }, crate::ir::CheckedOwnerAction::Pair(_)])));
+        assert!(crate::ir::CheckedRootTasks::deadline(&project, main).is_none());
+        for bad in [
+            src.replace("return helper(7);", "return helper(7) + helper(8);"),
+            src.replace("return helper(7);", "let alias = helper; return alias(7);"),
+            src.replace("let seen = Task.JoinResult(ticket);", "let seen = Result.Ok(0);"),
+            src.replace("let seen = Task.JoinResult(ticket);", "if (true) { Assert(true); } let seen = Task.JoinResult(ticket);"),
+            src.replace("if (n == 7)", "for index in 0..n"),
+        ] {
+            assert!(checked(bad.clone(), stock).is_err(), "unexpectedly accepted: {bad}");
+        }
+        for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
+            ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
+        { assert!(checked(src.into(), profile).is_err()); }
     }
 
     const DEADLINE_WORKER: &str = r#"async fn echo(n: int32) -> int32 {

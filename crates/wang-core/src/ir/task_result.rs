@@ -172,6 +172,8 @@ pub struct CheckedTypedHandoff<'p> {
     wait: &'p CheckedTypedAwait,
     worker: &'p FnDef,
     capture: &'p Expr,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    original: [&'p Expr; 2],
 }
 
 impl<'p> CheckedTypedHandoff<'p> {
@@ -252,7 +254,10 @@ impl<'p> CheckedTypedHandoff<'p> {
         {
             return None;
         }
-        Some(Self { generation: project, launch, wait, worker, capture })
+        Some(Self { generation: project, launch, wait, worker, capture,
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            original: [launch_expr, await_expr],
+        })
     }
 
     pub fn matches_generation(&self, project: &CheckedProject) -> bool {
@@ -263,6 +268,8 @@ impl<'p> CheckedTypedHandoff<'p> {
     pub fn wait(&self) -> &'p CheckedTypedAwait { self.wait }
     pub fn worker(&self) -> &'p FnDef { self.worker }
     pub fn capture(&self) -> &'p Expr { self.capture }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn original_sites(&self) -> [&'p Expr; 2] { self.original }
     pub fn capture_layout(&self) -> TypedTaskValueLayout {
         // Public construction refuses text; the private stock ownership
         // path borrows only launch/wait, never a native capture layout.
@@ -276,16 +283,24 @@ impl<'p> CheckedTypedHandoff<'p> {
 
 /// A single ordinary function identity taken from the original checked
 /// project, never an arbitrary callable. Code proof alone has no owner/pool.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) enum CheckedHelperPlan<'p> {
+    Plain(CheckedTypedHandoff<'p>),
+    Recoverable(Vec<CheckedOwnerAction<'p>>),
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) struct CheckedTypedHelperCall<'p> {
-    pub(crate) handoff: CheckedTypedHandoff<'p>,
+    pub(crate) plan: CheckedHelperPlan<'p>,
     pub(crate) helper: &'p FnDef,
-    pub(crate) call: ExprId,
+    pub(crate) call: &'p Expr,
     pub(crate) input: i32,
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 impl<'p> CheckedTypedHelperCall<'p> {
     pub(crate) fn checked(project: &'p CheckedProject) -> Option<Self> {
-        if !project.globals.is_empty() || project.uses_serial_typed_pair() { return None; }
+        if !project.globals.is_empty() { return None; }
         let main = project.functions.get(&project.main_key()?)?;
         let helper = project.functions.get(project.typed_helper_key()?)?;
         let int = Type::Int(IntTy::I32);
@@ -315,6 +330,15 @@ impl<'p> CheckedTypedHelperCall<'p> {
         let ExprKind::Int(bits) = &input.kind else { return None; };
         let input = i32::try_from(*bits).ok()?;
 
+        if project.has_stock_typed_observation() {
+            let actions = CheckedRootTasks::recoverable_plan(project, helper)?;
+            if !actions.iter().all(|a| a.matches_leaves(&|site|
+                site.matches_generation(project) && leaf(project, site.worker(), site.launch().result)))
+            { return None; }
+            return Some(Self { plan: CheckedHelperPlan::Recoverable(actions), helper, call: source_call, input });
+        }
+        // Preserve the earlier non-recoverable helper's exact shape.
+        if project.typed_task_pairs().count() != 1 { return None; }
         let helper_body = executable_body(project, helper).ok()??;
         let [start, observe, ret] = helper_body.instructions.as_ref() else { return None; };
         let Statement::Bind { init: launch, .. } = &start.op else { return None; };
@@ -330,7 +354,7 @@ impl<'p> CheckedTypedHelperCall<'p> {
             || !local(handoff.capture(), parameter) || !local(result, observed)
             || !leaf(project, handoff.worker(), TypedTaskKind::Int32)
         { return None; }
-        Some(Self { handoff, helper, call: source_call.id, input })
+        Some(Self { plan: CheckedHelperPlan::Plain(handoff), helper, call: source_call, input })
     }
 }
 
@@ -485,13 +509,17 @@ impl<'p> CheckedRootTasks<'p> {
     // Analyze linear execution per lexical region, not global row order.
     // Both arms join only at empty ownership, and only their selected
     // future actions will be handed to runtime.
-    fn recoverable_regions(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
+    fn recoverable_plan(project: &'p CheckedProject, owner: &'p FnDef) -> Option<Vec<CheckedOwnerAction<'p>>> {
         let [module] = project.modules.as_slice() else { return None; };
         let i32_ty = TypedTaskKind::Int32.value_type();
+        let root = std::ptr::eq(project.functions.get(&project.main_key()?)?, owner);
+        // The helper wrapper separately proves the exact ordinary call, its
+        // single parameter and original FnDef. The same body scanner consumes
+        // its rows; no helper-local range replay in this source contract.
         if !module.aliases.is_empty() || !module.package_imports.is_empty() || module.is_dep
-            || main.ret != i32_ty || main.is_async || main.is_extern || main.dll.is_some()
-            || !main.params.is_empty() || !main.type_params.is_empty()
-            || !main.annotations.is_empty() || main.generic_instance.is_some()
+            || owner.ret != i32_ty || owner.is_async || owner.is_extern || owner.dll.is_some()
+            || (root && !owner.params.is_empty()) || !owner.type_params.is_empty()
+            || !owner.annotations.is_empty() || owner.generic_instance.is_some()
             || project.typed_task_group || project.typed_task_join().is_some()
         { return None; }
 
@@ -521,7 +549,8 @@ impl<'p> CheckedRootTasks<'p> {
 
         struct OwnerRegions<'a> {
             project: &'a CheckedProject,
-            main: &'a FnDef,
+            owner: &'a FnDef,
+            ranges: bool,
             seen: std::collections::BTreeSet<ExprId>,
             waits: std::collections::BTreeSet<ExprId>,
             rows: usize,
@@ -545,7 +574,7 @@ impl<'p> CheckedRootTasks<'p> {
                             }
                             if self.project.typed_task_await(init).is_some() {
                                 let site = CheckedTypedHandoff::checked_ordered_bindings(self.project,
-                                    self.main, pending.take()?, (name, init))?;
+                                    self.owner, pending.take()?, (name, init))?;
                                 if (depth > 0 && !site.wait().mode.requires_stock())
                                     || (site.wait().result == TypedTaskKind::Int64
                                         && site.wait().mode != TypedObservation::JoinResult)
@@ -580,7 +609,7 @@ impl<'p> CheckedRootTasks<'p> {
                         Statement::Range { id, bounds, body, .. } => {
                             // Existing evaluated-once, signed, half-open
                             // range only. No live slot crosses the backedge.
-                            if pending.is_some() || !matches!(bounds.integer, Integer::Signed(_)) {
+                            if !self.ranges || pending.is_some() || !matches!(bounds.integer, Integer::Signed(_)) {
                                 return None;
                             }
                             let mut turn = Vec::new();
@@ -609,11 +638,18 @@ impl<'p> CheckedRootTasks<'p> {
             }
         }
         let rows = project.typed_task_pairs().count();
-        if rows == 0 || rows > crate::checker::MAX_STOCK_TYPED_PAIRS { return None; }
-        let mut regions = OwnerRegions { project, main, rows, seen: Default::default(), waits: Default::default() };
+        if rows == 0 || rows > crate::checker::MAX_STOCK_TYPED_PAIRS
+            || project.typed_task_pairs().any(|(launch, wait)|
+                launch.owner_entry != owner.key || wait.owner_entry != owner.key)
+        { return None; }
+        let mut regions = OwnerRegions { project, owner, ranges: root, rows, seen: Default::default(), waits: Default::default() };
         let mut actions = Vec::new();
-        regions.block(executable_body(project, main).ok()??, 0, true, false, &mut actions)?;
-        if regions.seen.len() != rows || CheckedOwnerAction::min_pairs(&actions) == 0 { return None; }
+        regions.block(executable_body(project, owner).ok()??, 0, true, false, &mut actions)?;
+        (regions.seen.len() == rows && CheckedOwnerAction::min_pairs(&actions) != 0).then_some(actions)
+    }
+
+    fn recoverable_regions(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
+        let actions = Self::recoverable_plan(project, main)?;
         if actions.iter().any(|a| !matches!(a, CheckedOwnerAction::Pair(_))) {
             return Some(Self::Conditional(actions));
         }

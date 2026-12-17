@@ -4,11 +4,15 @@ Typed await and legacy Boolean Join have deliberately different contracts. A pro
 
 ## Scope
 
-Add `Task.JoinResult(ticket)` only to the stock Windows x64 MSVC one-shot **source VM** path, with its original root, ownership ledger and retirement terminal. No new flag or portable ABI. Do not enable it for archived or native programs, hosted/embed APIs, reopened checked projects, alternate executors, helpers, overlapping groups, branches with live parent tickets, or other task kinds. Existing typed await and Boolean Join are unchanged.
+Add `Task.JoinResult(ticket)` only to the stock Windows x64 MSVC one-shot **source VM** path, with its original root, ownership ledger and retirement terminal. No new flag or portable ABI. Do not enable it for archived or native programs, hosted/embed APIs, reopened checked projects, alternate executors, unproved or repeated helper calls, overlapping groups, branches with live parent tickets, or other task kinds. Existing typed await and Boolean Join are unchanged.
 
 ## Fixed signed recovery carriers
 
 The same source-only checked plan admits `Task<int32>` as `Result<int32, int32>` and `Task<int64>` as `Result<int64, int32>`. The success lane must match the original checked worker's nominal width, and the stable `Err(1)` lane remains signed Int32. The wide form uses the existing split-word inline codec: all 64 success bits are preserved independently of the tag, and the unused upper bits of the error payload are canonically clear. These are ordinary checked Result values and may pass through ordinary checked Result callees or matches. A nominal record is **not** an inline Result payload here; its existing separate task carrier and layout remain unchanged. `CancelAndJoin` stays Int32-only.
+
+## Exact private call owner
+
+A single direct main return call can borrow the existing checked owner plan in a private synchronous Int32 helper. The same lowered body proof covers serial pairs and idle branches inside that helper. Repeated/aliased owner calls, helper-local range replay and any escape of the original observer remain unsupported. Ordinary value callees receive no task authority. The original fresh source root still owns terminal retirement on normal and hard exits.
 
 ## Exact owned cancellation
 

@@ -538,9 +538,9 @@ impl CheckedProject {
     }
 
     pub(crate) fn typed_helper_key(&self) -> Option<&str> {
-        let (launch, _) = self.typed_task_sources.as_ref()?;
         let main = self.main_key()?;
-        (launch.owner_entry != main).then_some(launch.owner_entry.as_str())
+        self.typed_task_pairs().find_map(|(launch, _)|
+            (launch.owner_entry != main).then_some(launch.owner_entry.as_str()))
     }
 
     pub fn typed_task_launch(&self, expr: &Expr) -> Option<&crate::ir::CheckedTypedLaunch> {

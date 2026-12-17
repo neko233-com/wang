@@ -443,6 +443,10 @@ mod tests {
             ("record_failed", "let", "Assert(false);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("helper_ok", "let", "", "", 0, Ok(7), old),
             ("helper_failed", "let", "Assert(false);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("helper_recoverable_ok", "let", "", "", 0, Ok(17), old),
+            ("helper_recoverable_err", "let", "Assert(false);", "", 0, Ok(11), old),
+            ("helper_recoverable_hard", "let", "Assert(n != 7);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("helper_recoverable_unselected", "let", "Assert(false);", "", 0, Ok(18), old),
             ("text_same", "let", "", "", 0, Ok(7), ("string", "森林", "int32", "")),
             ("text_distinct", "let", "", "", 0, Ok(9), ("string", "森琳", "int32", "")),
             ("text_over_limit", "let", "", "", 0, Err("E_TYPED_TASK_CAPTURE_LENGTH"), ("string", "森林", "int32", "")),
@@ -640,6 +644,27 @@ mod tests {
                         return a - b;
                     }}
                 "#)
+            } else if name.starts_with("helper_recoverable_") {
+                let input = if name == "helper_recoverable_unselected" { 8 } else { 7 };
+                format!(r#"
+                    async fn worker(n: int32) -> int32 {{ {check} return n; }}
+                    async fn next(n: int32) -> int32 {{ return n + 10; }}
+                    fn decode(r: Result<int32, int32>) -> int32 {{
+                        return match (r) {{ Result.Ok(n) => n, Result.Err(e) => e }};
+                    }}
+                    fn convert(n: int32) -> int32 {{
+                        var seed: int32 = n;
+                        if (n == 7) {{
+                            let first: Task<int32> = Task.Launch(worker, seed);
+                            let seen = Task.JoinResult(first);
+                            seed = decode(seen);
+                        }}
+                        let second: Task<int32> = Task.Launch(next, seed);
+                        let observed = Task.JoinResult(second);
+                        return decode(observed);
+                    }}
+                    fn main() -> int32 {{ return convert({input}); }}
+                "#)
             } else if name.starts_with("helper_") {
                 format!(r#"
                     async fn worker(n: int32) -> int32 {{ {check} return n; }}
@@ -776,6 +801,8 @@ mod tests {
                 "group_depend_ok" | "group_depend_second" => 3,
                 "group_depend_first" => 2,
                 "group_ok" | "group_first" | "group_second" | "group_both" => 2,
+                "helper_recoverable_ok" | "helper_recoverable_err" => 2,
+                "helper_recoverable_hard" | "helper_recoverable_unselected" => 1,
                 "serial_chain" => 3,
                 "serial_ok" | "serial_failed_middle" => 2,
                 "serial_failed_first" | "text_same" | "text_distinct"
