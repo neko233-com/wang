@@ -422,13 +422,19 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Resolve and download git tag dependencies.
+    /// Resolve Git dependencies.
     Get {
         #[arg(default_value = ".")]
         path: PathBuf,
-        /// Refresh lock revisions to the current tag/branch tip.
+        /// Refresh legacy root lock revisions to the current tag/branch tip.
         #[arg(long)]
         update: bool,
+        /// Install one direct git_package source at its exact named-ref commit.
+        #[arg(long, value_name = "ALIAS", requires = "commit", conflicts_with = "update")]
+        install: Option<String>,
+        /// Full expected commit ID; never request a lock pin update.
+        #[arg(long, value_name = "FULL_COMMIT", requires = "install")]
+        commit: Option<String>,
     },
     /// Add a git tag dependency to wang.toml.
     Add {
@@ -683,7 +689,11 @@ fn main() {
         Command::New { path, lib, template } => cmd_new(&path, lib, template.as_deref()),
         Command::Init { path, lib, template } => cmd_init(&path, lib, template.as_deref()),
         Command::Targets { json } => cmd_targets(json),
-        Command::Get { path, update } => cmd_get(&path, update),
+        Command::Get { path, update, install, commit } => match (install.as_deref(), commit.as_deref()) {
+            (Some(alias), Some(commit)) => cmd_install_git_member(&path, alias, commit),
+            (None, None) => cmd_get(&path, update),
+            _ => Err("--install and --commit must be used together".into()),
+        },
         Command::Add {
             name,
             git,
@@ -2548,12 +2558,21 @@ fn scaffold_plugin(path: &Path, allow_existing: bool) -> Result<(), String> {
 
 fn cmd_get(path: &Path, update: bool) -> Result<(), String> {
     let project = Project::discover(path)?;
-    let packages = manifest::resolve_all(&project, update)?;
+    print_git_resolution(manifest::resolve_all(&project, update)?);
+    Ok(())
+}
+
+fn cmd_install_git_member(path: &Path, alias: &str, commit: &str) -> Result<(), String> {
+    let project = Project::discover(path)?;
+    print_git_resolution(manifest::install_git_member_source(&project, alias, commit)?);
+    Ok(())
+}
+
+fn print_git_resolution(packages: Vec<PathBuf>) {
     println!("resolved {} package(s)", packages.len());
     for package in packages {
         println!("  {}", package.display());
     }
-    Ok(())
 }
 
 fn cmd_add(

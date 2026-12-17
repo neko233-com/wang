@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 mod graph;
 pub(crate) use graph::{installed_application_root, installed_source_graph, SelectedPin, Selections};
 pub(crate) mod identity_lock;
+mod install;
 mod update;
 
 fn default_version() -> String {
@@ -808,4 +809,12 @@ mod lock_selection;
 /// refreshes revisions to the current tag/branch tip.
 pub fn resolve_all(project: &Project, update: bool) -> Result<Vec<PathBuf>, String> {
     graph::collect(project, update)
+}
+
+/// Acquire one explicitly named Git source at the exact requested commit.
+/// Existing lock rows are constraints, not requests to advance current pins.
+pub fn install_git_member_source(
+    project: &Project, alias: &str, commit: &str,
+) -> Result<Vec<PathBuf>, String> {
+    graph::collect_install(project, alias, commit)
 }

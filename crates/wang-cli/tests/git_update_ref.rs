@@ -288,6 +288,15 @@ impl Fixture {
         self.run_owned(&mut cmd)
     }
 
+    #[cfg(target_env = "msvc")]
+    fn install_member(&self, project: &Path, home: &str, alias: &str, commit: &str) -> Output {
+        let mut cmd = self.command(env!("CARGO_BIN_EXE_wang"));
+        cmd.env("WANG_HOME", self.root.join(home)).env("GIT_ALLOW_PROTOCOL", "file")
+            .arg("get").arg(project)
+            .args(["--install", alias, "--commit", commit]);
+        self.run_owned(&mut cmd)
+    }
+
     fn assert_cache_path(&self, cache: &Path, home: &str) {
         // Wang can report the validated checkout using Windows' verbatim
         // prefix. Compare real existing paths, not their lexical spellings.
@@ -764,4 +773,116 @@ fn installed_git_member_graph_imports_root_two_packages_and_declared_child_offli
     fs::write(&dirty, source).unwrap();
     assert_eq!(fs::read(&lock).unwrap(), before);
     assert_eq!(git_files.map(|name| fs::read(cache.join(name)).unwrap()), cache_before);
+}
+
+#[cfg(target_env = "msvc")]
+#[test]
+#[cfg_attr(all(windows, target_arch = "x86_64", target_env = "msvc"), ignore = "requires provisioned installed Git and owned scratch")]
+fn rootless_git_member_install_stages_exact_named_source_before_read_only_use() {
+    // The outer runner owns libtest; every process uses the capped inner Job.
+    let f = Fixture::new_bounded();
+    assert!(f.url.starts_with("file:///"));
+    fs::remove_file(f.origin.join("wang.toml")).unwrap();
+    let base = f.origin.join("libs/base");
+    let higher = f.origin.join("libs/higher");
+    fs::create_dir_all(&base).unwrap();
+    fs::create_dir(&higher).unwrap();
+    fs::write(base.join("wang.toml"), b"[package]\nname='base'\nentry='lib.wang'\n").unwrap();
+    fs::write(base.join("lib.wang"), b"pub fn base() -> int { return 7; }\n").unwrap();
+    fs::write(higher.join("wang.toml"), format!(
+        "[package]\nname='higher'\nentry='lib.wang'\n[dependencies]\ninternal={{git_package={{origin='{}',branch='main',subdir='libs/base'}}}}\n", f.url)).unwrap();
+    fs::write(higher.join("lib.wang"),
+        b"import internal;\npub fn answer() -> int { return 6 * internal.base(); }\n").unwrap();
+    f.git(&f.origin, &["add", "libs"]);
+    f.git(&f.origin, &["commit", "-qm", "rootless fixture"]);
+    let exact = f.git(&f.origin, &["rev-parse", "HEAD"]);
+    f.git(&f.origin, &["tag", "-a", "stable", "-m", "rootless annotated pin"]);
+    f.git(&f.origin, &["branch", "missing-member"]);
+    assert!(!f.origin.join("wang.toml").exists());
+
+    let application = |name: &str, dependencies: &str, source: &[u8]| {
+        let app = f.root.join(name);
+        fs::create_dir(&app).unwrap();
+        fs::write(app.join("wang.toml"), format!(
+            "[package]\nname='{name}'\nentry='main.wang'\n[dependencies]\n{dependencies}")).unwrap();
+        fs::write(app.join("main.wang"), source).unwrap();
+        app
+    };
+    let app = application("rootless_branch", &format!(
+        "higher={{git_package={{origin='{0}',branch='main',subdir='libs/higher'}}}}\nbase={{git_package={{origin='{0}',branch='main',subdir='libs/base'}}}}\n", f.url),
+        b"import higher; import base;\nfn main() { Io.Println(higher.answer()); Io.Println(base.base()); }\n");
+    let lock_path = app.join("wang.lock");
+    let home = "rootless-home";
+    let cache = f.root.join(home).join("pkg");
+    let bad = if exact == "a".repeat(40) { "b".repeat(40) } else { "a".repeat(40) };
+
+    // The normal routes cannot mutate an empty cache.
+    let offline = f.cli(&app, home, "get", false);
+    assert_eq!(offline.status.code(), Some(1), "{offline:?}");
+    assert!(!cache.exists() && !lock_path.exists());
+
+    let wrong = f.install_member(&app, home, "higher", &bad);
+    assert_eq!(wrong.status.code(), Some(1), "{wrong:?}");
+    assert!(wrong.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("exact named Git ref does not match the requested commit"), "{wrong:?}");
+    assert!(!lock_path.exists() && fs::read_dir(&cache).unwrap().next().is_none());
+
+    let installed = f.install_member(&app, home, "higher", &exact);
+    assert!(installed.status.success(), "{installed:?}");
+    assert!(String::from_utf8_lossy(&installed.stdout).starts_with("resolved 2 package(s)\n"));
+    let lock = fs::read(&lock_path).unwrap();
+    let file: toml::Value = toml::from_str(std::str::from_utf8(&lock).unwrap()).unwrap();
+    let rows = file["packages"].as_array().unwrap();
+    assert_eq!(file["version"].as_integer(), Some(3));
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        assert_eq!(row["commit"].as_str(), Some(exact.as_str()));
+        assert_eq!(row["selector"].as_str(), Some("branch"));
+    }
+    let generations = cache.join("installed-v1");
+    let original_generation = fs::read_dir(&generations).unwrap().next().unwrap().unwrap().path();
+    let original_repo = fs::read_dir(&original_generation).unwrap().next().unwrap().unwrap().path();
+    let original_head = fs::read(original_repo.join(".git/HEAD")).unwrap();
+    let original_config = fs::read(original_repo.join(".git/config")).unwrap();
+    assert!(!original_repo.join("wang.toml").exists());
+
+    assert!(f.cli(&app, home, "get", false).status.success());
+    assert!(f.cli(&app, home, "check", false).status.success());
+    let run = f.cli(&app, home, "run", false);
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.stdout, b"42\n7\n");
+    assert!(run.stderr.is_empty(), "{run:?}");
+    assert_eq!(fs::read(&lock_path).unwrap(), lock);
+
+    // A requested different pin never advances an existing application lock.
+    let conflicted = f.install_member(&app, home, "higher", &bad);
+    assert_eq!(conflicted.status.code(), Some(1), "{conflicted:?}");
+    assert!(String::from_utf8_lossy(&conflicted.stderr).contains("conflicting wang.lock pins"), "{conflicted:?}");
+    assert_eq!(fs::read(&lock_path).unwrap(), lock);
+
+    let missing = application("rootless_missing", &format!(
+        "absent={{git_package={{origin='{}',branch='missing-member',subdir='libs/absent'}}}}\n", f.url),
+        b"fn main() {}\n");
+    let missing_lock = missing.join("wang.lock");
+    fs::write(&missing_lock, b"version = 2\n").unwrap();
+    let refused = f.install_member(&missing, home, "absent", &exact);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("missing or redirected Git package subdir"), "{refused:?}");
+    assert_eq!(fs::read(&missing_lock).unwrap(), b"version = 2\n");
+    assert_eq!(fs::read_dir(&generations).unwrap().count(), 1);
+
+    let tagged = application("rootless_tag", &format!(
+        "base={{git_package={{origin='{}',tag='stable',subdir='libs/base'}}}}\n", f.url),
+        b"import base;\nfn main() { Io.Println(base.base()); }\n");
+    let tag_install = f.install_member(&tagged, home, "base", &exact);
+    assert!(tag_install.status.success(), "{tag_install:?}");
+    let tag_run = f.cli(&tagged, home, "run", false);
+    assert!(tag_run.status.success(), "{tag_run:?}");
+    assert_eq!(tag_run.stdout, b"7\n");
+    assert!(tag_run.stderr.is_empty(), "{tag_run:?}");
+    assert_eq!(fs::read_dir(&generations).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1, "transaction stage was not cleaned");
+    assert_eq!(fs::read(original_repo.join(".git/HEAD")).unwrap(), original_head);
+    assert_eq!(fs::read(original_repo.join(".git/config")).unwrap(), original_config);
 }

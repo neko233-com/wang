@@ -4,6 +4,7 @@ use super::{
     ambiguous_git_pin, ensure_commit, git_head, load_lock, ref_tip, resolve_dependency, update,
     Dependency, LockFile, LockPackage, LockSelector, Manifest, Project, LOCK_VERSION, MEMBER_LOCK_VERSION,
 };
+use super::install::{self, ExactSource, PreparedSource};
 use crate::project::LocalWorkspaceRoot;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -45,6 +46,7 @@ pub(crate) struct Selections {
     by_location: HashMap<PathBuf, Checkout>,
     by_key: HashMap<(String, String, Option<String>), PathBuf>,
     member_locations: HashMap<MemberKey, PathBuf>,
+    prepared_source: Option<(ExactSource, PathBuf)>,
 }
 
 pub(super) fn conflict(name: &str) -> String {
@@ -178,6 +180,16 @@ impl Selections {
         } else {
             old.or(owner)
         };
+        let tag = dep.tag.as_deref();
+        let branch = dep.branch.as_deref();
+        let prepared = self.prepared_source.as_ref().filter(|(source, _)| source.matches(origin, tag, branch));
+        let required = match prepared {
+            Some((source, _)) if required.is_some_and(|pin| pin != source.commit.as_str()) => {
+                return Err(conflict(name));
+            }
+            Some((source, _)) => Some(source.commit.as_str()),
+            None => required,
+        };
         let selector = declared_selector(name, dep)?;
         let named = selector != LockSelector::Head;
         if self.installed_only {
@@ -188,8 +200,15 @@ impl Selections {
                 return Err(format!("E_GIT_PACKAGE_PIN: dependency {name} is not locked for this Git package; run wang get offline"));
             }
         }
-        let cache = super::package_cache_dir_under(&super::wang_home(), origin,
-            dep.tag.as_deref(), dep.branch.as_deref());
+        let legacy_cache = || super::package_cache_dir_under(&super::wang_home(), origin, tag, branch);
+        let cache = match prepared {
+            Some((_, repo)) => repo.clone(),
+            None if self.installed_only && named && required.is_some() => {
+                let exact = ExactSource::new(origin, tag, branch, required.expect("checked exact pin"))?;
+                exact.lookup(name)?.unwrap_or_else(legacy_cache)
+            }
+            None => legacy_cache(),
+        };
 
         let source = (mode == Mode::Update)
             .then(|| update::remote_ref(name, dep))
@@ -576,7 +595,7 @@ pub(super) fn collect(project: &Project, update: bool) -> Result<Vec<PathBuf>, S
         };
         let text = lock.encode()?;
         if installed_only {
-            write_member_lock(root, before.as_ref().map(|(_, text)| text.as_bytes()), &text)?;
+            write_member_lock(root, before.as_ref().map(|(_, text)| text.as_bytes()), &text, None)?;
         } else {
             std::fs::write(project.root.join("wang.lock"), text)
                 .map_err(|e| format!("cannot write wang.lock: {e}"))?;
@@ -585,7 +604,90 @@ pub(super) fn collect(project: &Project, update: bool) -> Result<Vec<PathBuf>, S
     Ok(walk.packages)
 }
 
-fn write_member_lock(root: &Path, prior: Option<&[u8]>, contents: &str) -> Result<(), String> {
+pub(super) fn collect_install(project: &Project, alias: &str, commit: &str) -> Result<Vec<PathBuf>, String> {
+    install::require_stage_platform()?;
+    let application = LocalWorkspaceRoot::open(&project.root)
+        .map_err(|_| "E_GIT_INSTALL_PATH: invalid application directory")?;
+    let root = application.path();
+    // The graph uses the same exact raw manifest captured for the publication
+    // check, not potentially older discovery-time parsed metadata.
+    let manifest_bytes = read_install_manifest(root)?;
+    let manifest = Manifest::parse(&root.join("wang.toml"), std::str::from_utf8(&manifest_bytes)
+        .map_err(|_| "E_GIT_INSTALL_PATH: application manifest is not UTF-8")?)?;
+    let member = manifest.dependencies.get(alias).and_then(|dependency| dependency.git_package.as_ref())
+        .ok_or("E_GIT_INSTALL_SCOPE: install must select a direct git_package alias")?;
+    let source = ExactSource::new(&member.origin, member.tag.as_deref(), member.branch.as_deref(), commit)?;
+    let pkg = install::bootstrap_cache(&project.root)?;
+    if installed_application_root(&project.root)?.path() != root {
+        return Err("E_GIT_INSTALL_PATH: application package directory changed before installation".into());
+    }
+    let before = super::read_lock(root)?;
+    let lock = before.as_ref().map(|(lock, _)| lock);
+    if let Some(pin) = select_at(lock, alias, &member.origin, Some(&member.subdir))? {
+        let expected = if member.tag.is_some() { LockSelector::Tag } else { LockSelector::Branch };
+        if pin.selector != Some(expected) || pin.tag.as_deref() != member.tag.as_deref().or(member.branch.as_deref())
+            || pin.commit.as_deref() != Some(commit)
+        {
+            return Err(conflict(alias));
+        }
+    }
+
+    let prepared = PreparedSource::prepare(pkg, source, alias)?;
+    let validate = |repo: &Path| -> Result<(Vec<PathBuf>, String), String> {
+        let mut selections = Selections::for_application(&manifest);
+        selections.prepared_source = Some((prepared.source.clone(), repo.to_owned()));
+        let mut walk = Walk::new(root, selections, Mode::Get, lock);
+        walk.visit(root, &manifest, None, false)?;
+        walk.verify_installed_entries()?;
+        let encoded = LockFile { version: MEMBER_LOCK_VERSION, packages: walk.rows }.encode()?;
+        Ok((walk.packages, encoded))
+    };
+    let (packages, encoded) = validate(&prepared.repo)?;
+
+    // A whole verified generation is published without replacing a target.
+    // If a separate process won, validate its actual member graph before
+    // replacing the lock. If locking fails, a complete snapshot is reusable.
+    verify_install_manifest(root, &manifest_bytes)?;
+    let (published, concurrent) = prepared.publish(alias)?;
+    let packages = if concurrent {
+        let (packages, winner_lock) = validate(&published)?;
+        if winner_lock != encoded {
+            return Err("E_GIT_INSTALL_PIN: installed snapshot resolves a different package graph".into());
+        }
+        packages
+    } else {
+        packages.into_iter().map(|path| match path.strip_prefix(&prepared.repo) {
+            Ok(part) if part.as_os_str().is_empty() => published.clone(),
+            Ok(part) => published.join(part),
+            Err(_) => path,
+        }).collect()
+    };
+    write_member_lock(root, before.as_ref().map(|(_, text)| text.as_bytes()), &encoded, Some(&manifest_bytes))?;
+    Ok(packages)
+}
+
+fn read_install_manifest(root: &Path) -> Result<Vec<u8>, String> {
+    let boundary = LocalWorkspaceRoot::open(root)
+        .map_err(|_| "E_GIT_INSTALL_PATH: invalid application manifest directory")?;
+    let file = root.join("wang.toml");
+    if boundary.path() != root || boundary.admit_file(&file).ok().as_deref() != Some(file.as_path())
+        || file.canonicalize().ok().as_deref() != Some(file.as_path())
+    {
+        return Err("E_GIT_INSTALL_PATH: application manifest is not an exact ordinary file".into());
+    }
+    std::fs::read(&file).map_err(|_| "E_GIT_INSTALL_PATH: cannot read the exact application manifest".into())
+}
+
+fn verify_install_manifest(root: &Path, prior: &[u8]) -> Result<(), String> {
+    if read_install_manifest(root).ok().as_deref() != Some(prior) {
+        return Err("E_GIT_INSTALL_LOCK: application manifest changed while installing".into());
+    }
+    Ok(())
+}
+
+fn write_member_lock(
+    root: &Path, prior: Option<&[u8]>, contents: &str, manifest_before: Option<&[u8]>,
+) -> Result<(), String> {
     use std::io::{ErrorKind, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -603,6 +705,9 @@ fn write_member_lock(root: &Path, prior: Option<&[u8]>, contents: &str) -> Resul
             _ => false,
         };
         if !matches { return Err("E_GIT_PACKAGE_LOCK: application lock changed while resolving".into()); }
+        if let Some(manifest_before) = manifest_before {
+            verify_install_manifest(root, manifest_before)?;
+        }
         Ok(())
     };
     unchanged()?;
