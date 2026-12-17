@@ -568,7 +568,7 @@ fn main() {
                 .map(usize::to_string).collect::<Vec<_>>().join("\t"));
             Ok(())
         })(),
-        Command::Refactor { command } => return refactor::run(command),
+        Command::Refactor { command } => exit(refactor::run(command)),
         Command::Format { path, check } => cmd_format(&path, check),
         Command::BuildBin { path, out, mode, backend, profile, private_symbols: true, .. } =>
             private_symbol_build::run(&path, out.as_deref(), &mode, backend.as_deref(), profile.as_deref()),

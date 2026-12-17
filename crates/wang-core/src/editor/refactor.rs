@@ -71,7 +71,7 @@ fn path_label(path: &Path) -> Option<String> {
         let std::path::Component::Normal(part) = component else { return None; };
         let part = part.to_str()?;
         if part.is_empty() || part.starts_with(' ') || part.ends_with(['.', ' '])
-            || part.chars().any(|c| c.is_control() || matches!(c, '\' | ':' | '"' | '<' | '>' | '|' | '?' | '*'))
+            || part.chars().any(|c| c.is_control() || matches!(c, '\\' | ':' | '"' | '<' | '>' | '|' | '?' | '*'))
         {
             return None;
         }
