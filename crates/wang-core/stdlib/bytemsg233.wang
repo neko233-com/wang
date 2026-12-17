@@ -53,8 +53,13 @@ fn bmsg_copy_payload(data: bytes, offset: int32, count: int32) -> bytes {
 }
 
 fn bmsg_store_payload(data: bytes, offset: int32, payload: bytes) {
+    bmsg_store_prefix(data, offset, payload, payload.Len());
+}
+
+// The caller has already checked both the exact encoded length and output.
+fn bmsg_store_prefix(data: bytes, offset: int32, payload: bytes, count: int32) {
     var i: int32 = 0;
-    while (i < payload.Len()) {
+    while (i < count) {
         data[offset + i] = payload[i];
         i += 1;
     }

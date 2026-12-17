@@ -58,6 +58,8 @@ fn run_vectors(native: bool) {
       "Ping":{"packetId":5,"Sequence":"uint32","Phase":"Phase","Result":"Result",
           "Flags":"list<bool>","Samples":{"list":"uint32"},"Deltas":{"type":"list<int32>"}
       },
+      "Stamp":{"packetId":12,"Tick":"uint32","Rate":"float32"},
+      "Wrapped":{"packetId":13,"Child":"Stamp","Nonce":"uint32"},
       "enums":{
           "Phase":["START","MOVING"],
           "Result":{"DENIED":-7,"OK":0},
@@ -231,6 +233,49 @@ fn main() {
     nanOut[0] = 99;
     wide.v_Single = Math.Float32FromBits(2143289344);
     if (codec.Append_PlayerMove(nanOut, 0, wide) != -1 || nanOut[0] != 99) { Panic("NaN must refuse before writes"); }
+
+    if (codec.PacketId_Stamp() != 12 || codec.PacketId_Wrapped() != 13) { Panic("child metadata"); }
+    let stamp = new codec.ByteMsg_Stamp { v_Tick: 300, v_Rate: 0.0 };
+    let wrapped = new codec.ByteMsg_Wrapped { Has_Child: true, v_Child: stamp, v_Nonce: 5 };
+    // Go generated message: child body [08 ac 02] is written after tag 1
+    // wire 2 and length 3, before the parent's tag 2 varint.
+    let nestedOut = Bytes.New(7);
+    if (codec.Append_Wrapped(nestedOut, 0, wrapped) != 7
+        || Crypto.HexEncode(nestedOut) != "0a0308ac021005") { Panic("nested exact wire"); }
+    let nestedRead = codec.Decode_Wrapped(nestedOut, 0, nestedOut.Len());
+    if (!nestedRead.ok || !nestedRead.value.Has_Child || nestedRead.value.v_Child.v_Tick != 300
+        || nestedRead.value.v_Nonce != 5) { Panic("nested decode"); }
+    let childUnknown = Crypto.HexDecodeBytes("0a0508ac0218011005");
+    let skipped = codec.Decode_Wrapped(childUnknown, 0, childUnknown.Len());
+    if (!skipped.ok || !skipped.value.Has_Child || skipped.value.v_Child.v_Tick != 300
+        || skipped.value.v_Nonce != 5) { Panic("nested unknown wire"); }
+
+    let explicitEmpty = Crypto.HexDecodeBytes("0a001005");
+    let emptyChild = codec.Decode_Wrapped(explicitEmpty, 0, explicitEmpty.Len());
+    let absentBytes = Crypto.HexDecodeBytes("1005");
+    let absent = codec.Decode_Wrapped(absentBytes, 0, absentBytes.Len());
+    let omitted = Bytes.New(2);
+    if (!emptyChild.ok || !emptyChild.value.Has_Child || emptyChild.value.v_Child.v_Tick != 0
+        || !absent.ok || absent.value.Has_Child
+        || codec.Append_Wrapped(omitted, 0, emptyChild.value) != 2
+        || Crypto.HexEncode(omitted) != "1005") { Panic("explicit empty vs absent"); }
+    wrapped.Has_Child = false;
+    if (codec.Append_Wrapped(omitted, 0, wrapped) != 2
+        || Crypto.HexEncode(omitted) != "1005") { Panic("absent child does not emit retained value"); }
+
+    let childShort = Crypto.HexDecodeBytes("0a0208ac1005");
+    let duplicateChild = Crypto.HexDecodeBytes("0a000a00");
+    if (codec.Decode_Wrapped(childShort, 0, childShort.Len()).ok
+        || codec.Decode_Wrapped(duplicateChild, 0, duplicateChild.Len()).ok) { Panic("nested exact window and duplicate"); }
+    wrapped.Has_Child = true;
+    let tooShort = Crypto.HexDecodeBytes("eeee");
+    if (codec.Append_Wrapped(tooShort, 0, wrapped) != -1
+        || Crypto.HexEncode(tooShort) != "eeee") { Panic("short nested write"); }
+    wrapped.v_Child.v_Rate = Math.Float32FromBits(2143289344);
+    let invalidChildDest = Bytes.New(64);
+    invalidChildDest[0] = 99;
+    if (codec.Append_Wrapped(invalidChildDest, 0, wrapped) != -1
+        || invalidChildDest[0] != 99) { Panic("nested NaN staged before writes"); }
     Io.Println("bytemsg233-ok");
 }
 "#).unwrap();
@@ -254,7 +299,10 @@ fn main() {
     for invalid in [
         r#"{"schema":"bymsg/v1","A":{"packetId":1,"N":"int32"},"B":{"packetId":1,"N":"uint32"}}"#,
         r#"{"schema":"bymsg/v1","A":{"packetId":1,"N":"int32"},"B":{"N":"uint32"}}"#,
-        r#"{"schema":"bymsg/v1","A":{"packetId":1,"N":"B"},"B":{"packetId":2,"N":"uint32"}}"#,
+        r#"{"schema":"bymsg/v1","A":{"packetId":1,"N":"B"},"B":{"packetId":2,"N":"A"}}"#,
+        r#"{"schema":"bymsg/v1","A":{"packetId":1,"N":"A"}}"#,
+        r#"{"schema":"bymsg/v1","A":{"packetId":1,"N":"B"},"B":{"packetId":2,"N":"C"},"C":{"packetId":3,"N":"uint32"}}"#,
+        r#"{"schema":"bymsg/v1","A":{"packetId":1,"N":"B"},"B":{"packetId":2,"N":"string"}}"#,
         r#"{"schema":"bymsg/v1","enums":{"State":["A","A"]},"Reply":{"State":"State"}}"#,
         r#"{"schema":"bymsg/v1","enums":{"State":{"A":0,"B":0}},"Reply":{"State":"State"}}"#,
         r#"{"schema":"bymsg/v1","enums":{"A_B":{"C":1},"A":{"B_C":2}},"Reply":{"State":"A"}}"#,

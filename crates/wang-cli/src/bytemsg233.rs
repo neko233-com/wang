@@ -11,6 +11,10 @@ const MAX_MESSAGES: usize = 8;
 const MAX_ENUMS: usize = 8;
 const MAX_ENUM_VALUES: usize = 32;
 const MAX_LIST_ITEMS: u16 = 256;
+const MAX_CHILD_FIELDS: usize = 4;
+// A leaf has only scalar fields: at most five header bytes and ten payload
+// bytes per field, strictly bounded by the already validated schema cap.
+const MAX_CHILD_BYTES: usize = MAX_FIELDS * 15;
 const MAX_TOTAL_FIELDS: usize = 128;
 const MAX_TAG: u64 = (1 << 29) - 1;
 const RUNTIME: &str = include_str!("../../wang-core/stdlib/bytemsg233.wang");
@@ -77,10 +81,10 @@ impl Repeated {
 }
 
 #[derive(Clone, Copy)]
-enum Kind { Bool, Signed, Unsigned, Signed64, Unsigned64, Float32, Float64, Text, Bytes, List(Repeated) }
+enum Kind { Bool, Signed, Unsigned, Signed64, Unsigned64, Float32, Float64, Text, Bytes, List(Repeated), Nested(usize) }
 
 impl Kind {
-    fn parse(name: String, enums: &BTreeSet<String>) -> Result<Self, &'static str> {
+    fn parse(name: String, enums: &BTreeSet<String>, messages: &[String]) -> Result<Self, &'static str> {
         if let Some(inner) = name.strip_prefix("list<").and_then(|rest| rest.strip_suffix('>')) {
             return Repeated::parse(inner).map(Self::List);
         }
@@ -90,7 +94,8 @@ impl Kind {
             "float32" => Ok(Self::Float32), "float64" => Ok(Self::Float64),
             "string" => Ok(Self::Text), "bytes" => Ok(Self::Bytes),
             _ if enums.contains(&name) => Ok(Self::Signed), // Open int32 enum, same ZigZag as Go.
-            _ => Err("unsupported ByteMsg233 type (expected bool, ints/floats, string, bytes or a declared enum)"),
+            _ => messages.binary_search(&name).map(Self::Nested)
+                .map_err(|_| "unsupported ByteMsg233 type (expected a covered scalar, list, named enum or bounded child message)"),
         }
     }
 
@@ -100,6 +105,7 @@ impl Kind {
             Self::Signed64 => "int64", Self::Unsigned64 => "uint64",
             Self::Float32 => "float32", Self::Float64 => "float64",
             Self::Text => "string", Self::Bytes => "bytes", Self::List(item) => item.ty(),
+            Self::Nested(_) => unreachable!("qualified nominal child emitted separately"),
         }
     }
 
@@ -107,7 +113,7 @@ impl Kind {
         match self {
             Self::Bool => "false", Self::Text => "\"\"",
             Self::Bytes => "Bytes.New(0)", Self::Float32 | Self::Float64 => "0.0",
-            Self::List(_) => unreachable!("typed default prepared separately"), _ => "0",
+            Self::List(_) | Self::Nested(_) => unreachable!("typed default prepared separately"), _ => "0",
         }
     }
 
@@ -136,11 +142,11 @@ fn number(value: Json) -> Result<u64, &'static str> {
     if let Json::Number(value) = value { Ok(value) } else { Err("expected an unsigned integer") }
 }
 
-fn field(name: String, value: Json, enums: &BTreeSet<String>) -> Result<Field, &'static str> {
+fn field(name: String, value: Json, enums: &BTreeSet<String>, messages: &[String]) -> Result<Field, &'static str> {
     if !identifier(&name) { return Err("unsupported ByteMsg233 field identifier"); }
     let mut tag = 0;
     let kind = match value {
-        Json::Text(value) => Kind::parse(value, enums)?,
+        Json::Text(value) => Kind::parse(value, enums, messages)?,
         Json::Object(members) => {
             let mut kind = None;
             for (key, value) in members {
@@ -149,7 +155,7 @@ fn field(name: String, value: Json, enums: &BTreeSet<String>) -> Result<Field, &
                         if kind.is_some() { return Err("field cannot specify both type and list"); }
                         let name = name_value(value)?;
                         kind = Some(if key == "list" { Kind::List(Repeated::parse(&name)?) }
-                            else { Kind::parse(name, enums)? });
+                            else { Kind::parse(name, enums, messages)? });
                     }
                     "tag" => {
                         tag = number(value)?;
@@ -221,7 +227,7 @@ fn parse_enums(value: Json) -> Result<Vec<EnumDef>, &'static str> {
     let mut symbols = BTreeSet::new();
     let mut enums = Vec::new();
     for (name, value) in rows {
-        if !identifier(&name) || Kind::parse(name.clone(), &BTreeSet::new()).is_ok() {
+        if !identifier(&name) || Kind::parse(name.clone(), &BTreeSet::new(), &[]).is_ok() {
             return Err("invalid or reserved ByteMsg233 enum identifier");
         }
         let mut values = enum_values(value, true)?;
@@ -248,6 +254,13 @@ fn schema(value: Json) -> Result<Schema, &'static str> {
         Vec::new()
     };
     let enum_names = enums.iter().map(|definition| definition.name.clone()).collect::<BTreeSet<_>>();
+    // Use the same stable name order as the final message vector. This is
+    // only name admission, not graph acceptance or codec generation.
+    let mut message_names: Vec<_> = rows.iter()
+        .map(|(key, _)| key)
+        .filter(|key| !matches!(key.as_str(), "schema" | "protocolVersion" | "package" | "$schema" | "namespace" | "messages"))
+        .cloned().collect();
+    message_names.sort_unstable();
     let mut version = 0;
     let mut found_version_tag = false;
     let mut messages = Vec::new();
@@ -259,7 +272,11 @@ fn schema(value: Json) -> Result<Schema, &'static str> {
             "package" => { name_value(value)?; }
             "$schema" | "namespace" | "messages" => return Err("unsupported schema metadata or layout"),
             _ => {
-                if !identifier(&key) || enum_names.contains(&key) { return Err("invalid or colliding ByteMsg233 message identifier"); }
+                if !identifier(&key) || enum_names.contains(&key)
+                    || message_names.len() > 1 && Kind::parse(key.clone(), &BTreeSet::new(), &[]).is_ok()
+                {
+                    return Err("invalid or colliding ByteMsg233 message identifier");
+                }
                 if messages.len() >= MAX_MESSAGES { return Err("too many ByteMsg233 messages (maximum 8)"); }
                 let Json::Object(members) = value else { return Err("expected a native message object"); };
                 let mut packet_id = 0;
@@ -274,7 +291,7 @@ fn schema(value: Json) -> Result<Schema, &'static str> {
                         "comment" => { name_value(value)?; }
                         "description" | "fields" => return Err("unsupported message metadata or layout"),
                         _ => {
-                            let field = field(key, value, &enum_names)?;
+                            let field = field(key, value, &enum_names, &message_names)?;
                             if fields.len() >= MAX_FIELDS || field.tag != 0 && !used.insert(field.tag) {
                                 return Err("duplicate field tag or too many fields");
                             }
@@ -311,6 +328,24 @@ fn schema(value: Json) -> Result<Schema, &'static str> {
         }
         messages.sort_unstable_by(|left, right| left.name.cmp(&right.name));
     }
+    for (owner, message) in messages.iter().enumerate() {
+        let children: Vec<_> = message.fields.iter().filter_map(|field| match field.kind {
+            Kind::Nested(child) => Some(child),
+            _ => None,
+        }).collect();
+        if children.len() > MAX_CHILD_FIELDS { return Err("too many nested ByteMsg233 fields"); }
+        for child in children {
+            if child == owner { return Err("cyclic ByteMsg233 child"); }
+            // An edge into any node with an outgoing edge exceeds depth 1.
+            // This also rejects every non-self directed cycle.
+            if messages[child].fields.iter().any(|field| matches!(field.kind, Kind::Nested(_))) {
+                return Err("cyclic or deeper-than-one ByteMsg233 child");
+            }
+            if messages[child].fields.iter().any(|field| matches!(field.kind, Kind::Text | Kind::Bytes | Kind::List(_))) {
+                return Err("nested ByteMsg233 child must be a scalar-only leaf");
+            }
+        }
+    }
     Ok(Schema { version, messages, enums })
 }
 
@@ -319,12 +354,12 @@ fn scalar_write(kind: Kind, field: &str) -> (String, String) {
         Kind::Bool => ("1 as uint64".to_owned(), field.to_owned()),
         Kind::Signed => (format!("bmsg_zigzag({field})"), format!("{field} != 0")),
         Kind::Unsigned | Kind::Unsigned64 => (format!("{field} as uint64"), format!("{field} != 0")),
-        Kind::Signed64 | Kind::Float32 | Kind::Float64 | Kind::Text | Kind::Bytes | Kind::List(_) =>
+        Kind::Signed64 | Kind::Float32 | Kind::Float64 | Kind::Text | Kind::Bytes | Kind::List(_) | Kind::Nested(_) =>
             unreachable!("separately lowered field"),
     }
 }
 
-fn generate_append(out: &mut String, append: &str, name: &str, fields: &[Field]) {
+fn generate_append(out: &mut String, append: &str, name: &str, fields: &[Field], all: &[Message]) {
     writeln!(out, "\npub fn {append}(data: bytes, offset: int32, value: {name}) -> int32 {{").unwrap();
     out.push_str("    if (offset < 0 || offset > data.Len()) { return -1; }\n    var size: int32 = 0;\n");
     if fields.iter().any(|field| matches!(field.kind, Kind::List(_))) {
@@ -332,7 +367,10 @@ fn generate_append(out: &mut String, append: &str, name: &str, fields: &[Field])
     }
     for (i, f) in fields.iter().enumerate() {
         let field = format!("value.v_{}", f.name);
-        if let Kind::List(item) = f.kind {
+        if let Kind::Nested(child) = f.kind {
+            let leaf = &all[child].name;
+            writeln!(out, "    var bmsg_child_{i} = Bytes.New(0);\n    var bmsg_child_len_{i}: int32 = 0;\n    if (value.Has_{0}) {{\n        bmsg_child_{i} = Bytes.New({MAX_CHILD_BYTES});\n        bmsg_child_len_{i} = Append_{leaf}(bmsg_child_{i}, 0, {field});\n        if (bmsg_child_len_{i} < 0) {{ return -1; }}\n        if (bmsg_child_len_{i} != 0) {{ size += bmsg_width({1} as uint64) + bmsg_width(bmsg_child_len_{i} as uint64) + bmsg_child_len_{i}; }}\n    }}", f.name, f.tag * 8 + 2).unwrap();
+        } else if let Kind::List(item) = f.kind {
             writeln!(out, "    let bmsg_list_{i} = {field};\n    let bmsg_n_{i} = bmsg_list_{i}.Len();\n    if (bmsg_n_{i} > {MAX_LIST_ITEMS} - bmsg_total_items) {{ return -1; }}\n    bmsg_total_items += bmsg_n_{i};\n    var bmsg_body_{i} = bmsg_width(bmsg_n_{i} as uint64);").unwrap();
             if matches!(item, Repeated::Bool) {
                 writeln!(out, "    bmsg_body_{i} += bmsg_n_{i};").unwrap();
@@ -372,7 +410,9 @@ fn generate_append(out: &mut String, append: &str, name: &str, fields: &[Field])
     }
     out.push_str("    var pos = offset;\n");
     for (i, f) in fields.iter().enumerate() {
-        if let Kind::List(item) = f.kind {
+        if let Kind::Nested(_) = f.kind {
+            writeln!(out, "    if (bmsg_child_len_{i} != 0) {{\n        pos += binary.put_uvarint(data, pos, {} as uint64);\n        pos += binary.put_uvarint(data, pos, bmsg_child_len_{i} as uint64);\n        bmsg_store_prefix(data, pos, bmsg_child_{i}, bmsg_child_len_{i});\n        pos += bmsg_child_len_{i};\n    }}", f.tag * 8 + 2).unwrap();
+        } else if let Kind::List(item) = f.kind {
             let value = format!("bmsg_list_{i}.Get(j)");
             let raw = match item {
                 Repeated::Bool => format!("bmsg_bool_word({value})"),
@@ -409,13 +449,19 @@ fn generate(schema: Schema) -> String {
         }
     }
     let named = schema.messages.len() > 1;
-    for message in &schema.messages {
-        generate_message(&mut out, message, named);
+    // Emit leaves before parents so nominal fields never rely on the
+    // declaration order of the input JSON. Field/tag order stays intact.
+    for nested in [false, true] {
+        for message in &schema.messages {
+            if message.fields.iter().any(|field| matches!(field.kind, Kind::Nested(_))) == nested {
+                generate_message(&mut out, message, named, &schema.messages);
+            }
+        }
     }
     out
 }
 
-fn generate_message(out: &mut String, message: &Message, named: bool) {
+fn generate_message(out: &mut String, message: &Message, named: bool, all: &[Message]) {
     let name = format!("ByteMsg_{}", message.name);
     let suffix = if named { format!("_{}", message.name) } else { String::new() };
     let decoded = format!("Decoded{suffix}");
@@ -423,7 +469,13 @@ fn generate_message(out: &mut String, message: &Message, named: bool) {
     let bad = format!("bad_message{suffix}");
     writeln!(out, "pub fn PacketId{suffix}() -> uint32 {{ return {}; }}", message.packet_id).unwrap();
     writeln!(out, "pub class {name} {{").unwrap();
-    for f in &message.fields { writeln!(out, "    v_{}: {};", f.name, f.kind.ty()).unwrap(); }
+    for f in &message.fields {
+        if let Kind::Nested(child) = f.kind {
+            writeln!(out, "    Has_{0}: bool;\n    v_{0}: ByteMsg_{1};", f.name, all[child].name).unwrap();
+        } else {
+            writeln!(out, "    v_{}: {};", f.name, f.kind.ty()).unwrap();
+        }
+    }
     writeln!(out, "}}\npub class {decoded} {{\n    ok: bool;\n    value: {name};\n}}").unwrap();
     writeln!(out, "\nfn {empty}() -> {name} {{").unwrap();
     for (i, f) in message.fields.iter().enumerate() {
@@ -433,12 +485,18 @@ fn generate_message(out: &mut String, message: &Message, named: bool) {
     }
     writeln!(out, "    return new {name} {{").unwrap();
     for (i, f) in message.fields.iter().enumerate() {
-        let default = if matches!(f.kind, Kind::List(_)) { format!("bmsg_default_{i}") }
-            else { f.kind.zero().to_owned() };
+        let default = match f.kind {
+            Kind::List(_) => format!("bmsg_default_{i}"),
+            Kind::Nested(child) => {
+                writeln!(out, "        Has_{}: false,", f.name).unwrap();
+                format!("empty_message_{}()", all[child].name)
+            }
+            _ => f.kind.zero().to_owned(),
+        };
         writeln!(out, "        v_{}: {default},", f.name).unwrap();
     }
     writeln!(out, "    }};\n}}\n\nfn {bad}() -> {decoded} {{ return new {decoded} {{ ok: false, value: {empty}() }}; }}").unwrap();
-    generate_append(out, &format!("Append{suffix}"), &name, &message.fields);
+    generate_append(out, &format!("Append{suffix}"), &name, &message.fields, all);
     writeln!(out, "\npub fn Decode{suffix}(data: bytes, offset: int32, count: int32) -> {decoded} {{").unwrap();
     if message.fields.iter().any(|field| matches!(field.kind, Kind::List(_))) {
         out.push_str("    var bmsg_total_items: int32 = 0;\n");
@@ -446,6 +504,11 @@ fn generate_message(out: &mut String, message: &Message, named: bool) {
     writeln!(out, "    if (offset < 0 || count < 0 || count > 16384 || offset > data.Len() || count > data.Len() - offset) {{ return {bad}(); }}\n    let stop = offset + count;\n    var pos = offset;\n    let value = {empty}();\n    while (pos < stop) {{\n        let header = binary.read_uvarint_window(data, pos, stop - pos);\n        if (!header.ok || header.value < 8 || header.value > 4294967295) {{ return {bad}(); }}\n        pos += header.size;\n        let key = header.value as int64;\n        let tag = key / 8;\n        let wire = key % 8;").unwrap();
     for (i, f) in message.fields.iter().enumerate() {
         let lead = if i == 0 { "if" } else { "} else if" };
+        if let Kind::Nested(child) = f.kind {
+            let leaf = &all[child].name;
+            writeln!(out, "        {lead} (tag == {0}) {{\n            if (wire != 2 || value.Has_{1}) {{ return {bad}(); }}\n            let span = binary.read_uvarint_window(data, pos, stop - pos);\n            if (!span.ok || span.value > {MAX_CHILD_BYTES} || span.value > ((stop - pos - span.size) as uint64)) {{ return {bad}(); }}\n            pos += span.size;\n            let child_size = span.value as int32;\n            let child = Decode_{leaf}(data, pos, child_size);\n            if (!child.ok) {{ return {bad}(); }}\n            value.Has_{1} = true;\n            value.v_{1} = child.value;\n            pos += child_size;", f.tag, f.name).unwrap();
+            continue;
+        }
         if let Kind::List(item) = f.kind {
             let (reader, limit, value) = match item {
                 Repeated::Bool => ("read_uvarint_window", "", "item.value != 0"),
@@ -479,7 +542,7 @@ fn generate_message(out: &mut String, message: &Message, named: bool) {
             Kind::Unsigned => ("read_uvarint_window", " || item.value > 4294967295", "item.value as uint32"),
             Kind::Signed64 => ("read_varint_window", "", "item.value"),
             Kind::Unsigned64 => ("read_uvarint_window", "", "item.value"),
-            Kind::Float32 | Kind::Float64 | Kind::Text | Kind::Bytes | Kind::List(_) =>
+            Kind::Float32 | Kind::Float64 | Kind::Text | Kind::Bytes | Kind::List(_) | Kind::Nested(_) =>
                 unreachable!("separately lowered field"),
         };
         writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != 0) {{ return {bad}(); }}\n            let item = binary.{reader}(data, pos, stop - pos);\n            if (!item.ok{limit}) {{ return {bad}(); }}\n            pos += item.size;\n            value.v_{} = {result};", f.tag, f.name).unwrap();
