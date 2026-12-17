@@ -657,7 +657,7 @@ impl<'p> CheckedRootTasks<'p> {
     pub(crate) fn ordinary(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
         Self::check_root(project, main)?;
         if project.typed_task_join_all.is_some() {
-            return Some(Self::JoinAll(Self::join_all(project, main)?));
+            return Some(Self::JoinAll(Self::join_all(project, main, false)?));
         }
         if project.has_typed_helpers() {
             return Some(Self::Helper(CheckedTypedHelperCall::checked(project)?));
@@ -680,6 +680,18 @@ impl<'p> CheckedRootTasks<'p> {
             Self::Join([yes, _]) if exact_leaf(yes) => Some(shape),
             _ => None,
         }
+    }
+
+    // Checker-only: a real package entry keeps its package visibility even
+    // when the explicit cold encoder nominates it. Archive reopen and stock
+    // VM execution still reprove the canonical virtual, non-dependency root.
+    pub(crate) fn cold_join_all_for_check(project: &'p CheckedProject, main: &'p FnDef) -> Option<CheckedJoinAll<'p>> {
+        Self::check_root(project, main)?;
+        let [module] = project.modules.as_slice() else { return None; };
+        if module.id != project.entry || main.module != project.entry
+            || module.ambiguous_link_target || !module.source_file_aliases.is_empty()
+        { return None; }
+        Self::join_all(project, main, true)
     }
 
     pub(crate) fn deadline(project: &'p CheckedProject, main: &'p FnDef)
@@ -885,11 +897,11 @@ impl<'p> CheckedRootTasks<'p> {
     }
 
     // Both group terminals have the same cold/global-free source boundary.
-    fn group_body(project: &'p CheckedProject, main: &'p FnDef) -> Option<&'p super::Body> {
+    fn group_body(project: &'p CheckedProject, main: &'p FnDef, cold_entry_check: bool) -> Option<&'p super::Body> {
         let int = Type::Int(IntTy::I32);
         let [module] = project.modules.as_slice() else { return None; };
         if project.typed_task_join().is_some() || !module.aliases.is_empty()
-            || !module.package_imports.is_empty() || module.is_dep
+            || !module.package_imports.is_empty() || (module.is_dep && !cold_entry_check)
             || main.ret != int || main.is_async || main.is_extern || main.dll.is_some()
             || !main.params.is_empty() || !main.type_params.is_empty()
             || !main.annotations.is_empty() || main.generic_instance.is_some()
@@ -897,12 +909,12 @@ impl<'p> CheckedRootTasks<'p> {
         executable_body(project, main).ok()?
     }
 
-    fn join_all(project: &'p CheckedProject, main: &'p FnDef) -> Option<CheckedJoinAll<'p>> {
+    fn join_all(project: &'p CheckedProject, main: &'p FnDef, cold_entry_check: bool) -> Option<CheckedJoinAll<'p>> {
         if !project.typed_task_group || project.has_typed_helpers() || project.typed_task_pairs().next().is_some() {
             return None;
         }
         let row = project.typed_task_join_all.as_ref()?;
-        let body = Self::group_body(project, main)?;
+        let body = Self::group_body(project, main, cold_entry_check)?;
         let [a, b, close, suffix] = body.instructions.as_ref() else { return None; };
         let Statement::Bind { name: left, init: a } = &a.op else { return None; };
         let Statement::Bind { name: right, init: b } = &b.op else { return None; };
@@ -955,7 +967,7 @@ impl<'p> CheckedRootTasks<'p> {
     // their *original* checker table rows. A serial prefix, alias or dead
     // extra statement cannot qualify as a smaller group.
     fn group(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
-        let body = Self::group_body(project, main)?;
+        let body = Self::group_body(project, main, false)?;
         let (suffix, bindings) = body.instructions.split_last()?;
         let width = bindings.len() / 2;
         if bindings.len() != width * 2 || !(2..=crate::checker::MAX_STOCK_TYPED_GROUP).contains(&width) {

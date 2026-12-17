@@ -653,14 +653,14 @@ impl Checker {
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.typed_tasks.grouped {
-            let shape = project.main_key().and_then(|key| project.functions.get(&key))
-                .and_then(|main| crate::ir::CheckedRootTasks::ordinary(project, main));
-            let proved = match shape {
-                Some(crate::ir::CheckedRootTasks::JoinAll(_)) => {
-                    self.profile != ExecutorProfile::ColdTypedDeadline || self.nominates_cold_join_all()
-                }
-                Some(crate::ir::CheckedRootTasks::Group(_)) => self.profile != ExecutorProfile::ColdTypedDeadline,
-                _ => false,
+            let main = project.main_key().and_then(|key| project.functions.get(&key));
+            let proved = if self.profile == ExecutorProfile::ColdTypedDeadline {
+                self.nominates_cold_join_all() && main
+                    .and_then(|main| crate::ir::CheckedRootTasks::cold_join_all_for_check(project, main))
+                    .is_some()
+            } else {
+                matches!(main.and_then(|main| crate::ir::CheckedRootTasks::ordinary(project, main)),
+                    Some(crate::ir::CheckedRootTasks::JoinAll(_) | crate::ir::CheckedRootTasks::Group(_)))
             };
             if self.typed_tasks.queued.is_empty()
                 && (self.typed_tasks.wait.is_some() || self.typed_tasks.join_all.is_some()) && proved
