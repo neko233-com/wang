@@ -2,19 +2,23 @@
 //! Bounded flat messages with boolean, 32-/64-bit integers, fixed32/fixed64 floats, UTF-8 string, and bytes fields.
 //! Compatibility source: neko233-com/bytemsg233 @ db7f9cf221cc10c3cad22632b0abbb1ba3451d0e.
 //! Uses Wang's canonical varint decoder; overlong encodings are refused.
-use serde::{de::{self, MapAccess, Visitor}, Deserialize, Deserializer};
+use serde::{de::{self, MapAccess, SeqAccess, Visitor}, Deserialize, Deserializer};
 use std::{collections::BTreeSet, fmt::{self, Write as _}, fs::File, io::{self, Read, Write}, path::Path};
 
 const MAX_SCHEMA: usize = 32 * 1024;
 const MAX_FIELDS: usize = 32;
 const MAX_MESSAGES: usize = 8;
+const MAX_ENUMS: usize = 8;
+const MAX_ENUM_VALUES: usize = 32;
 const MAX_TOTAL_FIELDS: usize = 128;
 const MAX_TAG: u64 = (1 << 29) - 1;
 const RUNTIME: &str = include_str!("../../wang-core/stdlib/bytemsg233.wang");
 
 enum Json {
     Number(u64),
+    Signed(i64),
     Text(String),
+    Array(Vec<Json>),
     Object(Vec<(String, Json)>),
 }
 
@@ -27,6 +31,17 @@ impl<'de> Deserialize<'de> for Json {
                 f.write_str("a supported ByteMsg233 schema value")
             }
             fn visit_u64<E: de::Error>(self, n: u64) -> Result<Json, E> { Ok(Json::Number(n)) }
+            fn visit_i64<E: de::Error>(self, n: i64) -> Result<Json, E> { Ok(Json::Signed(n)) }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
+                let mut values = Vec::new();
+                while let Some(value) = seq.next_element()? {
+                    if values.len() >= MAX_ENUM_VALUES {
+                        return Err(de::Error::custom("too many enum ordinal labels"));
+                    }
+                    values.push(value);
+                }
+                Ok(Json::Array(values))
+            }
             fn visit_str<E: de::Error>(self, text: &str) -> Result<Json, E> { Ok(Json::Text(text.into())) }
             fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Json, A::Error> {
                 let mut rows = Vec::new();
@@ -48,13 +63,14 @@ impl<'de> Deserialize<'de> for Json {
 enum Kind { Bool, Signed, Unsigned, Signed64, Unsigned64, Float32, Float64, Text, Bytes }
 
 impl Kind {
-    fn parse(name: String) -> Result<Self, &'static str> {
+    fn parse(name: String, enums: &BTreeSet<String>) -> Result<Self, &'static str> {
         match name.as_str() {
             "bool" => Ok(Self::Bool), "int32" => Ok(Self::Signed), "uint32" => Ok(Self::Unsigned),
             "int64" => Ok(Self::Signed64), "uint64" => Ok(Self::Unsigned64),
             "float32" => Ok(Self::Float32), "float64" => Ok(Self::Float64),
             "string" => Ok(Self::Text), "bytes" => Ok(Self::Bytes),
-            _ => Err("unsupported ByteMsg233 type (expected bool, 32- or 64-bit ints/floats, string or bytes)"),
+            _ if enums.contains(&name) => Ok(Self::Signed), // Open int32 enum, same ZigZag as Go.
+            _ => Err("unsupported ByteMsg233 type (expected bool, ints/floats, string, bytes or a declared enum)"),
         }
     }
 
@@ -83,7 +99,8 @@ impl Kind {
 
 struct Field { name: String, kind: Kind, tag: u64 }
 struct Message { name: String, packet_id: u64, fields: Vec<Field> }
-struct Schema { version: u64, messages: Vec<Message> }
+struct EnumDef { name: String, values: Vec<(String, i32)> }
+struct Schema { version: u64, messages: Vec<Message>, enums: Vec<EnumDef> }
 
 fn identifier(name: &str) -> bool {
     name.len() <= 48 && name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
@@ -98,16 +115,16 @@ fn number(value: Json) -> Result<u64, &'static str> {
     if let Json::Number(value) = value { Ok(value) } else { Err("expected an unsigned integer") }
 }
 
-fn field(name: String, value: Json) -> Result<Field, &'static str> {
+fn field(name: String, value: Json, enums: &BTreeSet<String>) -> Result<Field, &'static str> {
     if !identifier(&name) { return Err("unsupported ByteMsg233 field identifier"); }
     let mut tag = 0;
     let kind = match value {
-        Json::Text(value) => Kind::parse(value)?,
+        Json::Text(value) => Kind::parse(value, enums)?,
         Json::Object(members) => {
             let mut kind = None;
             for (key, value) in members {
                 match key.as_str() {
-                    "type" => kind = Some(Kind::parse(name_value(value)?)?),
+                    "type" => kind = Some(Kind::parse(name_value(value)?, enums)?),
                     "tag" => {
                         tag = number(value)?;
                         if tag == 0 || tag > MAX_TAG { return Err("invalid explicit field tag"); }
@@ -123,8 +140,88 @@ fn field(name: String, value: Json) -> Result<Field, &'static str> {
     Ok(Field { name, kind, tag })
 }
 
+fn enum_number(value: Json) -> Result<i32, &'static str> {
+    let bounded = match value {
+        Json::Number(value) => i32::try_from(value),
+        Json::Signed(value) => i32::try_from(value),
+        _ => return Err("enum values must be signed int32 integers"),
+    };
+    bounded.map_err(|_| "enum value is outside signed int32")
+}
+
+fn enum_description(value: Json) -> Result<(), &'static str> {
+    let Json::Object(entries) = value else { return Err("invalid enum description"); };
+    for (language, content) in entries {
+        if !matches!(language.as_str(), "zh" | "en") { return Err("unsupported enum description language"); }
+        name_value(content)?;
+    }
+    Ok(())
+}
+
+// Canonical native JSON tries an ordinal array and a direct numeric map
+// before interpreting description/comment/values as structured metadata.
+fn enum_values(value: Json, metadata: bool) -> Result<Vec<(String, i32)>, &'static str> {
+    match value {
+        Json::Array(labels) => labels.into_iter().enumerate()
+            .map(|(ordinal, label)| Ok((name_value(label)?, ordinal as i32))).collect(),
+        Json::Object(rows) => {
+            let direct = rows.iter().all(|(_, value)| matches!(value, Json::Number(_) | Json::Signed(_)));
+            let mut values = Vec::new();
+            let mut wrapped = None;
+            for (label, value) in rows {
+                match (metadata && !direct, label.as_str()) {
+                    (true, "description") => enum_description(value)?,
+                    (true, "comment") => { name_value(value)?; }
+                    (true, "values") => wrapped = Some(enum_values(value, false)?),
+                    _ => values.push((label, enum_number(value)?)),
+                }
+            }
+            if let Some(wrapped) = wrapped {
+                if !values.is_empty() { return Err("enum cannot mix wrapped and inline values"); }
+                Ok(wrapped)
+            } else {
+                Ok(values)
+            }
+        }
+        _ => Err("expected an ordinal enum array or explicit value object"),
+    }
+}
+
+fn enum_symbol(name: &str, label: &str) -> String { format!("Enum_{name}_{label}") }
+
+fn parse_enums(value: Json) -> Result<Vec<EnumDef>, &'static str> {
+    let Json::Object(rows) = value else { return Err("expected an enums object"); };
+    if rows.len() > MAX_ENUMS { return Err("too many ByteMsg233 enums"); }
+    let mut symbols = BTreeSet::new();
+    let mut enums = Vec::new();
+    for (name, value) in rows {
+        if !identifier(&name) || Kind::parse(name.clone(), &BTreeSet::new()).is_ok() {
+            return Err("invalid or reserved ByteMsg233 enum identifier");
+        }
+        let mut values = enum_values(value, true)?;
+        if values.is_empty() || values.len() > MAX_ENUM_VALUES { return Err("invalid number of enum values"); }
+        let mut numbers = BTreeSet::new();
+        for (label, number) in &values {
+            if !identifier(label) || !symbols.insert(enum_symbol(&name, label)) {
+                return Err("invalid or colliding ByteMsg233 enum label");
+            }
+            if !numbers.insert(*number) { return Err("duplicate enum numeric value"); }
+        }
+        values.sort_unstable_by_key(|(_, number)| *number);
+        enums.push(EnumDef { name, values });
+    }
+    enums.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    Ok(enums)
+}
+
 fn schema(value: Json) -> Result<Schema, &'static str> {
-    let Json::Object(rows) = value else { return Err("expected one native ByteMsg233 JSON object"); };
+    let Json::Object(mut rows) = value else { return Err("expected one native ByteMsg233 JSON object"); };
+    let enums = if let Some(index) = rows.iter().position(|(key, _)| key == "enums") {
+        parse_enums(rows.remove(index).1)?
+    } else {
+        Vec::new()
+    };
+    let enum_names = enums.iter().map(|definition| definition.name.clone()).collect::<BTreeSet<_>>();
     let mut version = 0;
     let mut found_version_tag = false;
     let mut messages = Vec::new();
@@ -134,9 +231,9 @@ fn schema(value: Json) -> Result<Schema, &'static str> {
             "schema" => { if name_value(value)? != "bymsg/v1" { return Err("expected schema bymsg/v1"); } found_version_tag = true; }
             "protocolVersion" => version = number(value)?,
             "package" => { name_value(value)?; }
-            "$schema" | "namespace" | "enums" | "messages" => return Err("unsupported schema metadata or layout"),
+            "$schema" | "namespace" | "messages" => return Err("unsupported schema metadata or layout"),
             _ => {
-                if !identifier(&key) { return Err("unsupported ByteMsg233 message identifier"); }
+                if !identifier(&key) || enum_names.contains(&key) { return Err("invalid or colliding ByteMsg233 message identifier"); }
                 if messages.len() >= MAX_MESSAGES { return Err("too many ByteMsg233 messages (maximum 8)"); }
                 let Json::Object(members) = value else { return Err("expected a native message object"); };
                 let mut packet_id = 0;
@@ -151,7 +248,7 @@ fn schema(value: Json) -> Result<Schema, &'static str> {
                         "comment" => { name_value(value)?; }
                         "description" | "fields" => return Err("unsupported message metadata or layout"),
                         _ => {
-                            let field = field(key, value)?;
+                            let field = field(key, value, &enum_names)?;
                             if fields.len() >= MAX_FIELDS || field.tag != 0 && !used.insert(field.tag) {
                                 return Err("duplicate field tag or too many fields");
                             }
@@ -188,7 +285,7 @@ fn schema(value: Json) -> Result<Schema, &'static str> {
         }
         messages.sort_unstable_by(|left, right| left.name.cmp(&right.name));
     }
-    Ok(Schema { version, messages })
+    Ok(Schema { version, messages, enums })
 }
 
 fn scalar_write(kind: Kind, field: &str) -> (String, String) {
@@ -259,6 +356,11 @@ fn generate(schema: Schema) -> String {
     let mut out = String::from("// Generated by Wang from ByteMsg233 bymsg/v1. Do not edit.\n");
     out.push_str(RUNTIME);
     writeln!(out, "\npub fn ProtocolVersion() -> uint64 {{ return {}; }}", schema.version).unwrap();
+    for definition in &schema.enums {
+        for (label, number) in &definition.values {
+            writeln!(out, "pub let {}: int32 = {number};", enum_symbol(&definition.name, label)).unwrap();
+        }
+    }
     let named = schema.messages.len() > 1;
     for message in &schema.messages {
         generate_message(&mut out, message, named);

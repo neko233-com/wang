@@ -55,7 +55,12 @@ fn run_vectors(native: bool) {
     fs::write(&schema, r#"{
       "schema":"bymsg/v1","package":"demo","protocolVersion":7,
       "PlayerMove":{"packetId":9,"Delta":"int32","Moving":{"type":"bool","tag":1},"Tick":"uint32","Name":"string","Blob":"bytes","Wide":"int64","Serial":"uint64","Single":"float32","Double":"float64"},
-      "Ping":{"packetId":5,"Sequence":"uint32"}
+      "Ping":{"packetId":5,"Sequence":"uint32","Phase":"Phase","Result":"Result"},
+      "enums":{
+          "Phase":["START","MOVING"],
+          "Result":{"DENIED":-7,"OK":0},
+          "Damage":{"comment":"wrapped ordinal form","values":["NONE","HIT"]}
+      }
     }"#).unwrap();
     let generated = fixture.call("bytemsg233 move.bmsg.json");
     assert_eq!(generated.status.and_then(|status| status.code()), Some(0), "{}", String::from_utf8_lossy(&generated.stderr));
@@ -72,11 +77,27 @@ import "codec.wang" as codec;
 
 fn main() {
     if (codec.ProtocolVersion() != 7 || codec.PacketId_PlayerMove() != 9 || codec.PacketId_Ping() != 5) { Panic("metadata"); }
-    let ping = new codec.ByteMsg_Ping { v_Sequence: 300 };
+    let ping = new codec.ByteMsg_Ping { v_Sequence: 300, v_Phase: 0, v_Result: 0 };
     let tiny = Bytes.New(3);
     if (codec.Append_Ping(tiny, 0, ping) != 3 || Crypto.HexEncode(tiny) != "08ac02") { Panic("second message vector"); }
     let pong = codec.Decode_Ping(tiny, 0, tiny.Len());
-    if (!pong.ok || pong.value.v_Sequence != 300) { Panic("second message typed decode"); }
+    if (!pong.ok || pong.value.v_Sequence != 300 || pong.value.v_Phase != 0
+        || pong.value.v_Result != 0) { Panic("second message typed decode and enum defaults"); }
+    if (codec.Enum_Phase_START != 0 || codec.Enum_Damage_HIT != 1 || codec.Enum_Result_OK != 0) { Panic("enum ordinals"); }
+    ping.v_Phase = codec.Enum_Phase_MOVING;
+    ping.v_Result = codec.Enum_Result_DENIED;
+    let enumOut = Bytes.New(7);
+    // Go-generated enum values are signed ZigZag wire 0, omit zero. Ordinal
+    // 1 -> 02 and explicit -7 -> 0d; tags 2 and 3 follow sequence tag 1.
+    if (codec.Append_Ping(enumOut, 0, ping) != 7 || Crypto.HexEncode(enumOut) != "08ac021002180d") { Panic("enum exact bytes"); }
+    let enumRead = codec.Decode_Ping(enumOut, 0, enumOut.Len());
+    if (!enumRead.ok || enumRead.value.v_Phase != 1 || enumRead.value.v_Result != -7) { Panic("enum signed decode"); }
+    let unknown = Crypto.HexDecodeBytes("1051");
+    let unknownRead = codec.Decode_Ping(unknown, 0, unknown.Len());
+    let retained = Bytes.New(2);
+    if (!unknownRead.ok || unknownRead.value.v_Phase != -41
+        || codec.Append_Ping(retained, 0, unknownRead.value) != 2
+        || Crypto.HexEncode(retained) != "1051") { Panic("unknown enum lost"); }
     let movement = new codec.ByteMsg_PlayerMove { v_Delta: -65, v_Moving: true, v_Tick: 300, v_Name: "", v_Blob: Bytes.New(0), v_Wide: 0, v_Serial: 0, v_Single: 0.0, v_Double: 0.0 };
     let output = Crypto.HexDecodeBytes("ee0000000000000000ff");
     if (codec.Append_PlayerMove(output, 1, movement) != 9) { Panic("append size"); }
@@ -184,6 +205,9 @@ fn main() {
         r#"{"schema":"bymsg/v1","A":{"packetId":1,"N":"int32"},"B":{"packetId":1,"N":"uint32"}}"#,
         r#"{"schema":"bymsg/v1","A":{"packetId":1,"N":"int32"},"B":{"N":"uint32"}}"#,
         r#"{"schema":"bymsg/v1","A":{"packetId":1,"N":"B"},"B":{"packetId":2,"N":"uint32"}}"#,
+        r#"{"schema":"bymsg/v1","enums":{"State":["A","A"]},"Reply":{"State":"State"}}"#,
+        r#"{"schema":"bymsg/v1","enums":{"State":{"A":0,"B":0}},"Reply":{"State":"State"}}"#,
+        r#"{"schema":"bymsg/v1","enums":{"A_B":{"C":1},"A":{"B_C":2}},"Reply":{"State":"A"}}"#,
     ] {
         fs::write(&schema, invalid).unwrap();
         let refused = fixture.call("bytemsg233 move.bmsg.json");
