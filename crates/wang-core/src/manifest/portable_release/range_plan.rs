@@ -1,6 +1,7 @@
 //! Private, non-activating stable-range planning for a finite approved offline
 //! snapshot. No catalog discovery, checkout, network, hook, loading, execution
-//! or dependency/lock/policy writes. This private input is not wang.toml syntax.
+//! or dependency/lock/policy writes. Root requirements are a private request;
+//! release metadata is explicitly versioned inside the indexed wang.toml.
 use super::{portable_name, GitModuleRoute, PortableHttpsOrigin, ReleasePin};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -31,8 +32,8 @@ impl OfflineRangePlan {
 
 /// A v1 range input is strict bounded TOML: version = 1 and an optional
 /// [dependencies.<alias>] table with origin, [subdir], module, requirement.
-/// Each release's copy comes from the same authenticated immutable tree as
-/// wang.toml. Even leaf releases must include the explicit v1 document.
+/// A release must explicitly include v1 under package.metadata.wang_resolve
+/// in its authenticated raw wang.toml, even for an empty leaf graph.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RangeDocument {
@@ -69,6 +70,13 @@ struct ManifestBinding {
 struct PackageBinding {
     name: String,
     version: String,
+    metadata: Option<PackagePlanningMetadata>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PackagePlanningMetadata {
+    wang_resolve: RangeDocument,
 }
 
 fn bounded_text(bytes: &[u8], limit: usize) -> Result<&str, String> {
@@ -81,6 +89,10 @@ fn bounded_text(bytes: &[u8], limit: usize) -> Result<&str, String> {
 fn parse_ranges(bytes: &[u8]) -> Result<BTreeMap<String, Edge>, String> {
     let document: RangeDocument = toml::from_str(bounded_text(bytes, RANGE_CAP)?)
         .map_err(|_| "invalid offline range document")?;
+    convert_ranges(document)
+}
+
+fn convert_ranges(document: RangeDocument) -> Result<BTreeMap<String, Edge>, String> {
     if document.version != 1 || document.dependencies.len() > MAX_DOCUMENT_EDGES {
         return Err("unsupported offline range format or edge count".into());
     }
@@ -99,7 +111,7 @@ fn parse_ranges(bytes: &[u8]) -> Result<BTreeMap<String, Edge>, String> {
 // account witness and exact physical held tree. Tests use a fixture-only
 // policy mint, never a production constructor for release claims.
 fn admit_member(
-    release: &ReleasePin, actual_tree: &[u8; 32], manifest_bytes: &[u8], range_bytes: &[u8],
+    release: &ReleasePin, actual_tree: &[u8; 32], manifest_bytes: &[u8],
 ) -> Result<(ModuleKey, Candidate), String> {
     if release.content_digest() != actual_tree {
         return Err("approved offline release does not match the held tree".into());
@@ -112,7 +124,8 @@ fn admit_member(
     {
         return Err("offline release manifest does not match its approved coordinates or declares unsupported edges/hooks".into());
     }
-    let dependencies = parse_ranges(range_bytes)?;
+    let metadata = manifest.package.metadata.ok_or("offline release has no explicit v1 planning metadata")?;
+    let dependencies = convert_ranges(metadata.wang_resolve)?;
     let version: Version = route.version().parse()?;
     Ok((ModuleKey::from_route(route), Candidate { version, release: release.clone(),
         manifest_sha256: Sha256::digest(manifest_bytes).into(), dependencies }))
@@ -140,24 +153,26 @@ fn solve_parsed(
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 use super::account_policy::{PendingAccountRelease, VerifiedAccountPolicyRead};
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
-use crate::manifest::store::HeldModuleTree;
+use crate::manifest::store::HeldRangeInputs;
 
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) struct ApprovedInstalledRange<'a, 'lease, 'store> {
     pub(crate) pending: &'a PendingAccountRelease<'lease>,
     pub(crate) fresh: &'a VerifiedAccountPolicyRead<'lease>,
-    pub(crate) tree: &'a HeldModuleTree<'store>,
+    pub(crate) metadata: &'a HeldRangeInputs<'store>,
 }
 
 /// No path or metadata can become release authority here. Each candidate
-/// consumes a fresh verified same-session account observation, and both
-/// manifest file handles stay held until the bounded pure solve finishes.
+/// consumes a fresh verified same-session account observation. Exact index
+/// and manifest custody survive the successful callback; no source payload
+/// is validated/read and no caller may use this plan to authorize loading.
 /// The supplied snapshot is finite; it makes no claim over all upstream tags.
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
-pub(crate) fn plan_approved_installed(
+pub(crate) fn plan_approved_installed<T>(
     request: &[u8], sources: &[ApprovedInstalledRange<'_, '_, '_>],
     previous: Option<&OfflineRangePlan>, update: bool,
-) -> Result<OfflineRangePlan, String> {
+    emit: impl FnOnce(&OfflineRangePlan) -> Result<T, String>,
+) -> Result<T, String> {
     if sources.is_empty() || sources.len() > MAX_CANDIDATES {
         return Err("approved offline release count out of range".into());
     }
@@ -165,28 +180,20 @@ pub(crate) fn plan_approved_installed(
     let root = parse_ranges(request)?;
     if root.is_empty() { return Err("offline range request declares no dependencies".into()); }
     let mut catalog = CandidateCatalog::new();
-    let mut holds = Vec::with_capacity(sources.len());
     for source in sources {
-        source.fresh.require_separate_tree(source.tree)
+        source.fresh.require_separate_range_inputs(source.metadata)
             .map_err(|_| "approved release authority and held store are not separate")?;
         let approved = source.pending.recheck(source.fresh)
             .map_err(|_| "approved release was not freshly verified")?;
-        let actual = source.tree.content_id();
-        // Reject a mismatched authenticated route before reading members.
-        if approved.pin().content_digest() != actual.as_bytes() {
-            return Err("approved offline release does not match the held tree".into());
-        }
-        let (manifest_file, manifest) = source.tree.read_member_held("wang.toml", MANIFEST_CAP as u64)
-            .map_err(|_| "cannot retain exact indexed offline module manifest")?;
-        let (range_file, range) = source.tree.read_member_held("wang.range.toml", RANGE_CAP as u64)
-            .map_err(|_| "cannot retain exact indexed offline range metadata")?;
-        let (key, candidate) = admit_member(approved.pin(), actual.as_bytes(), &manifest, &range)?;
+        let actual = source.metadata.content_id();
+        let (key, candidate) = admit_member(approved.pin(), actual.as_bytes(), source.metadata.manifest_bytes())?;
         catalog.entry(key).or_default().push(candidate);
-        holds.push((manifest_file, range_file));
     }
-    let result = solve_parsed(request, &root, &catalog, previous, update);
-    drop(holds);
-    result
+    let plan = solve_parsed(request, &root, &catalog, previous, update)?;
+    for source in sources {
+        source.metadata.check().map_err(|_| "held offline range metadata changed before output")?;
+    }
+    emit(&plan)
 }
 
 #[cfg(test)]

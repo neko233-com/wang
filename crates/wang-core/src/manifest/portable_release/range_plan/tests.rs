@@ -1,9 +1,23 @@
 use super::*;
 use super::super::{GitReleaseClaims, IndependentReleasePin};
+use crate::manifest::store::{ModuleTreeEntry, ModuleTreeManifest};
 
 const ORIGIN: &str = "https://example.org/studio/modules";
 const EMPTY_EDGES: &[u8] = b"version = 1\n";
-const TREE: [u8; 32] = [7; 32];
+const SOURCE: &[u8] = b"pub fn Answer() -> int32 { return 42; }\n";
+
+fn indexed_package(manifest: &[u8]) -> ModuleTreeManifest {
+    let row = |path: &str, bytes: &[u8]| ModuleTreeEntry {
+        path: path.into(), len: bytes.len() as u64, sha256: Sha256::digest(bytes).into(),
+    };
+    ModuleTreeManifest::from_ordered(vec![row("src/Main.wang", SOURCE), row("wang.toml", manifest)]).unwrap()
+}
+
+fn fixture_manifest(name: &str, version: &str, ranges: &[u8]) -> String {
+    let section = "[package.metadata.wang_resolve";
+    let ranges = std::str::from_utf8(ranges).unwrap().replace("[dependencies.", &format!("{section}.dependencies."));
+    format!("[package]\nname='{name}'\nversion='{version}'\nentry='src/Main.wang'\n\n{section}]\n{ranges}")
+}
 
 fn edge(text: &mut String, alias: &str, subdir: &str, name: &str, requirement: &str) {
     use std::fmt::Write;
@@ -17,18 +31,28 @@ fn row(
         subdir, name, version).unwrap();
     let raw_tag: String = std::iter::repeat_n(tag_digit, 40).collect();
     let commit = "a".repeat(40);
-    let claims = GitReleaseClaims::new(route.clone(), &route.stable_ref(), &raw_tag, &commit, TREE).unwrap();
+    let manifest = fixture_manifest(name, version, edges);
+    let indexed = indexed_package(manifest.as_bytes());
+    let content = indexed.content_id();
+    let claims = GitReleaseClaims::new(route.clone(), &route.stable_ref(), &raw_tag, &commit, *content.as_bytes()).unwrap();
     let expected = IndependentReleasePin::from_fixture(route, claims.transcript_sha256()).unwrap();
     let approved = claims.admit(&expected).unwrap();
-    let manifest = format!("[package]\nname='{name}'\nversion='{version}'\n");
-    assert!(admit_member(approved.pin(), &[9; 32], manifest.as_bytes(), edges).is_err());
-    let older = format!("[package]\nname='{name}'\nversion='0.0.0'\n");
-    assert!(admit_member(approved.pin(), &TREE, older.as_bytes(), edges).is_err());
-    admit_member(approved.pin(), &TREE, manifest.as_bytes(), edges).unwrap()
+    assert!(admit_member(approved.pin(), &[9; 32], manifest.as_bytes()).is_err());
+    let older = fixture_manifest(name, "0.0.0", edges);
+    assert!(admit_member(approved.pin(), content.as_bytes(), older.as_bytes()).is_err());
+    let no_marker = format!("[package]\nname='{name}'\nversion='{version}'\n");
+    assert!(admit_member(approved.pin(), content.as_bytes(), no_marker.as_bytes()).is_err());
+    admit_member(approved.pin(), content.as_bytes(), manifest.as_bytes()).unwrap()
 }
 
 #[test]
 fn authenticated_ranges_backtrack_and_explain_diamond_without_moving_a_pin() {
+    let leaf = fixture_manifest("tiny", "1.0.0", EMPTY_EDGES);
+    let index = indexed_package(leaf.as_bytes());
+    assert_eq!(ModuleTreeManifest::parse_header(index.canonical_bytes()).unwrap().content_id(), index.content_id());
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    crate::manifest::store::assert_range_index_selects_only_manifest(&index, leaf.as_bytes());
+
     let mut root = "version = 1\n".to_string();
     edge(&mut root, "alpha", "", "alpha", "^1.0.0");
     edge(&mut root, "beta", "lib/beta", "beta", "^1.0.0");

@@ -10,7 +10,9 @@ pub(crate) use windows::explicit_selector::read as read_explicit_derive_selector
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) use windows::bundle_export::SourceBundleFrame;
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
-pub(crate) use windows::{BeginTreePublish, HeldModuleTree, StoreNamespace, StoreRootConfig, TreePublishLease};
+pub(crate) use windows::{BeginTreePublish, HeldModuleTree, HeldRangeInputs, StoreNamespace, StoreRootConfig, TreePublishLease};
+#[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) use windows::assert_range_index_selects_only_manifest;
 
 const MAGIC: &[u8; 8] = b"WANGTR01";
 const MAX_FILES: usize = 512;

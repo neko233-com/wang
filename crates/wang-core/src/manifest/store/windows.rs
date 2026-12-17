@@ -466,6 +466,140 @@ fn read_index(root: &HeldDir, volume: u32, id: ContentId) -> io::Result<(File, I
     Ok((file, physical, manifest))
 }
 
+const RANGE_INDEX_CAP: u64 = 16 * 1024;
+const RANGE_PACKAGE_CAP: u64 = 16 * 1024;
+const RANGE_PACKAGE: &str = "wang.toml";
+
+/// One authenticated-index/manifest readset for planning only. This does
+/// not certify source payload, exact stored children, or a whole ModuleTree.
+pub(crate) struct HeldRangeInputs<'store> {
+    namespace: &'store StoreNamespace,
+    content: ContentId,
+    generation: HeldDir,
+    tree: HeldDir,
+    index: RangeFile,
+    manifest: RangeFile,
+    manifest_bytes: Vec<u8>,
+}
+
+struct RangeFile { file: File, id: Id, len: u64 }
+
+impl RangeFile {
+    fn open(parent: &HeldDir, leaf: &'static str, cap: u64) -> io::Result<Self> {
+        let (file, id) = checked_file(&parent.path.join(leaf), parent.id.volume)?;
+        let len = file.metadata()?.len();
+        if len == 0 || len > cap { return Err(invalid("offline range metadata is empty or exceeds its bound")); }
+        let held = Self { file, id, len };
+        held.check(parent, leaf)?;
+        Ok(held)
+    }
+
+    fn check(&self, parent: &HeldDir, leaf: &'static str) -> io::Result<()> {
+        if identify(&self.file, false)? != self.id || self.id.volume != parent.id.volume
+            || self.file.metadata()?.len() != self.len
+            || physical_path(&self.file)? != physical_path(&parent.file)?.join(leaf)
+        {
+            return Err(invalid(PRIVATE_RACE));
+        }
+        Ok(())
+    }
+
+    fn bytes(&mut self) -> io::Result<Vec<u8>> {
+        // Safe exact same handle, READ-only sharing; a loose file path or
+        // an untrusted header length never gets a separate uncapped reader.
+        let mut bytes = Vec::with_capacity(self.len as usize);
+        (&mut self.file).take(self.len + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != self.len { return Err(invalid(PRIVATE_RACE)); }
+        Ok(bytes)
+    }
+}
+
+// Reuse the existing canonical index entry only for the one literal name;
+// this function does not enumerate or acquire any other member path.
+fn with_range_manifest<T>(
+    indexed: &ModuleTreeManifest, admit: impl FnOnce(&super::ModuleTreeEntry) -> io::Result<T>,
+) -> io::Result<T> {
+    let slot = indexed.files.binary_search_by(|entry| entry.path.as_str().cmp(RANGE_PACKAGE))
+        .map_err(|_| invalid("offline range index lacks its bounded module manifest"))?;
+    let entry = &indexed.files[slot];
+    if entry.len == 0 || entry.len > RANGE_PACKAGE_CAP {
+        return Err(invalid("offline range indexed module manifest exceeds its bound"));
+    }
+    admit(entry)
+}
+
+fn check_range_parent(parent: &HeldDir, child: &HeldDir, leaf: &str) -> io::Result<()> {
+    child.check()?;
+    if child.id.volume != parent.id.volume || child.id == parent.id
+        || child.path != parent.path.join(leaf)
+        || physical_path(&child.file)? != physical_path(&parent.file)?.join(leaf)
+    {
+        return Err(invalid(PRIVATE_RACE));
+    }
+    Ok(())
+}
+
+impl StoreNamespace {
+    pub(crate) fn hold_range_inputs(&self, content: ContentId) -> io::Result<HeldRangeInputs<'_>> {
+        self.check()?;
+        let name = content.to_string();
+        let generation = HeldDir::open(self.dir().path.join(&name))?;
+        check_range_parent(self.dir(), &generation, &name)?;
+        let tree = HeldDir::open(generation.path.join(TREE))?;
+        check_range_parent(&generation, &tree, TREE)?;
+
+        let mut index = RangeFile::open(&generation, INDEX, RANGE_INDEX_CAP)?;
+        let parsed = ModuleTreeManifest::parse_header(&index.bytes()?)?;
+        if parsed.content_id() != content { return Err(invalid("offline range index identity differs")); }
+        let (manifest, manifest_bytes) = with_range_manifest(&parsed, |entry| {
+            let mut manifest = RangeFile::open(&tree, RANGE_PACKAGE, RANGE_PACKAGE_CAP)?;
+            if manifest.len != entry.len { return Err(invalid("offline range manifest length differs")); }
+            let mut bytes = Vec::with_capacity(entry.len as usize);
+            copy_exact(&mut manifest.file, &mut bytes, entry.len, &entry.sha256, &mut [0; BUFFER])?;
+            Ok((manifest, bytes))
+        })?;
+        let held = HeldRangeInputs { namespace: self, content, generation, tree, index, manifest, manifest_bytes };
+        held.check()?;
+        Ok(held)
+    }
+}
+
+impl HeldRangeInputs<'_> {
+    pub(crate) fn content_id(&self) -> ContentId { self.content }
+
+    pub(crate) fn manifest_bytes(&self) -> &[u8] { &self.manifest_bytes }
+
+    pub(in crate::manifest) fn require_disjoint_directory(&self, held: &File) -> io::Result<()> {
+        self.check()?;
+        self.namespace.require_disjoint_directory(held)
+    }
+
+    pub(crate) fn check(&self) -> io::Result<()> {
+        self.namespace.check()?;
+        check_range_parent(self.namespace.dir(), &self.generation, &self.content.to_string())?;
+        check_range_parent(&self.generation, &self.tree, TREE)?;
+        self.index.check(&self.generation, INDEX)?;
+        self.manifest.check(&self.tree, RANGE_PACKAGE)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn assert_range_index_selects_only_manifest(indexed: &ModuleTreeManifest, raw: &[u8]) {
+    let mut calls = 0;
+    let length = with_range_manifest(indexed, |entry| {
+        calls += 1;
+        assert_eq!(entry.path, RANGE_PACKAGE);
+        assert_eq!(entry.len, raw.len() as u64);
+        Ok(entry.len)
+    }).unwrap();
+    assert_eq!((length, calls), (raw.len() as u64, 1));
+    let oversized = ModuleTreeManifest::from_ordered(indexed.files.iter().cloned().map(|mut entry| {
+        if entry.path == RANGE_PACKAGE { entry.len = RANGE_PACKAGE_CAP + 1; }
+        entry
+    }).collect()).unwrap();
+    assert!(with_range_manifest::<()>(&oversized, |_| panic!("must not request oversized metadata")).is_err());
+}
+
 /// Checked materialized content; holds the exact namespace and generation
 /// directories, but does not grant a project permission to use any module.
 pub(crate) struct HeldModuleTree<'a> {

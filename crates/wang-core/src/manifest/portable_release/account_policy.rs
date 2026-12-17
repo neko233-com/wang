@@ -225,6 +225,14 @@ impl<'lease> VerifiedAccountPolicyRead<'lease> {
 
 
     #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn require_separate_range_inputs(
+        &self, inputs: &crate::manifest::store::HeldRangeInputs<'_>,
+    ) -> Result<(), Refusal> {
+        if !self.usable() { return Err(Refusal::Approval); }
+        self.lease.held.require_separate_directory(|file| inputs.require_disjoint_directory(file))
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
     pub(super) fn require_separate_bundle_parent(&self, parent: &std::fs::File) -> Result<(), Refusal> {
         if !self.usable() { return Err(Refusal::Approval); }
         self.lease.held.require_separate_bundle_parent(parent)
