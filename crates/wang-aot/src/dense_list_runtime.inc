@@ -8,6 +8,15 @@ typedef struct {
     uint32_t cap;
 } TDenseI32;
 
+/* The descriptor is small and uses the shared runtime allocator. Its backing
+ * slots have exact lexical ownership and no aliases into storage, so use a
+ * reclaimable allocator even when they exceed the runtime's largest bucket.
+ * Process-heap slots never enter the Wang allocator or its counters. */
+extern void *GetProcessHeap(void);
+extern void *HeapAlloc(void *heap, unsigned long flags, uint64_t bytes);
+extern void *HeapReAlloc(void *heap, unsigned long flags, void *p, uint64_t bytes);
+extern int HeapFree(void *heap, unsigned long flags, void *p);
+
 /* The supported Windows x64 object must compile with these actual widths. */
 typedef char TDenseI32WordIsFourBytes[sizeof(TDenseI32Word) == 4 ? 1 : -1];
 typedef char TDenseI32DescriptorIsSixteenBytes[sizeof(TDenseI32) == 16 ? 1 : -1];
@@ -58,25 +67,24 @@ static int t_dense_i32_grow(TDenseI32 *s) {
     const uint32_t cap = s->cap;
     const uint32_t next = cap == 0 ? 4u
         : (cap <= T_DENSE_I32_MAX / 2u ? cap * 2u : T_DENSE_I32_MAX);
-    TDenseI32Word *old;
-    TDenseI32Word *fresh;
     if (next <= cap) {
         return 0;
     }
-    /* Cap is bounded by INT32_MAX; use the 64-bit allocator for byte sizes. */
-    fresh = (TDenseI32Word *)t_alloc((t_u64)next * sizeof(TDenseI32Word));
+    void *heap = GetProcessHeap();
+    if (heap == 0) {
+        return 0;
+    }
+    /* A failed HeapReAlloc preserves the old allocation, so publication
+     * changes neither the descriptor nor its values until success. */
+    uint64_t bytes = (uint64_t)next * sizeof(TDenseI32Word);
+    TDenseI32Word *fresh = (TDenseI32Word *)(s->items
+        ? HeapReAlloc(heap, 0, s->items, bytes)
+        : HeapAlloc(heap, 0, bytes));
     if (fresh == 0) {
         return 0;
     }
-    old = s->items;
-    if (s->len != 0) {
-        t_copy(fresh, old, (t_u64)s->len * sizeof(TDenseI32Word));
-    }
     s->items = fresh;
     s->cap = next;
-    if (old != 0) {
-        t_free(old);
-    }
     return 1;
 }
 
@@ -93,10 +101,13 @@ void wang_dense_i32_push(int64_t h, int64_t value) {
 void wang_dense_i32_drop(int64_t h) {
     TDenseI32 *s = (TDenseI32 *)(intptr_t)h;
     if (s != 0) {
-        if (s->items != 0) {
-            t_free(s->items);
-        }
+        TDenseI32Word *items = s->items;
+        void *heap = items ? GetProcessHeap() : 0;
+        int released = !items || (heap && HeapFree(heap, 0, items));
         t_free(s);
+        if (!released) {
+            wang_fail("dense list slot release failed", sizeof("dense list slot release failed") - 1);
+        }
     }
 }
 

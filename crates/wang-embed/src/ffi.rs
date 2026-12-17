@@ -328,7 +328,8 @@ pub extern "C" fn wang_embed_call(
     engine.call(module_opt, func, argv, out).as_i32()
 }
 
-/// Bind a native callback to an `extern fn` name.
+/// Bind a native callback to an exact extern function name. A null callback
+/// removes the binding and forgets its user pointer; the new user is ignored.
 #[no_mangle]
 pub extern "C" fn wang_embed_register_host_fn(
     engine: *mut WangEngine,

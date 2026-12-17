@@ -170,7 +170,7 @@ impl Checker {
             self.check_typed_launch(name, mutable, args, init, span);
             return true;
         }
-        let ExprKind::Await(operand) = &init.kind else { return false };
+        let Some((operand, recoverable)) = crate::ir::typed_wait_operand(init) else { return false; };
         let ExprKind::Ident(task) = &operand.kind else { return false };
         if !self.lookup_local(task).is_some_and(|local| matches!(&local.ty, Type::TaskResult(_))) {
             return false;
@@ -195,15 +195,31 @@ impl Checker {
         };
         let (kind, owner_entry, launch) = (site.result, site.owner_entry.clone(), site.site);
         let record_key = site.record_key.clone();
-        let want = site.value_type();
+        if recoverable {
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            let admitted = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
+            #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+            let admitted = false;
+            if !admitted || kind != TypedTaskKind::Int32 || self.typed_tasks.grouped
+                || !self.typed_tasks.prior.is_empty() || self.typed_tasks.helper.is_some()
+                || self.typed_tasks.checking_arm.is_some() || self.is_local("Task")
+                || self.lookup_global(module, "Task").is_some() || self.modules[module].aliases.contains_key("Task")
+            {
+                self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
+                    "Task.JoinResult requires one immutable direct stock Windows int32 task");
+                return true;
+            }
+        }
+        let payload = site.value_type();
+        let want = if recoverable { crate::ir::TYPED_JOIN_RESULT_LAYOUT.ty() } else { payload.clone() };
         if annotation.is_some_and(|ty| self.resolve_type(ty, module) != want) {
             self.error_code(module, span, "E_TYPED_TASK_TYPE", format!("typed task result must be {want}"));
             return true;
         }
-        self.set_type(operand.id, Type::TaskResult(Box::new(want.clone())));
+        self.set_type(operand.id, Type::TaskResult(Box::new(payload)));
         self.set_type(init.id, want.clone());
         self.typed_tasks.wait = Some(CheckedTypedAwait {
-            site: init.id, owner_entry, launch, task_use: operand.id, result: kind, record_key,
+            site: init.id, owner_entry, launch, task_use: operand.id, result: kind, record_key, recoverable,
         });
         if let Some((ticket, next)) = self.typed_tasks.queued.pop_front() {
             self.typed_tasks.prior.push((
@@ -243,6 +259,7 @@ impl Checker {
         if !self.typed_tasks.in_entry || self.scopes.len() != 2 || mutable
             || (serial && (!allow_serial || self.typed_tasks.helper.is_some()
                 || (!group && (self.typed_tasks.grouped || self.typed_tasks.wait.is_none())) || self.typed_tasks.join.is_some()
+                || self.typed_tasks.wait.as_ref().is_some_and(|wait| wait.recoverable)
                 || self.typed_tasks.ticket.as_deref() == Some(name)
                 || self.typed_tasks.queued.iter().any(|(ticket, _)| ticket == name)))
         {
@@ -364,7 +381,7 @@ impl Checker {
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(super) fn checked_deadline_producer(&self, project: &CheckedProject) -> Option<ExprId> {
-        if self.typed_tasks.grouped || !self.profile.admits_checked_deadline() || !self.typed_tasks.prior.is_empty()
+        if project.has_recoverable_typed_join() || self.typed_tasks.grouped || !self.profile.admits_checked_deadline() || !self.typed_tasks.prior.is_empty()
             || project.typed_helper_key().is_some() || self.typed_tasks.join.is_some() {
             return None;
         }
@@ -376,6 +393,15 @@ impl Checker {
         if project.typed_helper_key().is_some() && crate::ir::CheckedTypedHelperCall::checked(project).is_none() {
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
                 "E_TYPED_TASK_CONTEXT", "typed helper requires one exact direct main call, local capture and returned await value")];
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if project.has_recoverable_typed_join() {
+            if project.main_key().and_then(|key| project.functions.get(&key))
+                .is_some_and(|main| matches!(crate::ir::CheckedRootTasks::ordinary(project, main),
+                    Some(crate::ir::CheckedRootTasks::Single(site)) if site.wait().recoverable))
+            { return Vec::new(); }
+            return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
+                "E_TYPED_TASK_CONTEXT", "Task.JoinResult requires a direct return selecting the Ok and Err payloads")];
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.typed_tasks.grouped {
@@ -628,6 +654,37 @@ mod tests {
         let invalid = source.replace("let got: int64", "let got: int32");
         let errors = checked(invalid, ExecutorProfile::FreshSourceTyped).unwrap_err();
         assert!(errors.iter().any(|error| error.code.as_deref() == Some("E_TYPED_TASK_TYPE")));
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_join_result_has_exact_sum_and_complete_branch_bindings() {
+        let src = r#"
+            async fn worker(n: int32) -> int32 { Assert(false); return n; }
+            fn main() -> int32 {
+                let t: Task<int32> = Task.Launch(worker, 7);
+                let r: Result<int32, int32> = Task.JoinResult(t);
+                return match (r) { Result.Ok(value) => value, Result.Err(code) => code };
+            }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(src.into(), stock).unwrap();
+        let main = &project.functions[&project.main_key().unwrap()];
+        let Some(crate::ir::CheckedRootTasks::Single(site)) =
+            crate::ir::CheckedRootTasks::ordinary(&project, main) else { panic!("expected scoped checked sum") };
+        assert!(site.wait().recoverable);
+        assert!(crate::ir::CheckedRootTasks::deadline(&project, main).is_none());
+        for bad in [
+            src.replace("Result<int32, int32>", "Result<int32, int64>"),
+            src.replace("Result.Ok(value) => value,", ""),
+            src.replace("Result.Err(code) => code", "Result.Err(code) if (code > 0) => code"),
+            src.replace("Task.JoinResult(t)", "await t"),
+            src.replace("let r:", "let alias = t; let r:").replace("Task.JoinResult(t)", "Task.JoinResult(alias)"),
+            src.replace("return match", "let extra: Task<int32> = Task.Launch(worker, 1); return match"),
+        ] { assert!(checked(bad, stock).is_err()); }
+        for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
+            ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
+        { assert!(checked(src.into(), profile).is_err()); }
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

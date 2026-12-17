@@ -531,12 +531,11 @@ impl Root<'_, Result<Value, RuntimeError>> {
     ) -> (Result<i32, FreshCliFailure>, Option<(usize, usize)>) {
         match self.state {
             Ok(value) => {
-                if self.project.typed_task_group {
-                    // Both observer waits consumed the exact result *after*
-                    // drop(guard) and drop(ordinary). Only the two original
-                    // physical workers (or one if spawn was limited) remain.
-                    // Do not publish even a successful code on join debt.
-                    let terminal = terminal.expect("group requires stock source terminal");
+                if self.project.typed_task_group || self.project.has_recoverable_typed_join() {
+                    // Authenticated packets follow body/counter retirement,
+                    // but successful exit still owes a physical pool join.
+                    let max_workers = if self.project.typed_task_group { 2 } else { 1 };
+                    let terminal = terminal.expect("checked typed source requires stock terminal");
                     let mut errors = Vec::new();
                     let Some(SchedulerBinding::Owned(pool)) = self.vm.scheduler.as_mut() else {
                         append_ordinary_error_debt(&mut errors, &crate::scheduler::ordinary_error::Debt::State);
@@ -553,7 +552,7 @@ impl Root<'_, Result<Value, RuntimeError>> {
                     };
                     let joins = Some((proof.joined, proof.panicked));
                     if let Value::Int(n) = value {
-                        if (1..=2).contains(&proof.joined) && proof.panicked == 0 {
+                        if (1..=max_workers).contains(&proof.joined) && proof.panicked == 0 {
                             if let Ok(code) = i32::try_from(n) { return (Ok(code), joins); }
                         }
                     }

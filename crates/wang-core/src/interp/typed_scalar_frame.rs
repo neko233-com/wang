@@ -400,6 +400,9 @@ mod tests {
             ("split_wide_other", "let", "", split_wide, 1, Ok(71), other_wide_result),
             ("split_min", "let", "", split_min, 1, Ok(81), result_min),
             ("split_wide_failed", "let", "Assert(false);", split_wide, 1, Err("E_TYPED_TASK_FAILED"), result_above_f64),
+            ("join_result_ok", "let", "", "", 0, Ok(7), old),
+            ("join_result_authored_err", "let", "Assert(false);", "", 0, Ok(1), old),
+            ("join_result_unclassified", "let", "Assert(n == 8);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("group_ok", "let", "", "", 0, Ok(7), old),
             ("group_four", "let", "", "", 0, Ok(4), old),
             ("group_depend_ok", "let", "", "", 0, Ok(7), old),
@@ -425,7 +428,19 @@ mod tests {
             ("text_over_limit", "let", "", "", 0, Err("E_TYPED_TASK_CAPTURE_LENGTH"), ("string", "森林", "int32", "")),
         ] {
             let path = root.join(format!("{name}.wang"));
-            let source = if name.starts_with("group_depend") {
+            let source = if name.starts_with("join_result_") {
+                format!(r#"
+                    async fn worker(n: int32) -> int32 {{ {check} return n; }}
+                    fn main() -> int32 {{
+                        let ticket: Task<int32> = Task.Launch(worker, 7);
+                        let result: Result<int32, int32> = Task.JoinResult(ticket);
+                        return match (result) {{
+                            Result.Ok(value) => value,
+                            Result.Err(reason) => reason,
+                        }};
+                    }}
+                "#)
+            } else if name.starts_with("group_depend") {
                 format!(r#"
                     async fn worker(n: int32) -> int32 {{ {check} return n; }}
                     fn main() -> int32 {{
@@ -554,7 +569,7 @@ mod tests {
             file.flush().unwrap();
             let project = Project::discover(&path).unwrap();
             let lower = build_fresh_cli_source(&project, None);
-            let original = if name.starts_with("group_") || name.starts_with("serial_") || name.starts_with("helper_")
+            let original = if name.starts_with("join_result_") || name.starts_with("group_") || name.starts_with("serial_") || name.starts_with("helper_")
                 || name.starts_with("text_") || name.starts_with("join_") || name.starts_with("record_")
             {
                 assert!(lower.is_err(), "nonstock source cannot admit this checked typed owner");
@@ -586,6 +601,7 @@ mod tests {
                     "only the authenticated authored rejection can be a retired result input");
             }
             assert_eq!(offers, match name {
+                "join_result_ok" | "join_result_authored_err" | "join_result_unclassified" => 1,
                 "group_four" | "group_four_failed_middle" => 4,
                 "group_depend_ok" | "group_depend_second" => 3,
                 "group_depend_first" => 2,

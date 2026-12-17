@@ -1,0 +1,7 @@
+## Implementation and verification
+
+- [x] Bind a scoped source observation to the original unaliased task and existing checked inline Result carrier.
+- [x] Route only an authenticated retired worker rejection to Err(1); keep all debt and hard errors on the existing terminal route.
+- [x] Add tiny authored success, recoverable rejection and unclassified failure fixtures, plus checker refusals.
+- [ ] Run the selected Windows stock source and admission tests when the aggregate source closes.
+- [ ] Confirm unchanged archive/native/existing executor denial during grouped acceptance. Do not mark C02 complete on this slice.

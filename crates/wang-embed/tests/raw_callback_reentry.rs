@@ -61,13 +61,14 @@ extern "C" fn probe(
     );
     let read = wang_embed_value_len(own, state.token.get(), &mut len);
     let consume = wang_embed_value_release(own, state.token.get());
+    let unbind = wang_embed_register_host_fn(own, b"probe".as_ptr().cast(), 5, None, user);
     let writer_active =
         wang_embed_record_preflight(own, state.peer, SCHEMA.as_ptr().cast(), SCHEMA.len());
     let reader_active =
         wang_embed_record_preflight(state.peer, own, SCHEMA.as_ptr().cast(), SCHEMA.len());
     wang_embed_shutdown(own); // void guard must keep the current frame alive.
     state.denied.set(
-        [nested, read, consume, writer_active, reader_active]
+        [nested, read, consume, unbind, writer_active, reader_active]
             .into_iter()
             .all(|s| s == blocked)
             && output.kind == WangValueKind::Int as i32

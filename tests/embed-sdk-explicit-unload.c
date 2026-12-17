@@ -163,6 +163,21 @@ static int cycle(const wchar_t* path, Probe* probe, unsigned round) {
     CHECK(api.call(engine, NULL, 0, SPAN("relay"), &arg, 1, &value) == WANG_OK);
     CHECK(text_matches(&value) && probe->calls == 1);
     memset(&value, 0, sizeof(value)); /* No borrowed result crosses the next call. */
+    {
+        Probe replacement = {0};
+        CHECK(api.register_host_fn(engine, SPAN("host_echo"), NULL, probe) == WANG_OK);
+        CHECK(api.register_host_fn(engine, SPAN("host_echo"), NULL, NULL) == WANG_OK);
+        value.kind = WANG_KIND_INT;
+        value.i = -37;
+        CHECK(api.call(engine, NULL, 0, SPAN("relay"), &arg, 1, &value) == WANG_ERR_RUNTIME);
+        CHECK(value.kind == WANG_KIND_INT && value.i == -37 && probe->calls == 1);
+        CHECK(probe->diagnostics == 3 && probe->last_code == WANG_ERR_RUNTIME);
+        CHECK(api.register_host_fn(engine, SPAN("host_echo"), echo, &replacement) == WANG_OK);
+        CHECK(api.call(engine, NULL, 0, SPAN("relay"), &arg, 1, &value) == WANG_OK);
+        CHECK(text_matches(&value) && replacement.calls == 1 && probe->calls == 1);
+        CHECK(api.register_host_fn(engine, SPAN("host_echo"), NULL, NULL) == WANG_OK);
+        memset(&value, 0, sizeof(value));
+    }
 
     CHECK(api.call(engine, NULL, 0, SPAN("item"), NULL, 0, &value) == WANG_OK);
     CHECK(value.kind == WANG_KIND_ARRAY && !value.s && !value.s_len);

@@ -67,7 +67,15 @@ impl EmbedHost {
     }
 
     pub fn register(&mut self, name: String, cb: WangHostFn, user: *mut c_void) {
-        self.registry.insert(name, HostEntry { cb, user });
+        if cb.is_some() {
+            self.registry.insert(name, HostEntry { cb, user });
+        } else {
+            self.unbind(&name);
+        }
+    }
+
+    pub(crate) fn unbind(&mut self, name: &str) {
+        self.registry.remove(name);
     }
 }
 

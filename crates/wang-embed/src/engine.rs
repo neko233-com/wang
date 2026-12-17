@@ -540,7 +540,12 @@ impl WangEngine {
     // ---- host bindings / config ------------------------------------------
 
     pub fn register_host_fn(&mut self, name: &str, cb: WangHostFn, user: *mut c_void) {
-        self.vm.host().register(name.to_string(), cb, user);
+        let host = self.vm.host();
+        if cb.is_some() {
+            host.register(name.to_string(), cb, user);
+        } else {
+            host.unbind(name);
+        }
     }
 
     pub fn set_error_cb(&mut self, cb: WangErrorCb, user: *mut c_void) {

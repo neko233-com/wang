@@ -72,6 +72,23 @@ pub struct CheckedTypedAwait {
     pub task_use: ExprId,
     pub result: TypedTaskKind,
     pub(crate) record_key: Option<String>,
+    pub(crate) recoverable: bool,
+}
+
+pub(crate) const TYPED_JOIN_RESULT_LAYOUT: crate::types::InlineSum =
+    crate::types::InlineFamily::Result.default_layout();
+
+pub(crate) fn typed_wait_operand(expr: &Expr) -> Option<(&Expr, bool)> {
+    match &expr.kind {
+        ExprKind::Await(task) => Some((task, false)),
+        ExprKind::Call { callee, args } => {
+            let ExprKind::Field { base, name } = &callee.kind else { return None; };
+            let [task] = args.as_slice() else { return None; };
+            (name == "JoinResult" && matches!(&base.kind, ExprKind::Ident(ns) if ns == "Task"))
+                .then_some((task, true))
+        }
+        _ => None,
+    }
 }
 
 /// Layout of a checked typed value, not a target's call-register width or a
@@ -110,7 +127,7 @@ impl<'p> CheckedTypedHandoff<'p> {
         if project.typed_task_group { return None; }
         let proved = Self::checked_stock_root(project, owner, launch_expr, await_expr)?;
         // The reusable/native handoff describes fixed scalar storage only.
-        (!matches!(proved.launch.result, TypedTaskKind::TextCapture | TypedTaskKind::Record)).then_some(proved)
+        (!proved.wait.recoverable && !matches!(proved.launch.result, TypedTaskKind::TextCapture | TypedTaskKind::Record)).then_some(proved)
     }
 
     pub(crate) fn checked_stock_root(
@@ -154,7 +171,8 @@ impl<'p> CheckedTypedHandoff<'p> {
         }
         let launch = project.typed_task_launch(launch_expr)?;
         let wait = project.typed_task_await(await_expr)?;
-        let ExprKind::Await(operand) = &await_expr.kind else { return None };
+        let (operand, recoverable) = typed_wait_operand(await_expr)?;
+        if recoverable != wait.recoverable { return None; }
         if launch.owner_entry != owner.key || wait.owner_entry != owner.key
             || wait.launch != launch.site || wait.result != launch.result || wait.record_key != launch.record_key || binding == observed
             || !matches!(&operand.kind, ExprKind::Ident(name) if name == binding)
@@ -294,7 +312,8 @@ impl<'p> CheckedRootTasks<'p> {
             site.matches_generation(project) && leaf(project, site.worker(), site.launch().result)
         };
         match &shape {
-            Self::Single(site) if exact_leaf(site) => Some(shape),
+            Self::Single(site) if exact_leaf(site)
+                && (!site.wait().recoverable || Self::recoverable_result(project, main, site).is_some()) => Some(shape),
             Self::Group(sites) if sites.iter().all(|s| exact_leaf(&s.handoff)) => Some(shape),
             Self::Serial(sites) if sites.iter().all(exact_leaf) => Some(shape),
             Self::Join([yes, _]) if exact_leaf(yes) => Some(shape),
@@ -307,6 +326,7 @@ impl<'p> CheckedRootTasks<'p> {
     {
         Self::check_root(project, main)?;
         let Self::Single(site) = Self::main_pairs(project, main)? else { return None; };
+        if site.wait().recoverable { return None; }
         site.launch().deadline_proof(project)?;
         Some(site)
     }
@@ -319,6 +339,9 @@ impl<'p> CheckedRootTasks<'p> {
 
     fn main_pairs(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
         if project.typed_helper_key().is_some() { return None; }
+        if project.has_recoverable_typed_join()
+            && (project.uses_serial_typed_pair() || project.typed_task_join().is_some() || project.typed_task_group)
+        { return None; }
         if project.typed_task_group { return Self::group(project, main); }
         let serial = project.uses_serial_typed_pair();
         let body = executable_body(project, main).ok()??;
@@ -371,6 +394,44 @@ impl<'p> CheckedRootTasks<'p> {
             (false, 0, Some(arms), true) => Some(Self::Join(arms)),
             _ => None,
         }
+    }
+
+    fn recoverable_result(
+        project: &CheckedProject, main: &FnDef, site: &CheckedTypedHandoff<'_>,
+    ) -> Option<()> {
+        use crate::types::InlineVariant;
+        use super::{MatchPlan, PatternPlan};
+        let [module] = project.modules.as_slice() else { return None; };
+        let i32_ty = TypedTaskKind::Int32.value_type();
+        if site.launch().result != TypedTaskKind::Int32 || !module.aliases.is_empty()
+            || !module.package_imports.is_empty() || module.is_dep
+            || main.ret != i32_ty || main.is_async || main.is_extern || main.dll.is_some()
+            || !main.params.is_empty() || !main.type_params.is_empty()
+            || !main.annotations.is_empty() || main.generic_instance.is_some()
+        { return None; }
+        let body = executable_body(project, main).ok()??;
+        let [start, observe, ret] = body.instructions.as_ref() else { return None; };
+        let Statement::Bind { init: launch, .. } = &start.op else { return None; };
+        let Statement::Bind { name, init: wait } = &observe.op else { return None; };
+        let Statement::Return(Some(choice)) = &ret.op else { return None; };
+        if launch.id != site.launch().site || wait.id != site.wait().site
+            || project.types.get(choice.id as usize) != Some(&i32_ty)
+            || !matches!(checked_int32_leaf(project, site.capture(), "", 2, &mut 2)?, Int32LeafValue::Constant(_))
+        { return None; }
+        let m = MatchPlan::checked(choice, &project.resolutions)?;
+        let local = |expr: &Expr, name: &str, ty: &Type| matches!(&expr.kind, ExprKind::Ident(written) if written == name)
+            && matches!(project.resolutions.get(expr.id as usize), Some(Res::None))
+            && project.types.get(expr.id as usize) == Some(ty);
+        if !local(m.subject, name, &TYPED_JOIN_RESULT_LAYOUT.ty()) { return None; }
+        let mut arms = m.arms();
+        for expected in [InlineVariant::Ok, InlineVariant::Err] {
+            let arm = arms.next()?;
+            let PatternPlan::InlineSum(tag, Some(binding)) = arm.pattern else { return None; };
+            if arm.guard.is_some() || tag != expected || !local(arm.result, binding, &i32_ty) {
+                return None;
+            }
+        }
+        arms.next().is_none().then_some(())
     }
 
     // A closed, bounded window. Rebind all launches and waits, including
@@ -667,12 +728,15 @@ impl CheckedTypedLaunch {
 
 impl CheckedTypedAwait {
     pub(crate) fn binds(&self, project: &CheckedProject, expr: &Expr) -> bool {
-        let ExprKind::Await(task) = &expr.kind else { return false };
+        let Some((task, recoverable)) = typed_wait_operand(expr) else { return false; };
+        if recoverable != self.recoverable { return false; }
+        let payload = result_type(self.result, self.record_key.as_ref());
+        let result = if recoverable { TYPED_JOIN_RESULT_LAYOUT.ty() } else { payload.clone() };
         self.site == expr.id && self.task_use == task.id
             && matches!(&task.kind, ExprKind::Ident(_))
 
-            && project.types.get(expr.id as usize) == Some(&result_type(self.result, self.record_key.as_ref()))
-            && project.types.get(task.id as usize) == Some(&Type::TaskResult(Box::new(result_type(self.result, self.record_key.as_ref()))))
+            && project.types.get(expr.id as usize) == Some(&result)
+            && project.types.get(task.id as usize) == Some(&Type::TaskResult(Box::new(payload)))
             && matches!(project.resolutions.get(task.id as usize), Some(Res::None))
     }
 }

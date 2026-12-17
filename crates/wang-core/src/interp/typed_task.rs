@@ -116,7 +116,8 @@ impl Grant {
     }
 
     pub(super) fn allows_detached_shape(&self) -> bool {
-        !matches!(self.phase, Phase::Group { .. }) && !self.serial && self.helper.is_none() && !self.has_stock_payload()
+        !self.program.has_recoverable_typed_join()
+            && !matches!(self.phase, Phase::Group { .. }) && !self.serial && self.helper.is_none() && !self.has_stock_payload()
             && !self.sites.as_ref().is_some_and(|sites| sites.alternative.is_some())
     }
 
@@ -126,7 +127,7 @@ impl Grant {
 
     pub(super) fn eligible_root(program: &Arc<CheckedProject>) -> bool {
         has_root_role() && matches!(Self::prove_ordinary_root(program), Some(CheckedRootTasks::Single(site))
-            if !matches!(site.launch().result, TypedTaskKind::TextCapture | TypedTaskKind::Record))
+            if !site.wait().recoverable && !matches!(site.launch().result, TypedTaskKind::TextCapture | TypedTaskKind::Record))
     }
 
     pub(super) fn root(program: &Arc<CheckedProject>) -> Option<Self> {
@@ -493,7 +494,7 @@ impl<H: Host> Vm<H> {
             let grant = self.typed_task.as_mut().ok_or_else(state)?;
             grant.phase = Phase::Pending(observer);
             #[cfg(test)]
-            if grant.serial || grant.has_stock_payload() || joined {
+            if grant.serial || grant.has_stock_payload() || joined || program.has_recoverable_typed_join() {
                 SCOPED_OFFERS.with(|witness| {
                     if let Some(n) = witness.get() { witness.set(Some(n + 1)); }
                 });
@@ -554,7 +555,17 @@ impl<H: Host> Vm<H> {
                 return Ok(true);
             }
             let budget = Duration::from_secs(2);
-            let value = if let Some((key, fields)) = record {
+            let value = if wait.recoverable {
+                use crate::builtins::typed_result::RetiredInt32;
+                use crate::types::InlineVariant;
+                let (tag, bits) = match observer.wait_retired_int32_terminal(scheduler, budget).map_err(fail)? {
+                    RetiredInt32::Value(n) => (InlineVariant::Ok, n),
+                    // Stable scoped code: 1 = exact authored Assert(false).
+                    RetiredInt32::Rejected(_) => (InlineVariant::Err, 1),
+                };
+                crate::value::InlineSumValue::new(crate::ir::TYPED_JOIN_RESULT_LAYOUT, tag,
+                    Some(&Value::Int(i64::from(bits)))).map(Value::InlineSum).ok_or_else(state)?
+            } else if let Some((key, fields)) = record {
                 let bits = observer.wait_retired_record(scheduler, budget, key, fields).map_err(fail)?;
                 // The original checked await has the exact nominal local
                 // type. Only its private fixed-word representation enters it.

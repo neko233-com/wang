@@ -164,7 +164,14 @@ int32_t wang_embed_call(WangEngine* engine,
                        const WangValue* args, size_t argc,
                        WangValue* out);
 
-/* Bind a native callback to an `extern fn` name. */
+/* Bind a native callback to an exact, case-sensitive extern function name.
+ * A NULL fn removes this engine's binding, ignores user and succeeds even
+ * if the name was not bound. With no binding, a later call to that extern
+ * fails as an unbound function (WANG_ERR_RUNTIME). A callback cannot unbind
+ * its own active engine: same-engine reentry returns WANG_ERR_BLOCKING.
+ * The host owns callback code and user data. After successful unbind this
+ * binding no longer references either; release them only when no other
+ * binding, active call or external code uses them. */
 int32_t wang_embed_register_host_fn(WangEngine* engine,
                                     const char* name, size_t name_len,
                                     WangHostFn fn, void* user);
