@@ -1,0 +1,27 @@
+// Expected stdout: extrema OK, one LF-terminated line. No stderr, exit 0.
+fn lower(a: float64, b: float64) -> float64 { return Math.Min(a, b); }
+fn higher(a: float64, b: float64) -> float64 { return Math.Max(a, b); }
+
+fn main() {
+    let sign: uint64 = 9223372036854775808;
+    let canonical_nan: uint64 = 9221120237041090560;
+    let minus_zero = Math.Float64FromBits(sign);
+    let nan = Math.Float64FromBits(canonical_nan);
+    let infinity: uint64 = 9218868437227405312;
+    let negative_infinity: uint64 = 18442240474082181120;
+    let hi = Math.Float64FromBits(infinity);
+    let lo = Math.Float64FromBits(negative_infinity);
+    Assert(Math.Float64ToBits(lower(0.0, minus_zero)) == sign);
+    Assert(Math.Float64ToBits(lower(minus_zero, 0.0)) == sign);
+    Assert(Math.Float64ToBits(higher(0.0, minus_zero)) == 0);
+    Assert(Math.Float64ToBits(higher(minus_zero, 0.0)) == 0);
+    Assert(lower(nan, 7.0) == 7.0 && lower(7.0, nan) == 7.0);
+    Assert(higher(nan, -7.0) == -7.0 && higher(-7.0, nan) == -7.0);
+    Assert(Math.Float64ToBits(lower(nan, nan)) == canonical_nan);
+    Assert(Math.Float64ToBits(higher(nan, nan)) == canonical_nan);
+    Assert(lower(2.0, 3.0) == 2.0 && higher(2.0, 3.0) == 3.0);
+    Assert(lower(hi, 7.0) == 7.0 && higher(lo, -7.0) == -7.0);
+    Assert(Math.Float64ToBits(lower(hi, lo)) == negative_infinity);
+    Assert(Math.Float64ToBits(higher(lo, hi)) == infinity);
+    Io.Println("extrema OK");
+}

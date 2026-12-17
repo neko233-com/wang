@@ -30,6 +30,8 @@ pub(super) struct DeadlineRunState {
     config: Option<DeadlineFixtureConfig>,
 }
 
+pub(super) const TYPED_LEAF_CANCELLED: &str = "E_TYPED_LEAF_COOPERATIVE_CANCEL";
+
 enum Phase {
     Leaf, Ready, Pending(Observer), Consumed,
     // Slots never leave the entry VM except for a consuming retired wait.
@@ -142,6 +144,8 @@ impl Grant {
         Arc::ptr_eq(&self.program, program)
     }
 
+    pub(super) fn is_leaf(&self) -> bool { matches!(self.phase, Phase::Leaf) }
+
     pub(super) fn consumed(&self) -> bool {
         match &self.phase {
             Phase::Consumed => self.ranges.is_empty(),
@@ -161,7 +165,7 @@ impl Grant {
     }
 
     pub(super) fn allows_detached_shape(&self) -> bool {
-        !self.program.has_recoverable_typed_join()
+        !self.program.has_stock_typed_observation()
             && !matches!(self.phase, Phase::Group { .. }) && !self.serial && self.helper.is_none() && !self.has_stock_payload()
             && !self.sites.as_ref().is_some_and(|sites| sites.alternative.is_some())
     }
@@ -172,7 +176,7 @@ impl Grant {
 
     pub(super) fn eligible_root(program: &Arc<CheckedProject>) -> bool {
         has_root_role() && matches!(Self::prove_ordinary_root(program), Some(CheckedRootTasks::Single(site))
-            if !site.wait().recoverable && !matches!(site.launch().result, TypedTaskKind::TextCapture | TypedTaskKind::Record))
+            if !site.wait().mode.requires_stock() && !matches!(site.launch().result, TypedTaskKind::TextCapture | TypedTaskKind::Record))
     }
 
     fn next_owner_action(&mut self) {
@@ -326,6 +330,10 @@ impl Grant {
 }
 
 impl Vm<crate::host::StdHost> {
+    pub(crate) fn is_typed_cancellation(diagnostics: &[Diagnostic]) -> bool {
+        matches!(diagnostics, [one] if one.code.as_deref() == Some(TYPED_LEAF_CANCELLED))
+    }
+
     pub(crate) fn load_typed_leaf(&mut self, program: Arc<CheckedProject>) -> Result<(), ()> {
         if !self.in_worker || has_root_role() || self.current_task.is_none()
             || self.ordinary_owner.is_none() || !program.globals.is_empty()
@@ -652,7 +660,7 @@ impl<H: Host> Vm<H> {
             let grant = self.typed_task.as_mut().ok_or_else(state)?;
             grant.phase = Phase::Pending(observer);
             #[cfg(test)]
-            if grant.serial || grant.has_stock_payload() || joined || program.has_recoverable_typed_join() {
+            if grant.serial || grant.has_stock_payload() || joined || program.has_stock_typed_observation() {
                 SCOPED_OFFERS.with(|witness| {
                     if let Some(n) = witness.get() { witness.set(Some(n + 1)); }
                 });
@@ -713,7 +721,9 @@ impl<H: Host> Vm<H> {
                 return Ok(true);
             }
             let budget = Duration::from_secs(2);
-            let value = if wait.recoverable {
+            let value = if wait.mode == crate::ir::TypedObservation::CancelAndJoin {
+                Value::Bool(observer.cancel_and_wait_retired(scheduler, budget).map_err(fail)?)
+            } else if wait.mode == crate::ir::TypedObservation::JoinResult {
                 use crate::builtins::typed_result::RetiredInt32;
                 use crate::types::InlineVariant;
                 let (tag, bits) = match observer.wait_retired_int32_terminal(scheduler, budget).map_err(fail)? {

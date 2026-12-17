@@ -1235,12 +1235,12 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
         if let Some((capture, retirement)) = typed_capture {
             let id = task_id.expect("typed producer");
             let flag = cancel.expect("typed cancellation");
-            enum Completed { Integer(i64), Record([u32; 4]), Rejected(crate::ir::AuthoredLeafRejection) }
+            use crate::builtins::typed_result::WorkerExit;
+            enum Completed { Integer(i64), Record([u32; 4]), Rejected(crate::ir::AuthoredLeafRejection), Cancelled }
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let owner = ordinary.as_ref()?.start();
-                if !owner.owns_worker_scope_signal(id, &flag) || flag.is_cancelled() {
-                    return None;
-                }
+                if !owner.owns_worker_scope_signal(id, &flag) { return None; }
+                if flag.is_cancelled() { return Some(Completed::Cancelled); }
                 let mut vm = Vm::<StdHost>::new(StdHost::new());
                 vm.attach_scheduler(scheduler.clone());
                 vm.mark_worker();
@@ -1256,6 +1256,8 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 };
                 let value = match vm.run_function(module, &name, vec![capture]) {
                     Ok(value) => value,
+                    Err(diagnostics) if Vm::<StdHost>::is_typed_cancellation(&diagnostics) =>
+                        return Some(Completed::Cancelled),
                     Err(diagnostics) => return crate::ir::AuthoredLeafRejection::prove(
                         reject_project.as_deref()?, module, &name, &diagnostics).map(Completed::Rejected),
                 };
@@ -1267,16 +1269,23 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 }
             }));
             let mut rejection = None;
+            let mut exit = WorkerExit::HardFailure;
             let completed = match outcome {
                 Ok(Some(Completed::Integer(n))) => retirement.complete(id, n),
                 Ok(Some(Completed::Record(bits))) => retirement.complete_record(id, bits),
+                Ok(Some(Completed::Cancelled)) => {
+                    exit = WorkerExit::AtCancellationGate;
+                    false
+                }
                 Ok(Some(Completed::Rejected(proof))) => {
                     rejection = Some(proof);
                     false
                 }
                 _ => false,
             };
-            if !completed {
+            if completed {
+                exit = WorkerExit::ValidReturn;
+            } else {
                 if !flag.is_cancelled() { crate::builtins::task_mark_failed(id); }
                 if rejection.is_some() {
                     if !retirement.confirm_uncancelled_failed_publication(id) {
@@ -1289,7 +1298,7 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
             drop((flag, args, task_guard));
             drop(guard);
             drop(ordinary);
-            retirement.after_worker_retired(rejection);
+            retirement.after_worker_retired(rejection, exit);
             continue;
         }
         #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

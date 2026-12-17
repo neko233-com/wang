@@ -531,7 +531,7 @@ impl Root<'_, Result<Value, RuntimeError>> {
     ) -> (Result<i32, FreshCliFailure>, Option<(usize, usize)>) {
         match self.state {
             Ok(value) => {
-                if self.project.typed_task_group || self.project.has_recoverable_typed_join() {
+                if self.project.typed_task_group || self.project.has_stock_typed_observation() {
                     // Authenticated packets follow body/counter retirement,
                     // but successful exit still owes a physical pool join.
                     let max_workers = if self.project.typed_task_group { 2 } else { 1 };

@@ -525,8 +525,8 @@ impl CheckedProject {
         self.typed_task_sources.is_some() || !self.typed_task_alternatives.is_empty()
     }
 
-    pub(crate) fn has_recoverable_typed_join(&self) -> bool {
-        self.typed_task_pairs().any(|(_, wait)| wait.recoverable)
+    pub(crate) fn has_stock_typed_observation(&self) -> bool {
+        self.typed_task_pairs().any(|(_, wait)| wait.mode.requires_stock())
     }
 
     pub(crate) fn uses_serial_typed_pair(&self) -> bool { !self.typed_task_prior.is_empty() }

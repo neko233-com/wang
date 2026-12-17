@@ -246,7 +246,8 @@ impl Checker {
             self.check_typed_launch(name, mutable, args, init, span);
             return true;
         }
-        let Some((operand, recoverable)) = crate::ir::typed_wait_operand(init) else { return false; };
+        let Some((operand, mode)) = crate::ir::typed_wait_operand(init) else { return false; };
+        let stock_observation = mode.requires_stock();
         let ExprKind::Ident(task) = &operand.kind else { return false };
         if !self.lookup_local(task).is_some_and(|local| matches!(&local.ty, Type::TaskResult(_))) {
             return false;
@@ -256,7 +257,7 @@ impl Checker {
             Some(site) => self.scopes.len() == 3 && init.id == site,
             None => self.scopes.len() == self.typed_tasks.ticket_depth
                 && (self.scopes.len() == 2
-                    || (recoverable && self.typed_tasks.owner_block_depth == Some(self.scopes.len())
+                    || (stock_observation && self.typed_tasks.owner_block_depth == Some(self.scopes.len())
                         && self.loop_depth == self.typed_tasks.owner_loop_depth)),
         };
         if !self.typed_tasks.in_entry || !at_lexical_site || mutable || self.typed_tasks.wait.is_some() {
@@ -274,7 +275,7 @@ impl Checker {
         };
         let (kind, owner_entry, launch) = (site.result, site.owner_entry.clone(), site.site);
         let record_key = site.record_key.clone();
-        if recoverable {
+        if stock_observation {
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             let admitted = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
             #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
@@ -285,12 +286,12 @@ impl Checker {
                 || self.lookup_global(module, "Task").is_some() || self.modules[module].aliases.contains_key("Task")
             {
                 self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
-                    "Task.JoinResult requires one immutable direct stock Windows int32 task");
+                    "structured observation requires one immutable direct stock Windows int32 task");
                 return true;
             }
         }
         let payload = site.value_type();
-        let want = if recoverable { crate::ir::TYPED_JOIN_RESULT_LAYOUT.ty() } else { payload.clone() };
+        let want = mode.value_type(payload.clone());
         if annotation.is_some_and(|ty| self.resolve_type(ty, module) != want) {
             self.error_code(module, span, "E_TYPED_TASK_TYPE", format!("typed task result must be {want}"));
             return true;
@@ -298,7 +299,7 @@ impl Checker {
         self.set_type(operand.id, Type::TaskResult(Box::new(payload)));
         self.set_type(init.id, want.clone());
         self.typed_tasks.wait = Some(CheckedTypedAwait {
-            site: init.id, owner_entry, launch, task_use: operand.id, result: kind, record_key, recoverable,
+            site: init.id, owner_entry, launch, task_use: operand.id, result: kind, record_key, mode,
         });
         if let Some((ticket, next)) = self.typed_tasks.queued.pop_front() {
             self.typed_tasks.prior.push((
@@ -463,7 +464,7 @@ impl Checker {
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(super) fn checked_deadline_producer(&self, project: &CheckedProject) -> Option<ExprId> {
-        if project.has_recoverable_typed_join() || self.typed_tasks.grouped || !self.profile.admits_checked_deadline() || !self.typed_tasks.prior.is_empty()
+        if project.has_stock_typed_observation() || self.typed_tasks.grouped || !self.profile.admits_checked_deadline() || !self.typed_tasks.prior.is_empty()
             || project.typed_helper_key().is_some() || self.typed_tasks.join.is_some() {
             return None;
         }
@@ -476,14 +477,14 @@ impl Checker {
                 "E_TYPED_TASK_CONTEXT", "typed helper requires one exact direct main call, local capture and returned await value")];
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        if project.has_recoverable_typed_join() {
+        if project.has_stock_typed_observation() {
             if project.main_key().and_then(|key| project.functions.get(&key))
                 .is_some_and(|main| matches!(crate::ir::CheckedRootTasks::ordinary(project, main),
                     Some(crate::ir::CheckedRootTasks::Single(_) | crate::ir::CheckedRootTasks::Serial(_)
                         | crate::ir::CheckedRootTasks::Conditional(_))))
             { return Vec::new(); }
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
-                "E_TYPED_TASK_CONTEXT", "Task.JoinResult requires serial custody and closes all observers before conditional code or exit")];
+                "E_TYPED_TASK_CONTEXT", "structured observation requires serial custody and closes all observers before a merge or exit")];
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.typed_tasks.grouped {
@@ -755,7 +756,7 @@ mod tests {
         let main = &project.functions[&project.main_key().unwrap()];
         let Some(crate::ir::CheckedRootTasks::Single(site)) =
             crate::ir::CheckedRootTasks::ordinary(&project, main) else { panic!("expected scoped checked sum") };
-        assert!(site.wait().recoverable);
+        assert_eq!(site.wait().mode, crate::ir::TypedObservation::JoinResult);
         assert!(crate::ir::CheckedRootTasks::deadline(&project, main).is_none());
         for bad in [
             src.replace("Result<int32, int32>", "Result<int32, int64>"),
@@ -791,7 +792,7 @@ mod tests {
         let main = &project.functions[&project.main_key().unwrap()];
         assert!(matches!(crate::ir::CheckedRootTasks::ordinary(&project, main),
             Some(crate::ir::CheckedRootTasks::Serial(sites))
-                if sites.len() == 2 && sites.iter().all(|site| site.wait().recoverable)));
+                if sites.len() == 2 && sites.iter().all(|site| site.wait().mode == crate::ir::TypedObservation::JoinResult)));
         for bad in [
             src.replace("seed = seed + 5;", "return 1;"),
             src.replace("let a:", "if (true) { Assert(true); } let a:"),
@@ -828,7 +829,7 @@ mod tests {
         let project = checked(src.into(), stock).unwrap();
         let main = &project.functions[&project.main_key().unwrap()];
         assert!(matches!(crate::ir::CheckedRootTasks::ordinary(&project, main),
-            Some(crate::ir::CheckedRootTasks::Serial(sites)) if sites.len() == 3 && !sites[2].wait().recoverable));
+            Some(crate::ir::CheckedRootTasks::Serial(sites)) if sites.len() == 3 && sites[2].wait().mode == crate::ir::TypedObservation::Await));
         for bad in [
             src.replace("let seen = Task.JoinResult(ticket);", "let seen = await ticket;"),
             src.replace("let seen = Task.JoinResult(ticket);", "{ let ignored = Task.JoinResult(ticket); } let seen = Task.JoinResult(ticket);"),
@@ -869,7 +870,7 @@ mod tests {
         let [Choose { yes, no, .. }, Pair(common)] = actions.as_slice() else { panic!("wrong merge shape") };
         let ([Pair(left)], [Pair(right)]) = (yes.as_slice(), no.as_slice()) else { panic!("wrong arm pairs") };
         assert_ne!(left.launch().site, right.launch().site);
-        assert!(!common.wait().recoverable);
+        assert_eq!(common.wait().mode, crate::ir::TypedObservation::Await);
         for bad in [
             src.replacen("let a = Task.JoinResult(t);", "let a = Result.Ok(0);", 1),
             src.replacen("let a = Task.JoinResult(t);", "let a = Task.JoinResult(t); return seed;", 1),
@@ -922,8 +923,8 @@ mod tests {
             crate::ir::CheckedRootTasks::ordinary(&project, main) else { panic!("expected reusable range proof") };
         use crate::ir::CheckedOwnerAction::{Pair, Repeat};
         let [Repeat { body, .. }, Pair(common)] = actions.as_slice() else { panic!("wrong merged shape") };
-        assert!(matches!(body.as_slice(), [Pair(inside)] if inside.wait().recoverable));
-        assert!(!common.wait().recoverable);
+        assert!(matches!(body.as_slice(), [Pair(inside)] if inside.wait().mode == crate::ir::TypedObservation::JoinResult));
+        assert_eq!(common.wait().mode, crate::ir::TypedObservation::Await);
         for bad in [
             src.replace("sum += match", "break; sum += match"),
             src.replace("sum += match", "continue; sum += match"),
@@ -931,6 +932,37 @@ mod tests {
             src.replace("sum += match", "Io.Println(sum); sum += match"),
             src.replace("let a = Task.JoinResult(t);", "let a: Result<int32, int32> = Result.Ok(0);"),
         ] { assert!(checked(bad, stock).is_err()); }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn cancel_and_join_is_one_exact_stock_observation_of_an_int32_ticket() {
+        let src = r#"
+            async fn worker(n: int32) -> int32 { return n; }
+            fn main() -> int32 {
+                let ticket: Task<int32> = Task.Launch(worker, 7);
+                let cancelled: bool = Task.CancelAndJoin(ticket);
+                if (cancelled) { return 1; }
+                return 2;
+            }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(src.into(), stock).unwrap();
+        let main = &project.functions[&project.main_key().unwrap()];
+        let Some(crate::ir::CheckedRootTasks::Single(site)) =
+            crate::ir::CheckedRootTasks::ordinary(&project, main) else { panic!("missing exact cancel observation") };
+        assert_eq!(site.wait().mode, crate::ir::TypedObservation::CancelAndJoin);
+        assert!(crate::ir::CheckedRootTasks::deadline(&project, main).is_none());
+        for bad in [
+            src.replace("cancelled: bool", "cancelled: int32"),
+            src.replace("CancelAndJoin", "Cancel"),
+            src.replace("if (cancelled)", "let twice = Task.CancelAndJoin(ticket); if (cancelled)"),
+            src.replace("let cancelled:", "let alias = ticket; let cancelled:")
+                .replace("CancelAndJoin(ticket)", "CancelAndJoin(alias)"),
+        ] { assert!(checked(bad, stock).is_err()); }
+        for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
+            ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
+        { assert!(checked(src.into(), profile).is_err()); }
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

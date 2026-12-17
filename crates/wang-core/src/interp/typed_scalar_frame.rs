@@ -418,6 +418,7 @@ mod tests {
             ("join_result_range_top", "let", "Assert(false);", "", 0, Ok(2), old),
             ("join_result_range_hard", "let", "Assert(n != 1);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("join_result_range_budget", "let", "Assert(false);", "", 0, Err("E_TYPED_TASK_RANGE_BUDGET"), old),
+            ("join_result_cancel_owned", "let", "", "", 0, Ok(0), old),
             ("group_ok", "let", "", "", 0, Ok(7), old),
             ("group_four", "let", "", "", 0, Ok(4), old),
             ("group_depend_ok", "let", "", "", 0, Ok(7), old),
@@ -443,7 +444,20 @@ mod tests {
             ("text_over_limit", "let", "", "", 0, Err("E_TYPED_TASK_CAPTURE_LENGTH"), ("string", "森林", "int32", "")),
         ] {
             let path = root.join(format!("{name}.wang"));
-            let source = if name.starts_with("join_result_range") {
+            let source = if name == "join_result_cancel_owned" {
+                r#"
+                    async fn worker(n: int32) -> int32 { return n + 1; }
+                    fn main() -> int32 {
+                        let t: Task<int32> = Task.Launch(worker, 7);
+                        let cancelled: bool = Task.CancelAndJoin(t);
+                        var marker: int32 = 2;
+                        if (cancelled) { marker = 1; }
+                        let u: Task<int32> = Task.Launch(worker, marker);
+                        let n = await u;
+                        return n;
+                    }
+                "#.to_owned()
+            } else if name.starts_with("join_result_range") {
                 let (start, end) = match name {
                     "join_result_range_equal" => (3, 3),
                     "join_result_range_reverse" => (5, 3),
@@ -720,7 +734,7 @@ mod tests {
                 "join_result_path_yes" | "join_result_path_no" | "join_result_nested_yes" => 2,
                 "join_result_nested_empty" | "join_result_range_equal" | "join_result_range_reverse" => 1,
                 "join_result_range" => 4,
-                "join_result_range_top" | "join_result_range_hard" => 2,
+                "join_result_range_top" | "join_result_range_hard" | "join_result_cancel_owned" => 2,
                 "join_result_range_budget" => 0,
                 "join_result_path_hard" => 1,
                 "join_result_serial_err" | "join_result_serial_ok" => 2,
@@ -736,6 +750,12 @@ mod tests {
                 _ => 0,
             });
             assert_eq!(witness.count(), if live_count > 0 { 1 } else { 0 }, "{name}: exact post-drop route");
+            if name == "join_result_cancel_owned" {
+                // The leaf is intentionally free to finish first. Neither
+                // valid race can skip its retired packet or the next offer.
+                assert!(matches!(&actual, Ok(2 | 3)), "unexpected cancellation: {actual:?}");
+                continue;
+            }
             match (actual, expected) {
                 (Ok(actual), Ok(wanted)) => assert_eq!(actual, wanted),
                 (Err(FreshCliFailure::Run(errors)), Err(code)) => {

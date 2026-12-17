@@ -866,7 +866,7 @@ impl Runtime {
                 for (method, arity) in [
                     ("Abs", 1), ("Sqrt", 1), ("Floor", 1), ("Ceil", 1), ("Round", 1),
                     ("Sin", 1), ("Cos", 1), ("Tan", 1), ("Exp", 1), ("Log", 1),
-                    ("Atan2", 2), ("Pow", 2), ("Min", 2), ("Max", 2),
+                    ("Atan2", 2), ("Pow", 2),
                 ] {
                     let symbol = format!("wang_math_{}", method.to_ascii_lowercase());
                     let id = declare(&symbol, &[types::F64; 2][..arity], &[types::F64])?;
@@ -6056,7 +6056,13 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, id, &[value])
                 .ok_or_else(|| format!("AOT `{}` returned no value", name));
         }
-        if let Some(&id) = name.strip_prefix("Math.").and_then(|m| self.runtime.math.get(m)) {
+        let fp_extreme = match name {
+            "Math.Min" => Some(false),
+            "Math.Max" => Some(true),
+            _ => None,
+        };
+        let math_runtime = name.strip_prefix("Math.").and_then(|m| self.runtime.math.get(m)).copied();
+        if fp_extreme.is_some() || math_runtime.is_some() {
             let mut operands = Vec::with_capacity(args.len());
             for arg in args {
                 let value = self.expr(builder, state, arg)?;
@@ -6071,6 +6077,13 @@ impl<'a> AotCompiler<'a> {
                 };
                 operands.push(number);
             }
+            if let Some(maximum) = fp_extreme {
+                let [left, right] = operands.as_slice() else {
+                    return Err(format!("AOT {name} expects two arguments"));
+                };
+                return Ok(Self::float64_extreme(builder, *left, *right, maximum));
+            }
+            let id = math_runtime.ok_or("AOT missing scalar math runtime")?;
             if name == "Math.Pow" {
                 let [base, power] = operands.as_slice() else {
                     return Err("AOT Math.Pow expects two arguments".into());
@@ -6431,6 +6444,33 @@ impl<'a> AotCompiler<'a> {
             BinOp::And => builder.ins().band(lhs, rhs),
             BinOp::Or => builder.ins().bor(lhs, rhs),
         })
+    }
+
+    // Both native lanes need the checked VM rule, independent of a C math
+    // wrapper: ignore a single NaN, preserve signed zero by min/max order.
+    // When both are NaN the old freestanding helper selects rhs. Wang's
+    // Math.Float64ToBits canonicalizes either NaN, not its input payload.
+    fn float64_extreme(
+        builder: &mut FunctionBuilder, lhs: Value, rhs: Value, maximum: bool,
+    ) -> Value {
+        let relation = if maximum { FloatCC::GreaterThan } else { FloatCC::LessThan };
+        let choose_lhs = builder.ins().fcmp(relation, lhs, rhs);
+        let ordered = builder.ins().select(choose_lhs, lhs, rhs);
+
+        let zero = builder.ins().f64const(0.0);
+        let lhs_zero = builder.ins().fcmp(FloatCC::Equal, lhs, zero);
+        let rhs_zero = builder.ins().fcmp(FloatCC::Equal, rhs, zero);
+        let both_zero = builder.ins().band(lhs_zero, rhs_zero);
+        let a = builder.ins().bitcast(types::I64, MemFlagsData::new(), lhs);
+        let b = builder.ins().bitcast(types::I64, MemFlagsData::new(), rhs);
+        let sign = if maximum { builder.ins().band(a, b) } else { builder.ins().bor(a, b) };
+        let merged_zero = builder.ins().bitcast(types::F64, MemFlagsData::new(), sign);
+        let numbers = builder.ins().select(both_zero, merged_zero, ordered);
+
+        let rhs_nan = builder.ins().fcmp(FloatCC::Unordered, rhs, rhs);
+        let lhs_nan = builder.ins().fcmp(FloatCC::Unordered, lhs, lhs);
+        let with_rhs_nan = builder.ins().select(rhs_nan, lhs, numbers);
+        builder.ins().select(lhs_nan, rhs, with_rhs_nan)
     }
 
     fn sequence_equality(
@@ -9489,6 +9529,23 @@ mod tests {
                 assert!(emit() == expected, "{target} object changed on build {attempt}");
             }
         }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn float64_extrema_lower_without_hosted_runtime_wrappers() {
+        use cranelift_object::object::{self, Object, ObjectSymbol};
+        let source = include_str!("../tests/fixtures/ordinary_float64_extrema.wang");
+        let build = in_memory_build(source);
+        let compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        let (bytes, thunks, _) = compiler.compile().unwrap();
+        assert!(thunks.is_empty());
+        let object = object::File::parse(bytes.as_slice()).unwrap();
+        assert!(!object.symbols().any(|symbol| {
+            symbol.is_undefined() && matches!(symbol.name().ok(), Some("wang_math_min" | "wang_math_max"))
+        }));
     }
 
     #[test]

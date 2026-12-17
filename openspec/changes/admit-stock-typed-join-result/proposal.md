@@ -6,6 +6,10 @@ Typed await and legacy Boolean Join have deliberately different contracts. A pro
 
 Add `Task.JoinResult(ticket)` only to the stock Windows x64 MSVC one-shot **source VM** path, with its original root, ownership ledger and retirement terminal. No new flag or portable ABI. Do not enable it for archived or native programs, hosted/embed APIs, reopened checked projects, alternate executors, helpers, overlapping groups, branches with live parent tickets, or other task kinds. Existing typed await and Boolean Join are unchanged.
 
+## Exact owned cancellation
+
+`let cancelled: bool = Task.CancelAndJoin(ticket);` consumes the exact same-scope private `Task<int32>` ticket. The VM authorizes this observation against the original root and scheduler, atomically requests cancellation on that slot if still live, and waits for the original retired packet and removed active index. `true` means this request owns a retired cancelled outcome authenticated by an actual worker cancellation gate or by a valid completed body discarded solely at terminal cancellation; a failed or panicked body never becomes `true` even if the legacy terminal bit races to Cancelled. `false` means the worker had already successfully completed and its authentic result packet retired. The worker and caller can race normally. A pre-existing cancellation, revoked scope, timeout, failed or incoherent packet is hard, not a Boolean. Before normal process success the original stock owner still proves physical pool exit. No native/archived/host API, third-party cancellation, task alias/escape or fire-and-forget action. Legacy `Task.Cancel`, Boolean `Join`, regular await and `JoinResult` retain their behavior.
+
 ## Example
 
 ```wang

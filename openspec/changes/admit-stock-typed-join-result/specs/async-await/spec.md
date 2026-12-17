@@ -54,6 +54,17 @@ The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.Join
 - **AND** hard observation/ownership/cancellation failure MUST stop the loop and later common offers under existing root cleanup
 - **AND** unchecked calls or writes, `while`, jumps, early exits, unsigned/inclusive bounds and pending tickets across a turn MUST remain outside this route
 
+#### Scenario: Cancel and retire only the exact owned ticket
+
+- **GIVEN** one eligible stock-owned intact Int32 ticket bound in the same lexical region
+- **WHEN** its original observer executes `Task.CancelAndJoin(ticket)`
+- **THEN** it SHALL consume the same original slot and only admit a Boolean after the original active index and accepted worker body have retired
+- **AND** `true` SHALL require an actual retired cancelled packet and evidence this observation owned the request, plus a witnessed worker cancellation gate or a valid completed body discarded at terminal cancellation
+- **AND** an earlier hard worker failure MUST NOT become `true` when the legacy status later publishes Cancelled
+- **AND** `false` SHALL require a completed retired Int32 packet, not an earlier state hint
+- **AND** external/pre-existing cancellation, scope revocation, deadline/timeout, malformed or failed packets or unproved retirement MUST remain hard
+- **AND** physical stock pool retirement MUST still precede a normal CLI process result
+
 #### Scenario: Do not mint authority from another route
 
 - **GIVEN** the syntax appears in native, archive, hosted or reopened execution, or outside the checked serial stock ownership region

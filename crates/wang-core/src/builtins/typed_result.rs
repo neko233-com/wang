@@ -23,6 +23,7 @@ impl RootThread {
 pub(crate) fn has_root_role() -> bool { thread_id() == 1 }
 
 pub(crate) struct Observer {
+    id: i64,
     slot: Arc<TaskSlot>,
     owner: RootThread,
     retirement: Option<Arc<Retirement>>,
@@ -65,7 +66,14 @@ impl ResultWidth {
 enum RetiredTerminal {
     Value(TaskValue),
     Rejected(crate::ir::AuthoredLeafRejection),
+    Cancelled(WorkerExit),
 }
+
+// Job evidence is captured before sampling the legacy cancellation flag.
+// In particular a failed/panicked body is not a cooperative stop merely
+// because the terminal bit subsequently becomes Cancelled.
+#[derive(Clone, Copy)]
+pub(crate) enum WorkerExit { ValidReturn, AtCancellationGate, HardFailure }
 
 type TypedPacket = Result<RetiredTerminal, &'static str>;
 
@@ -79,6 +87,7 @@ fn legacy_packet(packet: TypedPacket) -> Result<TaskValue, &'static str> {
     match packet? {
         RetiredTerminal::Value(value) => Ok(value),
         RetiredTerminal::Rejected(_) => Err("E_TYPED_TASK_FAILED"),
+        RetiredTerminal::Cancelled(_) => Err("E_TYPED_TASK_CANCELLED"),
     }
 }
 
@@ -164,7 +173,9 @@ impl RetirementProducer {
         confirmed
     }
 
-    pub(crate) fn after_worker_retired(self, rejection: Option<crate::ir::AuthoredLeafRejection>) {
+    pub(crate) fn after_worker_retired(
+        self, rejection: Option<crate::ir::AuthoredLeafRejection>, exit: WorkerExit,
+    ) {
         let packet = self.slot.state.lock().map_err(|_| "E_TYPED_TASK_STATE")
             .and_then(|state| match (state.terminal, state.return_value.as_ref()) {
                 (Some(TaskOutcome::Completed), Some(value)) if self.width.accept(value)
@@ -174,7 +185,7 @@ impl RetirementProducer {
                     Some(proof) if self.width == ResultWidth::I32 => Ok(RetiredTerminal::Rejected(proof)),
                     _ => Err("E_TYPED_TASK_FAILED"),
                 },
-                (Some(TaskOutcome::Cancelled), None) => Err("E_TYPED_TASK_CANCELLED"),
+                (Some(TaskOutcome::Cancelled), None) => Ok(RetiredTerminal::Cancelled(exit)),
                 _ => Err("E_TYPED_TASK_STATE"),
             });
         let waker = {
@@ -187,6 +198,31 @@ impl RetirementProducer {
             // Scheduling consumes a wake outside task, ledger and packet
             // gates. A callback panic cannot alter or replay the result.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()));
+        }
+    }
+}
+
+// Linear request evidence. No boolean is produced until the original
+// co-owned packet, producer index and accepted worker body have retired.
+struct CancellationObservation {
+    id: i64,
+    pending: CompletionSubscription,
+    owns_request: bool,
+}
+
+impl CancellationObservation {
+    fn wait_retired(self, budget: Duration) -> Result<bool, &'static str> {
+        let Self { id, pending, owns_request } = self;
+        let terminal = pending.wait_scalar(budget)?;
+        if task_record(id).is_some() { return Err("E_TYPED_TASK_STATE"); }
+        match terminal {
+            RetiredTerminal::Cancelled(WorkerExit::ValidReturn | WorkerExit::AtCancellationGate)
+                if owns_request => Ok(true),
+            RetiredTerminal::Cancelled(WorkerExit::HardFailure) => Err("E_TYPED_TASK_FAILED"),
+            RetiredTerminal::Cancelled(_) => Err("E_TYPED_TASK_CANCELLED"),
+            RetiredTerminal::Value(TaskValue::I32(_)) if !owns_request => Ok(false),
+            RetiredTerminal::Rejected(_) => Err("E_TYPED_TASK_FAILED"),
+            _ => Err("E_TYPED_TASK_STATE"),
         }
     }
 }
@@ -308,7 +344,7 @@ fn reserve_tagged(
     // Only the local producer has the id. Pin before enqueue; ordinary numeric
     // observation is forbidden and terminal publication retires the index.
     let slot = task_record(id).expect("unsubmitted producer");
-    Some((id, cancel, body.expect("bound producer"), Observer { slot, owner, retirement: None, width, record }))
+    Some((id, cancel, body.expect("bound producer"), Observer { id, slot, owner, retirement: None, width, record }))
 }
 
 #[cfg(test)]
@@ -351,12 +387,41 @@ impl Observer {
         Ok(CompletionSubscription { slot: self.slot, retirement, consumed: false })
     }
 
+    // Request cancellation using the consumed original observer, not a
+    // registry-addressable Wang Task handle or a caller cancellation token.
+    fn begin_cancel(self, scheduler: u64) -> Result<CancellationObservation, &'static str> {
+        let id = self.id;
+        let pending = self.subscribe(scheduler)?;
+        let owns_request = {
+            let state = pending.slot.state.lock().map_err(|_| "E_TYPED_TASK_STATE")?;
+            if !scope_open(&pending.slot) { return Err("E_TYPED_TASK_OWNER"); }
+            match state.terminal {
+                Some(TaskOutcome::Completed) => false, // proof still owed
+                Some(TaskOutcome::Cancelled) => return Err("E_TYPED_TASK_CANCELLED"),
+                Some(TaskOutcome::Failed) => return Err("E_TYPED_TASK_FAILED"),
+                None => {
+                    let flag = state.active_cancel.as_ref().ok_or("E_TYPED_TASK_STATE")?;
+                    if flag.is_cancelled() || flag.requested.swap(true, Ordering::SeqCst) {
+                        return Err("E_TYPED_TASK_CANCELLED");
+                    }
+                    true
+                }
+            }
+        };
+        Ok(CancellationObservation { id, pending, owns_request })
+    }
+
+    pub(crate) fn cancel_and_wait_retired(self, scheduler: u64, budget: Duration) -> Result<bool, &'static str> {
+        self.begin_cancel(scheduler)?.wait_retired(budget)
+    }
+
     pub(crate) fn wait_retired_int32_terminal(
         self, scheduler: u64, budget: Duration,
     ) -> Result<RetiredInt32, &'static str> {
         match self.subscribe(scheduler)?.wait_scalar(budget)? {
             RetiredTerminal::Value(TaskValue::I32(value)) => Ok(RetiredInt32::Value(value)),
             RetiredTerminal::Rejected(proof) => Ok(RetiredInt32::Rejected(proof)),
+            RetiredTerminal::Cancelled(_) => Err("E_TYPED_TASK_CANCELLED"),
             _ => Err("E_TYPED_TASK_STATE"),
         }
     }
@@ -487,7 +552,7 @@ fn retired_record_requires_original_nominal_key_and_zero_unused_words() {
         assert!(!producer.complete_record(id, [7, 9, 42, 0]));
         assert!(producer.complete_record(id, [7, 9, 0, 0]));
         drop((flag, body));
-        producer.after_worker_retired(None);
+        producer.after_worker_retired(None, WorkerExit::HardFailure);
         assert_eq!(observer.wait_retired_record(41, Duration::ZERO, requested, 2), expected);
         assert_eq!(ledger.snapshot().1, 0);
     }
@@ -612,13 +677,101 @@ fn typed_completion_subscription_wakes_once_after_retirement_and_never_replays()
         assert_eq!(ledger.snapshot().1, 1);
         drop((flag, body));
         assert_eq!(ledger.snapshot().1, 0);
-        producer.after_worker_retired(None);
+        producer.after_worker_retired(None, WorkerExit::HardFailure);
         assert_eq!(counter.0.load(Ordering::SeqCst), 1);
         assert_eq!(Pin::new(&mut pending).poll(&mut cx), Poll::Ready(expected));
         assert_eq!(Pin::new(&mut pending).poll(&mut cx), Poll::Ready(Err("E_TYPED_TASK_STATE")));
         drop(pending);
         assert!(slot.upgrade().is_none());
         assert_eq!(ledger.snapshot().2.iter().filter(|event| matches!(event, Event::Retired(_))).count(), 1);
+    }
+}
+
+#[test]
+fn cancel_and_join_requires_original_request_terminal_and_body_retirement() {
+    let root = RootThread::capture().unwrap();
+    for case in 0..9 {
+        let (ledger, close, entry) = crate::scheduler::ordinary_ownership::Ledger::test_scope();
+        let (id, flag, body, mut observer) = reserve(root, 41, entry.reserve().unwrap()).unwrap();
+        let producer = observer.prepare_retirement();
+        body.reject_offer(); // control the exact private slot's order without dispatch
+        match case {
+            0 => {
+                let request = observer.begin_cancel(41).unwrap();
+                assert!(flag.is_cancelled());
+                complete(id, 7);
+                assert!(task_record(id).is_none());
+                assert_eq!(ledger.snapshot().1, 1); // result exists, but the body still owns retirement
+                drop(body);
+                producer.after_worker_retired(None, WorkerExit::ValidReturn);
+                assert_eq!(request.wait_retired(Duration::ZERO), Ok(true));
+            }
+            1 => {
+                complete(id, 7);
+                drop(body);
+                producer.after_worker_retired(None, WorkerExit::HardFailure);
+                assert_eq!(observer.cancel_and_wait_retired(41, Duration::ZERO), Ok(false));
+                assert!(!flag.is_cancelled());
+            }
+            2 => {
+                let request = observer.begin_cancel(41).unwrap();
+                complete(id, 7);
+                assert_eq!(request.wait_retired(Duration::ZERO), Err("E_TYPED_TASK_TIMEOUT"));
+                drop(body);
+                producer.after_worker_retired(None, WorkerExit::HardFailure);
+            }
+            3 => {
+                assert_eq!(observer.cancel_and_wait_retired(42, Duration::ZERO), Err("E_TYPED_TASK_OWNER"));
+                assert!(!flag.is_cancelled());
+                complete(id, 7);
+                drop(body);
+                producer.after_worker_retired(None, WorkerExit::HardFailure);
+            }
+            4 => {
+                flag.requested.store(true, Ordering::SeqCst);
+                complete(id, 7);
+                drop(body);
+                producer.after_worker_retired(None, WorkerExit::HardFailure);
+                assert_eq!(observer.cancel_and_wait_retired(41, Duration::ZERO), Err("E_TYPED_TASK_CANCELLED"));
+            }
+            5 => {
+                let request = observer.begin_cancel(41).unwrap();
+                close.try_close_checked_deadline().unwrap();
+                complete(id, 7);
+                drop(body);
+                producer.after_worker_retired(None, WorkerExit::HardFailure);
+                assert_eq!(request.wait_retired(Duration::ZERO), Err("E_TYPED_TASK_OWNER"));
+            }
+            6 => {
+                task_mark_failed(id);
+                task_finish(id);
+                drop(body);
+                producer.after_worker_retired(None, WorkerExit::HardFailure);
+                assert_eq!(observer.cancel_and_wait_retired(41, Duration::ZERO), Err("E_TYPED_TASK_FAILED"));
+            }
+            7 => {
+                let request = observer.begin_cancel(41).unwrap();
+                assert!(flag.is_cancelled());
+                task_finish(id);
+                drop(body);
+                producer.after_worker_retired(None, WorkerExit::AtCancellationGate);
+                assert_eq!(request.wait_retired(Duration::ZERO), Ok(true));
+            }
+            _ => {
+                // The real worker failed before the owner's request. The
+                // legacy scheduler observes cancellation before marking
+                // failure, so the slot still publishes Cancelled.
+                let exit = WorkerExit::HardFailure;
+                let request = observer.begin_cancel(41).unwrap();
+                assert!(flag.is_cancelled());
+                task_finish(id);
+                assert_eq!(producer.slot.state.lock().unwrap().terminal, Some(TaskOutcome::Cancelled));
+                drop(body);
+                producer.after_worker_retired(None, exit);
+                assert_eq!(request.wait_retired(Duration::ZERO), Err("E_TYPED_TASK_FAILED"));
+            }
+        }
+        assert_eq!(ledger.snapshot().1, 0);
     }
 }
 
@@ -648,7 +801,7 @@ fn authenticated_failure_publication_orders_explicit_and_scope_cancellation() {
         assert!(task_record(id).is_none());
         assert!(!producer.confirm_uncancelled_failed_publication(id));
         drop((flag, body));
-        producer.after_worker_retired(None);
+        producer.after_worker_retired(None, WorkerExit::HardFailure);
         assert_eq!(ledger.snapshot().1, 0);
     }
 }
@@ -669,7 +822,7 @@ fn classified_int32_wait_never_returns_unproved_failure_as_data() {
             task_mark_failed(id);
             task_finish(id);
             drop((flag, body));
-            producer.after_worker_retired(None);
+            producer.after_worker_retired(None, WorkerExit::HardFailure);
             assert_eq!(observer.wait_retired_int32_terminal(scheduler, Duration::ZERO), Err(expected));
         } else {
             assert_eq!(observer.wait_retired_int32_terminal(scheduler, Duration::ZERO), Err(expected));
@@ -705,7 +858,7 @@ fn typed_retirement_refuses_wrong_owner_cancels_active_timeout_and_replays_no_wa
     assert!(flag.is_cancelled());
     complete(id, i32::MAX);
     drop((flag, body));
-    producer.after_worker_retired(None);
+    producer.after_worker_retired(None, WorkerExit::HardFailure);
     assert_eq!(ledger.snapshot().1, 0);
 
     let (id, flag, body, mut observer) = reserve(root, 41, entry.reserve().unwrap()).unwrap();
@@ -713,7 +866,7 @@ fn typed_retirement_refuses_wrong_owner_cancels_active_timeout_and_replays_no_wa
     body.reject_offer();
     complete(id, i32::MAX);
     drop((flag, body));
-    producer.after_worker_retired(None);
+    producer.after_worker_retired(None, WorkerExit::HardFailure);
     assert_eq!(observer.wait_retired(41, Duration::ZERO), Ok(i32::MAX));
     assert_eq!(ledger.snapshot().1, 0);
 
@@ -725,7 +878,7 @@ fn typed_retirement_refuses_wrong_owner_cancels_active_timeout_and_replays_no_wa
     flag.requested.store(true, Ordering::SeqCst);
     assert!(producer.complete(id, i64::MIN));
     drop((flag, body));
-    producer.after_worker_retired(None);
+    producer.after_worker_retired(None, WorkerExit::HardFailure);
     assert_eq!(pending.wait_on_root_int64(Duration::ZERO), Err("E_TYPED_TASK_CANCELLED"));
     assert_eq!(ledger.snapshot().1, 0);
 }

@@ -25,17 +25,31 @@ DLL. Do not relabel it as this App check or skip the App assertions.
    Verify the executable imports the checked v1 Embed C symbols from that
    DLL (and not "wang_host.dll"); the fixture checks the actual loaded DLL
    path against its fourth argument before calling anything.
-4. Grouped execution is pending a separately admitted ordinary App producer
-   or adapter that proves pre-execution Windows Job containment for this exact
-   C PE, with closed stdin, an otherwise empty owned working directory, and a
-   ten-second cap. Do not launch it directly or reuse the server-only hosted-idle
-   harness. Pass absolute paths in this order: App A, App B, failing App,
-   pinned DLL beside the executable. The producer must capture natural exit 0,
-   exact ASCII stdout "ordinary-app-c/1 ticks=42,44,49,54,59" plus one LF,
-   empty stderr, physical stdout/stderr EOF and no live Job members.
-   "scripts/lib/windows-job-evidence.psm1" only validates an already held
-   receipt; it neither launches nor contains a process. Reclaim only the
-   owned temporary inputs/outputs under the group's cleanup rule.
+4. Grouped execution uses the prepared-artifact-only
+   "scripts/verify-windows-ordinary-app-c.ps1", not direct execution or the
+   server-only hosted-idle harness. Admit its source and exact reviewed helper
+   bytes (pinned Git UTF-8/LF or exact uniform Windows UTF-8/CRLF; no
+   normalization), a separately reviewed same-source producer binding, and the plan
+   digest before invocation. The adapter accepts only "-Plan", "-PlanSha256",
+   and "-ScratchRoot". The plan is "wang-ordinary-app-c-assay/1", fields
+   schema/source/tree/producer/inputs; producer and each input pin is an
+   absolute canonical local path plus uppercase SHA-256. The external
+   "wang-ordinary-app-c-producer-binding/1" binds exact source, tree, Win64 MSVC,
+   ordinary App initialization-rollback intent, and the exact kind/digest for
+   every fixed role listed in the adapter. A binding attests producer review
+   separately; the adapter doesn't compile or infer binary provenance.
+   Use only an owned binary directory with "ordinary-app-c.exe" and
+   "wang_embed.dll" beside one another. The argv order is fixed: App A, App B,
+   failing App, pinned sibling DLL. The fresh cwd and effective minimal
+   environment are recorded, stdout/stderr use bounded byte taps, and stdin
+   closes before resume. The ten-second root deadline is distinct from the
+   bounded completion and failure-cleanup waits. The only passing result is
+   natural exit 0, exact ASCII stdout "ordinary-app-c/1 ticks=42,44,49,54,59"
+   plus one LF, empty stderr, physical stdout/stderr EOF and zero live Job
+   members. "scripts/lib/windows-job-evidence.psm1" validates the receipt;
+   it does not launch the process. The adapter removes only its own empty
+   cwd after confirmed retirement and never cleans the held producer inputs.
+   The adapter and separate producer still require grouped qualification.
 
 The third archive must be a valid ordinary App archive, not a corrupted
 file: its initializer reads the already prepared local module value and

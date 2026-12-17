@@ -39,6 +39,8 @@ struct Builder {
     module_types: HashMap<String, usize>,
     type_parameters: Vec<HashMap<String, usize>>,
     import_aliases: HashSet<String>,
+    inferred_global_receivers: HashMap<usize, (usize, String)>,
+    initializer_item: Option<usize>,
     pattern_locals: HashMap<(u32, u32), String>,
     owner: Option<String>,
 }
@@ -207,7 +209,29 @@ impl Index {
                 }
             }
         }
-        for item in &module.items {
+        // The checker settles explicit global types and global initializers
+        // before checking function bodies, even when a function appears first.
+        // Mirror only the locally identifiable constructor case; do not infer
+        // through imported types, generic specialization, or arbitrary calls.
+        let concrete_classes: HashSet<_> = module.items.iter().filter_map(|item| match item {
+            Item::Struct(class) if !class.is_value && class.type_params.is_empty() => {
+                Some(class.name.as_str())
+            }
+            _ => None,
+        }).collect();
+        for (order, item) in module.items.iter().enumerate() {
+            let Item::Global(global) = item else { continue };
+            if global.ty.is_some() { continue; }
+            let Some(Expr {
+                kind: ExprKind::StructLit { module: None, name, type_args, .. }, ..
+            }) = global.init.as_ref() else { continue };
+            if type_args.is_empty() && concrete_classes.contains(name.as_str()) {
+                if let Some(id) = b.scopes[0].get(&global.name).copied().flatten() {
+                    b.inferred_global_receivers.insert(id, (order, name.clone()));
+                }
+            }
+        }
+        for (order, item) in module.items.iter().enumerate() {
             match item {
                 Item::Fn(f) => b.function(f)?,
                 Item::Global(g) => {
@@ -215,7 +239,9 @@ impl Index {
                         b.type_ref(t);
                     }
                     if let Some(e) = &g.init {
+                        b.initializer_item = Some(order);
                         b.expr(e);
+                        b.initializer_item = None;
                     }
                 }
                 Item::Interface(interface) => {
@@ -424,7 +450,14 @@ impl Builder {
     fn reference_symbol(&mut self, id: usize, offset: usize) -> Option<String> {
         let symbol = &mut self.index.symbols[id];
         symbol.offsets.push(offset);
-        symbol.ty.clone()
+        symbol.ty.clone().or_else(|| {
+            let (declared_at, name) = self.inferred_global_receivers.get(&id)?;
+            // Ordinary functions follow completed global type checking. While
+            // walking an initializer, the current and later inferred slots
+            // are not yet typed. Explicit annotations take precedence above.
+            self.initializer_item.is_none_or(|current| *declared_at < current)
+                .then(|| name.clone())
+        })
     }
 
     fn has_local_binding(&self, name: &str) -> bool {
@@ -1075,6 +1108,64 @@ mod tests {
         assert_eq!(idx.query(at[0], None).unwrap().offsets, [at[0]]);
         assert!(idx.query(at[2], None).is_err(), "the editor must not guess or load a dependency");
         assert_eq!(idx.query(at[3], Some("amount")).unwrap().offsets, [at[1], at[3]]);
+    }
+
+    #[test]
+    fn inferred_global_constructor_resolves_member_before_global_declaration() {
+        let source = concat!(
+            "// \u{1f43e}\r\n",
+            "fn read() -> int32 { if (true) { return avatar.points; } return 0; }\r\n",
+            "class Avatar { points: int32; }\r\n",
+            "let avatar = new Avatar { points: 7 };\r\n",
+            "fn main() { Io.Println(read()); }\r\n",
+        );
+        crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+            .expect("the checker settles constructor types before checking functions");
+        let index = Index::new(source).unwrap();
+        let points = occurrences(source, "points");
+        assert_eq!(points.len(), 3);
+        let field = index.query(points[0], None).unwrap();
+        assert_eq!(field.kind, "field");
+        assert_eq!(field.offsets, [points[1], points[0], points[2]]);
+        assert!(index.query(points[0], Some("score")).is_err());
+
+        let qualified = concat!(
+            "import \"external.wang\" as dep;\n",
+            "class Avatar { points: int32; }\n",
+            "let avatar = new dep.Avatar { points: 7 };\n",
+            "fn read() -> int32 { return avatar.points; }",
+        );
+        let index = Index::new(qualified).unwrap();
+        let points = occurrences(qualified, "points");
+        assert_eq!(points.len(), 3);
+        assert_eq!(index.query(points[0], None).unwrap().offsets, [points[0]]);
+        assert!(index.query(points[1], None).is_err());
+        assert!(index.query(points[2], None).is_err());
+    }
+
+    #[test]
+    fn inferred_global_receiver_is_not_visible_to_earlier_initializer() {
+        let source = concat!(
+            "\u{feff}// \u{1f43e}\r\n",
+            "class Avatar { points: int32; }\r\n",
+            "let early = avatar.points;\r\n",
+            "let avatar = new Avatar { points: 7 };\r\n",
+            "let later = avatar.points;\r\n",
+            "fn main() { Io.Println(later); }\r\n",
+        );
+        let checked = |text: &str| {
+            crate::driver::build_sources("main.wang", &[("main.wang".into(), text.into())])
+        };
+        let errors = checked(source).err().expect("an earlier initializer cannot infer a later global");
+        assert!(errors.iter().any(|error| error.code.as_deref() == Some("E_GLOBAL_INFERENCE")));
+        checked(&source.replace("let early = avatar.points;\r\n", ""))
+            .expect("a later initializer can read the already inferred global");
+
+        let index = Index::new(source).unwrap();
+        let points = occurrences(source, "points");
+        assert_eq!(points.len(), 4);
+        assert!(index.query(points[1], None).is_err());
+        assert_eq!(index.query(points[3], None).unwrap().offsets, [points[0], points[2], points[3]]);
     }
 
     #[test]

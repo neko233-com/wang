@@ -1035,7 +1035,12 @@ impl<H: Host> Vm<H> {
 
     pub(crate) fn check_cancelled(&self, module: usize, span: Span) -> Result<(), RuntimeError> {
         if self.is_cancelled() {
-            return Err(RuntimeError::new(module, span, "coroutine cancelled"));
+            let error = RuntimeError::new(module, span, "coroutine cancelled");
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            if self.in_worker && self.typed_task.as_ref().is_some_and(typed_task::Grant::is_leaf) {
+                return Err(error.with_code(typed_task::TYPED_LEAF_CANCELLED));
+            }
+            return Err(error);
         }
         Ok(())
     }
