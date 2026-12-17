@@ -5,5 +5,6 @@
 - [x] Add tiny authored success, recoverable rejection and unclassified failure fixtures, plus checker refusals.
 - [x] Compose recoverable and ordinary serial int32 observations through normal checked idle branches with an explicit custody proof.
 - [x] Add a prior Result-driven branch feeding a later capture, and a hard-worker-failure fixture asserting no later offer.
+- [x] Check explicit nested lexical regions; seal each offer and observation to the same block, then compose with the ordinary serial await outside.
 - [ ] Run the selected Windows stock source and admission tests when the aggregate source closes.
 - [ ] Confirm unchanged archive/native/existing executor denial during grouped acceptance. Do not mark C02 complete on this slice.

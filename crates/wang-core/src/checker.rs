@@ -2794,7 +2794,7 @@ impl Checker {
                     }
                 }
             }
-            Stmt::Block(b) => self.check_block(b, true),
+            Stmt::Block(b) => self.check_typed_owner_block(b),
         }
     }
 

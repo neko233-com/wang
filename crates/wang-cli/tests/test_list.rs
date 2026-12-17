@@ -140,6 +140,38 @@ fn single_file_filters_and_malformed_inputs() {
 }
 
 #[test]
+fn catalog_keeps_exact_unicode_path_components() {
+    let suite = Suite::new();
+    suite.write("unit/\u{6c6a}.test.wang", "@test fn named_case() {}");
+    let doc = suite.list(&[".", "--list", "--json", "--group", "unit/\u{6c6a}"], true);
+    assert_eq!(doc["total"], 1);
+    assert_eq!(doc["tests"][0]["file"], "unit/\u{6c6a}.test.wang");
+    assert_eq!(doc["tests"][0]["group"], "unit/\u{6c6a}");
+}
+
+#[cfg(unix)]
+#[test]
+fn catalog_refuses_ambiguous_or_lossy_labels_without_partial_tests() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let suite = Suite::new();
+    suite.write("unit/a.test.wang", "@test fn nested_case() {}");
+    let alias = "unit\\a.test.wang";
+    suite.write(alias, "@test fn alias_case() {}");
+    let doc = suite.list(&[".", "--list", "--json", "--group", "unit/a"], false);
+    assert_eq!(doc["files"], 0);
+    assert_eq!(doc["diagnostics"][0]["message"], "test catalog requires unambiguous UTF-8 relative paths");
+    fs::remove_file(suite.0.join(alias)).unwrap();
+
+    let invalid = OsStr::from_bytes(b"\xff.test.wang");
+    fs::write(suite.0.join("unit").join(invalid), "@test fn invalid_name() {}").unwrap();
+    let doc = suite.list(&[".", "--list", "--json"], false);
+    assert_eq!(doc["files"], 0);
+    assert_eq!(doc["diagnostics"][0]["message"], "test catalog requires unambiguous UTF-8 relative paths");
+}
+
+#[test]
 fn conflicting_run_flags_are_rejected_before_execution() {
     let suite = Suite::new();
     suite.write("unit/a.test.wang", "@test fn run() { Panic(\"ran\"); }");

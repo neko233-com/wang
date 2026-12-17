@@ -5,6 +5,8 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
+use sha2::{Digest, Sha256};
+
 use wang_core::checker::CheckedProject;
 use wang_core::driver::{build_embed_source, build_sources, EmbedPackageCeiling};
 use wang_core::interp::{LoadFailure, Vm};
@@ -30,6 +32,9 @@ struct LastDiag {
 pub struct WangEngine {
     vm: Vm<EmbedHost>,
     package_ceiling: Option<EmbedPackageCeiling>,
+    // Replay identity, not publisher trust. ValueOrigin is a weak program
+    // identity and never keeps a retired checked program alive.
+    installed_archive: Option<([u8; 32], ValueOrigin)>,
     error_cb: WangErrorCb,
     error_user: *mut c_void,
     last: LastDiag,
@@ -57,6 +62,7 @@ impl WangEngine {
         Box::new(WangEngine {
             vm: Vm::new(host),
             package_ceiling,
+            installed_archive: None,
             error_cb,
             error_user,
             last: LastDiag::default(),
@@ -138,7 +144,9 @@ impl WangEngine {
             };
             self.report_diagnostics(status, &diags);
             status
-        })
+        })?;
+        self.installed_archive = None;
+        Ok(())
     }
 
     /// Compile and run an in-memory source string; `out` receives `main`'s
@@ -206,8 +214,24 @@ impl WangEngine {
             Ok(checked) => checked,
             Err(status) => return status,
         };
+        // Existing candidate decode and configured package ceiling checks
+        // still run on replays. Effective module policy is installed with
+        // this VM generation, not set independently on the embedding engine.
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        if preserve_hot && self.vm.project().is_some()
+            && self.installed_archive.as_ref().is_some_and(|(image, origin)| {
+                *image == digest && origin.same_as(&ValueOrigin::from_project(self.vm.project()))
+            })
+        {
+            return WangStatus::Ok;
+        }
         let (status, diagnostics) = match self.vm.load_checked_embed_archive(checked, preserve_hot) {
-            Ok(()) => return WangStatus::Ok,
+            Ok(()) => {
+                self.installed_archive = self.vm.project().map(|project| {
+                    (digest, ValueOrigin::from_project(Some(project)))
+                });
+                return WangStatus::Ok;
+            }
             Err(LoadFailure::Preflight(diagnostics)) => {
                 // Preserve the old status of other hot VM preflight errors.
                 let compile = !preserve_hot || diagnostics.iter().any(|diagnostic|
@@ -226,7 +250,8 @@ impl WangEngine {
     }
 
     /// Hot-swap a new `.wanglib` image. On failure the previous program,
-    /// globals and policy keep serving; the VM rolls back internally.
+    /// globals and policy keep serving; the VM rolls back internally. A
+    /// replay of the installed archive in the same generation is a no-op.
     pub fn hot_reload(&mut self, bytes: &[u8]) -> WangStatus {
         self.install_archive(bytes, true)
     }

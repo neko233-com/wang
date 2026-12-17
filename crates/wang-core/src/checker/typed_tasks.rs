@@ -9,6 +9,8 @@ pub(super) struct Sites {
     pub(super) prior: Vec<(CheckedTypedLaunch, CheckedTypedAwait)>,
     pub(super) join: Option<(ExprId, CheckedTypedAwait)>,
     checking_arm: Option<ExprId>,
+    owner_block_depth: Option<usize>,
+    ticket_depth: usize,
     // Only the oldest outstanding ticket may be awaited. Pending rows are
     // checker metadata, not Wang values or runtime observers.
     queued: std::collections::VecDeque<(String, CheckedTypedLaunch)>,
@@ -163,6 +165,26 @@ impl Checker {
         }
     }
 
+    pub(super) fn check_typed_owner_block(&mut self, block: &Block) {
+        let depth = self.scopes.len();
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let stock_profile = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        let stock_profile = false;
+        let stock = stock_profile && self.typed_tasks.in_entry && self.loop_depth == 0
+            && self.typed_tasks.helper.is_none() && !self.typed_tasks.grouped && self.typed_tasks.join.is_none();
+        let nominated = stock && (depth == 2 || self.typed_tasks.owner_block_depth == Some(depth))
+            && (self.typed_tasks.launch.is_none() || self.typed_tasks.wait.is_some());
+        let prior = self.typed_tasks.owner_block_depth;
+        if nominated { self.typed_tasks.owner_block_depth = Some(depth + 1); }
+        self.check_block(block, true);
+        self.typed_tasks.owner_block_depth = prior;
+        if nominated && self.typed_tasks.ticket_depth == depth + 1 && self.typed_tasks.wait.is_none() {
+            self.error_code(self.current_module, block.span, "E_TYPED_TASK_CONTEXT",
+                "a lexical owner block must observe its task before leaving the block");
+        }
+    }
+
     pub(super) fn check_typed_task_binding(
         &mut self, name: &str, mutable: bool, annotation: Option<&TypeRef>, init: &Expr, span: Span,
     ) -> bool {
@@ -178,7 +200,9 @@ impl Checker {
         let module = self.current_module;
         let at_lexical_site = match self.typed_tasks.checking_arm {
             Some(site) => self.scopes.len() == 3 && init.id == site,
-            None => self.scopes.len() == 2,
+            None => self.scopes.len() == self.typed_tasks.ticket_depth
+                && (self.scopes.len() == 2
+                    || (recoverable && self.typed_tasks.owner_block_depth == Some(self.scopes.len()))),
         };
         if !self.typed_tasks.in_entry || !at_lexical_site || mutable || self.typed_tasks.wait.is_some() {
             self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
@@ -239,11 +263,13 @@ impl Checker {
             return;
         }
         let serial = self.typed_tasks.launch.is_some();
+        let depth = self.scopes.len();
+        let in_owner_block = self.typed_tasks.owner_block_depth == Some(depth);
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         let allow_serial = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         let allow_serial = false;
-        let group = serial && allow_serial && self.typed_tasks.wait.is_none()
+        let group = !in_owner_block && serial && allow_serial && self.typed_tasks.wait.is_none()
             && (self.typed_tasks.prior.is_empty() || self.typed_tasks.grouped) && self.modules.len() == 1
             && self.typed_tasks.launch.as_ref().is_some_and(|l| l.result == TypedTaskKind::Int32);
         if group && self.typed_tasks.prior.len() + self.typed_tasks.queued.len() + 1 >= MAX_STOCK_TYPED_GROUP {
@@ -256,7 +282,7 @@ impl Checker {
                 format!("stock main admits at most {MAX_STOCK_TYPED_PAIRS} serial typed pairs"));
             return;
         }
-        if !self.typed_tasks.in_entry || self.scopes.len() != 2 || mutable
+        if !self.typed_tasks.in_entry || (depth != 2 && !in_owner_block) || mutable
             || (serial && (!allow_serial || self.typed_tasks.helper.is_some()
                 || (!group && (self.typed_tasks.grouped || self.typed_tasks.wait.is_none())) || self.typed_tasks.join.is_some()
                 || self.typed_tasks.ticket.as_deref() == Some(name)
@@ -318,7 +344,7 @@ impl Checker {
             TypedTaskKind::Int32
         };
 
-        if group && kind != TypedTaskKind::Int32 {
+        if (group || in_owner_block) && kind != TypedTaskKind::Int32 {
             self.error_code(module, span, "E_TYPED_TASK_CONTEXT", "overlapping tickets require int32 leaves");
             return;
         }
@@ -373,6 +399,7 @@ impl Checker {
                 .expect("serial admission requires a complete previous pair");
             self.typed_tasks.prior.push(finished);
         }
+        self.typed_tasks.ticket_depth = depth;
         self.typed_tasks.ticket = Some(name.to_owned());
         self.typed_tasks.launch = Some(site);
     }
@@ -714,6 +741,43 @@ mod tests {
             src.replace("Task.JoinResult(next)", "Task.JoinResult(first)"),
             src.replace("let b: Result<int32, int32> = Task.JoinResult(next);",
                 "if (true) { let b = Task.JoinResult(next); return 3; } let b = Task.JoinResult(next);"),
+        ] { assert!(checked(bad, stock).is_err()); }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_lexical_owner_blocks_are_closed_and_compose() {
+        let src = r#"
+            async fn reject(n: int32) -> int32 { Assert(false); return n; }
+            async fn next(n: int32) -> int32 { return n + 1; }
+            fn main() -> int32 {
+                var seed: int32 = 0;
+                {
+                    let ticket: Task<int32> = Task.Launch(reject, 6);
+                    let seen = Task.JoinResult(ticket);
+                    seed = match (seen) { Result.Ok(n) => n, Result.Err(code) => code };
+                    {
+                        let ticket2: Task<int32> = Task.Launch(next, seed);
+                        let seen2 = Task.JoinResult(ticket2);
+                        seed = match (seen2) { Result.Ok(n) => n, Result.Err(code) => code };
+                    }
+                }
+                let ticket3: Task<int32> = Task.Launch(next, seed);
+                let seen3 = await ticket3;
+                return seen3;
+            }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(src.into(), stock).unwrap();
+        let main = &project.functions[&project.main_key().unwrap()];
+        assert!(matches!(crate::ir::CheckedRootTasks::ordinary(&project, main),
+            Some(crate::ir::CheckedRootTasks::Serial(sites)) if sites.len() == 3 && !sites[2].wait().recoverable));
+        for bad in [
+            src.replace("let seen = Task.JoinResult(ticket);", "let seen = await ticket;"),
+            src.replace("let seen = Task.JoinResult(ticket);", "{ let ignored = Task.JoinResult(ticket); } let seen = Task.JoinResult(ticket);"),
+            src.replace("let ticket2:", "return seed; let ticket2:"),
+            src.replace("                    {\n                        let ticket2:", "                    if (true) {\n                        let ticket2:"),
+            src.replace("return seen3;", "return ticket;"),
         ] { assert!(checked(bad, stock).is_err()); }
     }
 

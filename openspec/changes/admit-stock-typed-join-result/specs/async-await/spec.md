@@ -26,6 +26,14 @@ The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.Join
 - **AND** a hard failure from the first observation MUST stop execution before the later offer
 - **AND** an early normal exit, acquisition/observation inside a branch, or ordinary control while a ticket is live MUST be refused
 
+#### Scenario: Close nested lexical owner blocks
+
+- **GIVEN** a stock source root enters an explicit lexical block with no live observer
+- **WHEN** it binds a local typed offer and its recoverable observation
+- **THEN** both SHALL occur in the same block; only empty custody may cross its boundary
+- **AND** straight-line nested blocks and later ordinary typed await reuse the same original owner
+- **AND** an enclosing or nested wait on another block's ticket, a return from the owner block, or an alternative branch carrying one of these offers SHALL be refused
+
 #### Scenario: Do not mint authority from another route
 
 - **GIVEN** the syntax appears in native, archive, hosted or reopened execution, or outside the checked serial stock ownership region

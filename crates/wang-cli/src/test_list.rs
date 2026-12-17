@@ -3,7 +3,7 @@ use super::{build_project, validate_profile, Project};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use wang_core::driver::{Build, SourceWatchSession};
 use wang_core::{testing, Diagnostic};
 
@@ -49,28 +49,81 @@ fn collect(
     group: Option<&str>,
     profile: Option<&str>,
 ) -> Result<(usize, Vec<Test>, Vec<Excluded>), Vec<Diagnostic>> {
-    let paths = testing::selected_files(root, group).map_err(failure)?;
-    collect_checked(root, &paths, filter, profile, build_project)
+    let paths = testing::selected_files(root, None).map_err(failure)?;
+    let selected = select_paths(root, paths, group)?;
+    collect_checked(selected, filter, profile, build_project)
+}
+
+// A catalog name must identify exactly one path. Serialize separators only
+// between actual components, never by rewriting a filename's contents.
+fn portable_label(relative: &Path) -> Result<String, Vec<Diagnostic>> {
+    let invalid = || failure("test catalog requires unambiguous UTF-8 relative paths".into());
+    let mut pieces = Vec::new();
+    for part in relative.components() {
+        let Component::Normal(name) = part else {
+            return Err(invalid());
+        };
+        let name = name.to_str().ok_or_else(invalid)?;
+        if name.contains([':', '\\']) || name.chars().any(char::is_control) {
+            return Err(invalid());
+        }
+        pieces.push(name);
+    }
+    Ok(pieces.join("/"))
+}
+
+struct SelectedPath {
+    path: PathBuf,
+    file: String,
+    group: String,
+}
+
+fn select_paths(
+    root: &Path,
+    paths: Vec<PathBuf>,
+    group: Option<&str>,
+) -> Result<Vec<SelectedPath>, Vec<Diagnostic>> {
+    let mut selected = Vec::with_capacity(paths.len());
+    for path in paths {
+        let relative = if path == root {
+            Path::new(path.file_name().unwrap_or_default())
+        } else {
+            path.strip_prefix(root).map_err(|_| {
+                failure("test catalog requires paths below the selected root".into())
+            })?
+        };
+        let file = portable_label(relative)?;
+        if file.is_empty() {
+            return Err(failure("test catalog requires a source file name".into()));
+        }
+        let group = file.strip_suffix(".test.wang").unwrap_or(&file).to_owned();
+        selected.push(SelectedPath { path, file, group });
+    }
+    if let Some(group) = group {
+        // Retain the CLI spelling of either slash in a query; identities are
+        // built only from verified components, never from rewritten names.
+        let group = group.replace('\\', "/");
+        let group = group.trim_end_matches('/');
+        let prefix = format!("{group}/");
+        selected.retain(|entry| entry.group == group || entry.group.starts_with(&prefix));
+        if selected.is_empty() {
+            return Err(failure(format!("unknown test group: {group}")));
+        }
+    }
+    Ok(selected)
 }
 
 fn collect_checked(
-    root: &Path,
-    paths: &[PathBuf],
+    selected: Vec<SelectedPath>,
     filter: Option<&str>,
     profile: Option<&str>,
     mut load: impl FnMut(&Project, Option<&str>) -> Result<Build, Vec<Diagnostic>>,
 ) -> Result<(usize, Vec<Test>, Vec<Excluded>), Vec<Diagnostic>> {
     let mut tests = Vec::new();
     let mut excluded = Vec::new();
-    for path in paths {
-        let relative = if path == root {
-            Path::new(path.file_name().unwrap_or_default())
-        } else {
-            path.strip_prefix(root).unwrap_or(path)
-        };
-        let file = relative.to_string_lossy().replace('\\', "/");
-        let leaf = testing::group_name(root, path);
-        let project = Project::discover(path).map_err(failure)?;
+    let count = selected.len();
+    for SelectedPath { path, file, group } in selected {
+        let project = Project::discover(&path).map_err(failure)?;
         validate_profile(&project, profile).map_err(failure)?;
         let build = load(&project, profile)?;
         let first = excluded.len();
@@ -87,14 +140,14 @@ fn collect_checked(
         excluded[first..].sort_by(|a, b| (&a.function, a.module).cmp(&(&b.function, b.module)));
         tests.extend(cases.into_iter().map(|case| Test {
             file: file.clone(),
-            group: leaf.clone(),
+            group: group.clone(),
             function: case.name,
             module: case.module,
             platform: case.platform,
             skip_reason: case.skip_reason,
         }));
     }
-    Ok((paths.len(), tests, excluded))
+    Ok((count, tests, excluded))
 }
 
 pub fn query(
@@ -177,31 +230,23 @@ fn workspace_catalog(
         let relative = member.root.strip_prefix(&workspace.root).map_err(|_| {
             failure("workspace test discovery requires member roots below the workspace".into())
         })?;
-        let relative = relative.to_str().ok_or_else(|| {
-            failure("workspace member path is not valid UTF-8".into())
-        })?;
-        let label = if relative.is_empty() { ".".into() } else { relative.replace('\\', "/") };
-        paths.push((member, label));
+        let relative = portable_label(relative)?;
+        let label = if relative.is_empty() { ".".into() } else { relative };
+        // Preserve workspace member boundaries, but preflight all catalog
+        // labels before loading any project for checking.
+        let selected = testing::selected_member_files(&member.root, None, &roots)
+            .map_err(failure)
+            .and_then(|files| select_paths(&member.root, files, group))
+            .map_err(|errors| member_diagnostics(member, &label, errors))?;
+        paths.push((member, label, selected));
     }
 
     let mut catalog = Vec::with_capacity(paths.len());
-    for (member, label) in paths {
-        // The selector is identical to workspace execution, but checking here
-        // uses the local-only loader and never reaches a lifecycle or a VM.
-        let checked = || {
-            let selected = testing::selected_member_files(&member.root, group, &roots).map_err(failure)?;
-            let mut front = SourceWatchSession::local_only();
-            collect_checked(&member.root, &selected, filter, profile, |project, selected_profile| {
-                front.build_project(project, selected_profile)
-            })
-        };
-        let (files, tests, excluded) = checked().map_err(|mut diagnostics| {
-            let note = format!("workspace member {} ({label})", member.name());
-            for diagnostic in &mut diagnostics {
-                diagnostic.notes.push(note.clone());
-            }
-            diagnostics
-        })?;
+    for (member, label, selected) in paths {
+        let mut front = SourceWatchSession::local_only();
+        let (files, tests, excluded) = collect_checked(selected, filter, profile, |project, selected_profile| {
+            front.build_project(project, selected_profile)
+        }).map_err(|errors| member_diagnostics(member, &label, errors))?;
         let skipped = tests.iter().filter(|case| case.skip_reason.is_some()).count();
         catalog.push(WorkspaceMember {
             path: label,
@@ -215,6 +260,14 @@ fn workspace_catalog(
         });
     }
     Ok(catalog)
+}
+
+fn member_diagnostics(member: &Project, label: &str, mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    let note = format!("workspace member {} ({label})", member.name());
+    for diagnostic in &mut diagnostics {
+        diagnostic.notes.push(note.clone());
+    }
+    diagnostics
 }
 
 pub fn query_workspace(

@@ -417,29 +417,40 @@ fn zero_value(builder: &mut FunctionBuilder, ty: ClType) -> Value {
 mod private_symbols;
 
 fn symbol_for(key: &str) -> String {
+    fn encode(prefix: &str, key: &str) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::from(prefix);
+        for byte in key.bytes() {
+            write!(out, "{byte:02x}").expect("write to String");
+        }
+        out
+    }
+
     if let Some((_, name)) = key.rsplit_once("::") {
         if wang_core::checker::is_scalar_instance_name(name)
             || wang_core::checker::is_generic_class_instance_key(key)
         {
-            use std::fmt::Write as _;
-            // Reserve a distinct native prefix and encode the key including
-            // the nominal owner, with no collision after sanitizing names.
-            let mut out = String::from("wang_specialized_");
-            for byte in key.bytes() {
-                write!(out, "{byte:02x}").expect("write to String");
-            }
-            return out;
+            // Keep the already disjoint encodings for specialized keys.
+            return encode("wang_specialized_", key);
         }
     }
-    let mut out = String::from("wang_");
-    for ch in key.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            out.push(ch);
-        } else {
-            out.push('_');
+
+    // Preserve the existing labels for plain, ASCII module-level functions.
+    // Their module/name boundary is unambiguous, and their decimal module
+    // prefix is disjoint from the reserved encodings below/above.
+    if let Some((module, name)) = key.split_once("::") {
+        if module.strip_prefix('m').is_some_and(|id| {
+            !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+        }) && !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return format!("wang_{module}__{name}");
         }
     }
-    out
+
+    // A method separator is not an underscore in an authored identifier.
+    // Encode the original UTF-8, including all namespace separators, rather
+    // than letting both qualified names and Unicode collapse to underscores.
+    encode("wang_authored_", key)
 }
 
 fn authored_function_linkage(f: &FnDef) -> Linkage {
@@ -9357,6 +9368,49 @@ mod tests {
         }).collect();
         assert_eq!(symbols.len(), 3);
         assert!(symbols.iter().all(|s| s.is_definition() && s.scope() == SymbolScope::Compilation));
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn win64_distinct_checked_functions_keep_distinct_coff_symbols() {
+        use cranelift_object::object::{self, Object, ObjectSymbol};
+
+        let build = in_memory_build(r#"
+            class Score {
+                n: int32;
+                fn value() -> int32 { return self.n + 1; }
+            }
+            fn Score__value() -> int32 { return 12; }
+            fn 猫() -> int32 { return 9; }
+            fn 狗() -> int32 { return 2; }
+            fn main() {
+                let s = new Score { n: 7 };
+                Io.Println(s.value() + Score__value() + 猫() + 狗());
+            }
+        "#);
+        let compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        let module = build.program.entry;
+        let keys = ["Score::value", "Score__value", "猫", "狗"]
+            .map(|name| format!("m{module}::{name}"));
+        let mut ids = std::collections::BTreeSet::new();
+        let mut labels = std::collections::BTreeSet::new();
+        for key in &keys {
+            assert!(ids.insert(compiler.funcs[key].0.as_u32()), "{key}");
+            assert!(labels.insert(symbol_for(key)), "{key}");
+        }
+        assert_eq!(symbol_for(&keys[1]), format!("wang_m{module}__Score__value"));
+
+        let (bytes, thunks, _) = compiler.compile().unwrap();
+        assert!(thunks.is_empty());
+        let object = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(object.format(), object::BinaryFormat::Coff);
+        for label in labels {
+            assert_eq!(object.symbols().filter(|symbol| {
+                symbol.is_definition() && symbol.name().ok() == Some(label.as_str())
+            }).count(), 1, "{label}");
+        }
     }
 
     #[test]

@@ -307,17 +307,18 @@ impl<'p> CheckedRootTasks<'p> {
         if project.typed_helper_key().is_some() {
             return Some(Self::Helper(CheckedTypedHelperCall::checked(project)?));
         }
-        let shape = Self::main_pairs(project, main)?;
+        let shape = if project.has_recoverable_typed_join() {
+            Self::recoverable_regions(project, main)?
+        } else {
+            Self::main_pairs(project, main)?
+        };
         let exact_leaf = |site: &CheckedTypedHandoff<'_>| {
             site.matches_generation(project) && leaf(project, site.worker(), site.launch().result)
         };
         match &shape {
-            Self::Single(site) if exact_leaf(site)
-                && (!site.wait().recoverable || Self::recoverable_region(project, main, std::slice::from_ref(site)).is_some()) => Some(shape),
+            Self::Single(site) if exact_leaf(site) => Some(shape),
             Self::Group(sites) if sites.iter().all(|s| exact_leaf(&s.handoff)) => Some(shape),
-            Self::Serial(sites) if sites.iter().all(exact_leaf)
-                && (!project.has_recoverable_typed_join()
-                    || Self::recoverable_region(project, main, sites).is_some()) => Some(shape),
+            Self::Serial(sites) if sites.iter().all(exact_leaf) => Some(shape),
             Self::Join([yes, _]) if exact_leaf(yes) => Some(shape),
             _ => None,
         }
@@ -341,9 +342,7 @@ impl<'p> CheckedRootTasks<'p> {
 
     fn main_pairs(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
         if project.typed_helper_key().is_some() { return None; }
-        if project.has_recoverable_typed_join()
-            && (project.typed_task_join().is_some() || project.typed_task_group)
-        { return None; }
+        if project.has_recoverable_typed_join() { return None; }
         if project.typed_task_group { return Self::group(project, main); }
         let serial = project.uses_serial_typed_pair();
         let body = executable_body(project, main).ok()??;
@@ -398,20 +397,18 @@ impl<'p> CheckedRootTasks<'p> {
         }
     }
 
-    // The serial custody machine sees a linear sequence of original
-    // offers/observations. Ordinary finite branch control may occur only at
-    // an idle point; both arms preserve that empty custody state. A normal
-    // return must not skip a later phase; runtime errors still close the root.
-    fn recoverable_region(
-        project: &CheckedProject, main: &FnDef, sites: &[CheckedTypedHandoff<'_>],
-    ) -> Option<()> {
+    // Only explicit straight-line child blocks can extend the serial
+    // schedule. Each block owns its pending slot: nesting and branch control
+    // enter empty and return empty. Mutually exclusive branches stay idle;
+    // they are never appended to a single mandatory runtime queue.
+    fn recoverable_regions(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
         let [module] = project.modules.as_slice() else { return None; };
         let i32_ty = TypedTaskKind::Int32.value_type();
         if !module.aliases.is_empty() || !module.package_imports.is_empty() || module.is_dep
             || main.ret != i32_ty || main.is_async || main.is_extern || main.dll.is_some()
             || !main.params.is_empty() || !main.type_params.is_empty()
             || !main.annotations.is_empty() || main.generic_instance.is_some()
-            || !sites.iter().all(|site| site.launch().result == TypedTaskKind::Int32)
+            || project.typed_task_group || project.typed_task_join().is_some()
         { return None; }
 
         fn idle(project: &CheckedProject, instruction: &Statement, can_exit: bool, depth: usize) -> bool {
@@ -429,35 +426,67 @@ impl<'p> CheckedRootTasks<'p> {
                 _ => false,
             }
         }
-        let body = executable_body(project, main).ok()??;
-        let mut completed = 0;
-        let mut held = false;
-        for instruction in body.executable_prefix() {
-            if let Statement::Bind { init, .. } = &instruction.op {
-                if let Some(row) = project.typed_task_launch(init) {
-                    let site = sites.get(completed)?;
-                    if held || !std::ptr::eq(row, site.launch()) { return None; }
-                    let capture = site.capture();
-                    let ready = match &capture.kind {
-                        ExprKind::Ident(_) =>
-                            matches!(project.resolutions.get(capture.id as usize), Some(Res::None)),
-                        _ => matches!(checked_int32_leaf(project, capture, "", 2, &mut 2)?,
-                            Int32LeafValue::Constant(_)),
-                    };
-                    if !ready { return None; }
-                    held = true;
-                    continue;
-                }
-                if let Some(row) = project.typed_task_await(init) {
-                    if !held || !std::ptr::eq(row, sites.get(completed)?.wait()) { return None; }
-                    completed += 1;
-                    held = false;
-                    continue;
-                }
-            }
-            if held || !idle(project, &instruction.op, completed == sites.len(), 32) { return None; }
+        struct OwnerRegions<'a> {
+            project: &'a CheckedProject,
+            main: &'a FnDef,
+            sites: Vec<CheckedTypedHandoff<'a>>,
+            rows: Vec<(&'a CheckedTypedLaunch, &'a CheckedTypedAwait)>,
         }
-        (!held && completed == sites.len()).then_some(())
+        impl<'a> OwnerRegions<'a> {
+            fn block(&mut self, body: &'a super::Body, depth: usize) -> Option<()> {
+                if depth > 32 { return None; }
+                // This per-lexical-region slot is not inherited by a scope
+                // or conditional arm. A wait must see the same launch here.
+                let mut pending = None;
+                for instruction in body.executable_prefix() {
+                    match &instruction.op {
+                        Statement::Bind { name, init } => {
+                            if let Some(row) = self.project.typed_task_launch(init) {
+                                let &(launch, wait) = self.rows.get(self.sites.len())?;
+                                if row.result != TypedTaskKind::Int32 || !std::ptr::eq(row, launch)
+                                    || (depth > 0 && !wait.recoverable)
+                                { return None; }
+                                let (_, capture) = launch_operands(init)?;
+                                let ready = match &capture.kind {
+                                    ExprKind::Ident(_) => matches!(
+                                        self.project.resolutions.get(capture.id as usize), Some(Res::None)),
+                                    _ => matches!(checked_int32_leaf(self.project, capture, "", 2, &mut 2)?,
+                                        Int32LeafValue::Constant(_)),
+                                };
+                                if !ready || pending.replace((name.as_str(), init)).is_some() { return None; }
+                                continue;
+                            }
+                            if let Some(row) = self.project.typed_task_await(init) {
+                                let site = CheckedTypedHandoff::checked_ordered_bindings(self.project,
+                                    self.main, pending.take()?, (name, init))?;
+                                if !std::ptr::eq(row, self.rows.get(self.sites.len())?.1)
+                                    || !std::ptr::eq(row, site.wait())
+                                { return None; }
+                                self.sites.push(site);
+                                continue;
+                            }
+                        }
+                        Statement::Scope(child) => {
+                            if pending.is_some() { return None; }
+                            self.block(child, depth + 1)?;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    if pending.is_some() || !idle(self.project, &instruction.op,
+                        depth == 0 && self.sites.len() == self.rows.len(), 32 - depth)
+                    { return None; }
+                }
+                pending.is_none().then_some(())
+            }
+        }
+        let rows: Vec<_> = project.typed_task_pairs().map(|(start, wait)| (start, wait)).collect();
+        if rows.is_empty() || rows.len() > crate::checker::MAX_STOCK_TYPED_PAIRS { return None; }
+        let mut regions = OwnerRegions { project, main, sites: Vec::with_capacity(rows.len()), rows };
+        regions.block(executable_body(project, main).ok()??, 0)?;
+        if regions.sites.len() != regions.rows.len() { return None; }
+        if regions.sites.len() == 1 { Some(Self::Single(regions.sites.pop()?)) }
+        else { Some(Self::Serial(regions.sites)) }
     }
 
     // A closed, bounded window. Rebind all launches and waits, including

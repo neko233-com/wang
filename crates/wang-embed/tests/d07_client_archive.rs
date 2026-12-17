@@ -6,7 +6,8 @@ use std::{mem::size_of, path::PathBuf, ptr};
 use wang_core::{driver::build_sources, wanglib, Build};
 use wang_embed::{
     wang_embed_call, wang_embed_hot_reload, wang_embed_init_checked, wang_embed_load_bytecode,
-    wang_embed_shutdown, WangConfig, WangEngine, WangError, WangStatus, WangValue, WangValueKind,
+    wang_embed_eval, wang_embed_result_handle, wang_embed_shutdown, wang_embed_value_get_index,
+    wang_embed_value_release, WangConfig, WangEngine, WangError, WangStatus, WangValue, WangValueKind,
     WANG_EMBED_ABI_VERSION,
 };
 
@@ -116,4 +117,66 @@ fn authored_app_archive_hot_replaces_one_module_without_losing_client_state() {
     );
     assert_eq!(client.read("logic.wang", "inspect"), 47);
     assert_eq!(client.read("", "frame"), 52, "refusal retains both B's code and state");
+}
+
+#[test]
+fn ordinary_app_hot_replay_keeps_incumbent_state_and_handle_generation() {
+    fn app(source: &str, name: &str) -> Vec<u8> {
+        let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let build = Build::from_checked(project, PathBuf::from("."), name, "1");
+        let bytes = wanglib::encode_for(&build, "app").unwrap();
+        assert!(bytes.len() <= ARCHIVE_LIMIT);
+        bytes
+    }
+
+    let first = app(r#"
+        var cold: int32 = 10;
+        hot var saved: int32 = 40;
+        fn next() -> int32 { cold += 1; saved += 1; return cold * 100 + saved; }
+        fn snapshot() -> [int32] { return [saved]; }
+        fn read_snapshot(items: [int32]) -> int32 { return items[0]; }
+    "#, "ordinary-replay");
+    let rejected = app(
+        "fn bad() -> int32 { Assert(false); return 0; } let candidate: int32 = bad();",
+        "ordinary-reject",
+    );
+    let client = Client::new();
+    let load = |bytes: &[u8]| wang_embed_load_bytecode(client.0, bytes.as_ptr(), bytes.len());
+    let hot = |bytes: &[u8]| wang_embed_hot_reload(client.0, bytes.as_ptr(), bytes.len());
+    assert_eq!(load(&first), WangStatus::Ok.as_i32());
+    assert_eq!(client.read("", "next"), 1141);
+    let mut out = WangValue::default();
+    assert_eq!(client.call("", "snapshot", &mut out), WangStatus::Ok.as_i32());
+    let token = wang_embed_result_handle(client.0);
+    assert_ne!(token, 0);
+
+    for _ in 0..2 {
+        assert_eq!(hot(&rejected), WangStatus::Runtime.as_i32());
+        assert_eq!(hot(&first), WangStatus::Ok.as_i32());
+        assert_eq!(wang_embed_result_handle(client.0), token);
+    }
+    let arg = WangValue { kind: WangValueKind::Handle as i32, u: token, ..WangValue::default() };
+    let read_snapshot = b"read_snapshot";
+    assert_eq!(wang_embed_call(
+        client.0, ptr::null(), 0, read_snapshot.as_ptr().cast(), read_snapshot.len(), &arg, 1, &mut out,
+    ), WangStatus::Ok.as_i32());
+    assert_eq!(out.i, 41);
+    assert_eq!(client.read("", "next"), 1242);
+
+    // Explicit cold load still resets the same archive. The old token
+    // remains caller-owned and readable until released.
+    assert_eq!(load(&first), WangStatus::Ok.as_i32());
+    assert_eq!(client.read("", "next"), 1141);
+    assert_eq!(wang_embed_value_get_index(client.0, token, 0, &mut out), WangStatus::Ok.as_i32());
+    assert_eq!(out.i, 41);
+    assert_eq!(wang_embed_value_release(client.0, token), WangStatus::Ok.as_i32());
+
+    // A source install is a different incumbent. A replay of previously
+    // accepted archive bytes must actually replace it, not hit a stale stamp.
+    let source = "fn next() -> int32 { return 999; }";
+    assert_eq!(wang_embed_eval(client.0, source.as_ptr().cast(), source.len(), ptr::null_mut()),
+        WangStatus::Ok.as_i32());
+    assert_eq!(client.read("", "next"), 999);
+    assert_eq!(hot(&first), WangStatus::Ok.as_i32());
+    assert_eq!(client.read("", "next"), 1141);
 }

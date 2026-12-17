@@ -406,6 +406,7 @@ mod tests {
             ("join_result_serial_err", "let", "Assert(false);", "", 0, Ok(12), old),
             ("join_result_serial_ok", "let", "", "", 0, Ok(0), old),
             ("join_result_serial_hard", "let", "Assert(n == 8);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("join_result_lexical", "let", "Assert(false);", "", 0, Ok(3), old),
             ("group_ok", "let", "", "", 0, Ok(7), old),
             ("group_four", "let", "", "", 0, Ok(4), old),
             ("group_depend_ok", "let", "", "", 0, Ok(7), old),
@@ -431,7 +432,28 @@ mod tests {
             ("text_over_limit", "let", "", "", 0, Err("E_TYPED_TASK_CAPTURE_LENGTH"), ("string", "森林", "int32", "")),
         ] {
             let path = root.join(format!("{name}.wang"));
-            let source = if name.starts_with("join_result_serial_") {
+            let source = if name == "join_result_lexical" {
+                format!(r#"
+                    async fn reject(n: int32) -> int32 {{ {check} return n; }}
+                    async fn next(n: int32) -> int32 {{ return n + 1; }}
+                    fn main() -> int32 {{
+                        var seed: int32 = 0;
+                        {{
+                            let t: Task<int32> = Task.Launch(reject, 6);
+                            let a = Task.JoinResult(t);
+                            seed = match (a) {{ Result.Ok(n) => n, Result.Err(code) => code }};
+                            {{
+                                let u: Task<int32> = Task.Launch(next, seed);
+                                let b = Task.JoinResult(u);
+                                seed = match (b) {{ Result.Ok(n) => n, Result.Err(code) => code }};
+                            }}
+                        }}
+                        let v: Task<int32> = Task.Launch(next, seed);
+                        let n = await v;
+                        return n;
+                    }}
+                "#)
+            } else if name.starts_with("join_result_serial_") {
                 format!(r#"
                     async fn first(n: int32) -> int32 {{ {check} return n; }}
                     async fn second(n: int32) -> int32 {{ return n * 2; }}
@@ -618,6 +640,7 @@ mod tests {
                     "only the authenticated authored rejection can be a retired result input");
             }
             assert_eq!(offers, match name {
+                "join_result_lexical" => 3,
                 "join_result_serial_err" | "join_result_serial_ok" => 2,
                 "join_result_ok" | "join_result_authored_err" | "join_result_unclassified" | "join_result_serial_hard" => 1,
                 "group_four" | "group_four_failed_middle" => 4,

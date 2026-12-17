@@ -79,12 +79,30 @@ fn git_lock_selection_is_unambiguous_before_cache_access() {
     }
     assert_eq!(watcher.check_stats().checks, 0, "stale pin reached the checker");
 
+    // Same spelling across ref kinds is not identity. Malformed v2 rows
+    // and ambiguous named v1 pins must not even reach the blocked cache.
+    for (version, selector, spelling, expected) in [
+        (1, "", "tag='v1'", "legacy named Git pin"),
+        (2, "selector='branch'", "tag='v1'", "wang.lock reference does not match"),
+        (2, "selector='head'", "tag='v1'", "invalid wang.lock selector"),
+        (2, "selector='tag'", "", "invalid wang.lock selector"),
+        (2, "selector='branch'", "tag='../../escape'", "invalid wang.lock selector"),
+    ] {
+        let row = a.replace("tag='v1'", &format!("{selector}\n{spelling}"));
+        let lock = format!("version = {version}\n{row}");
+        fs::write(&lock_path, &lock).unwrap();
+        let error = resolve_all(&project, false).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(fs::read_to_string(&lock_path).unwrap(), lock);
+    }
+
     // Neither a different name nor a different origin is a duplicate.
     let other_name = row("other", "../local-only.git", "v1", &"c".repeat(40));
     let other_git = row("sample", "../different.git", "v1", &"d".repeat(40));
-    fs::write(&lock_path, format!("version = 1\n{a}{other_name}{other_git}")).unwrap();
+    let rows = format!("{a}{other_name}{other_git}").replace("tag='v1'", "selector='tag'\ntag='v1'");
+    fs::write(&lock_path, format!("version = 2\n{rows}")).unwrap();
     let error = resolve_all(&project, false).unwrap_err();
-    assert!(error.contains("cannot create package cache"), "{error}");
+    assert!(error.contains("missing typed Git cache"), "{error}");
 
     // A local override does not select dormant Git metadata or its duplicate rows.
     fs::create_dir(root.join("local")).unwrap();
