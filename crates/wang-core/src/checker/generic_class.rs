@@ -1,6 +1,6 @@
 //! Closed, constructor-inferred generic class instances.
 use super::{settle_literal, Checker, FnDef, GenericInstance, Res};
-use crate::ast::{Expr, ExprKind, FnDecl, Stmt, StructDecl, TypeRef, TypeRefKind};
+use crate::ast::{Expr, ExprKind, FnDecl, Stmt, StructDecl, TypeRef, TypeRefKind, UnOp};
 use crate::{Span, Type};
 use std::collections::HashMap;
 
@@ -90,6 +90,13 @@ fn prove_template(decl: &StructDecl) -> Option<ClassTemplate> {
 
 fn scalar_slot(ty: &Type) -> bool {
     matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str)
+}
+
+fn bare_integer_literal(mut value: &Expr) -> bool {
+    while let ExprKind::Unary { op: UnOp::Neg, expr } = &value.kind {
+        value = expr.as_ref();
+    }
+    matches!(&value.kind, ExprKind::Int(_) | ExprKind::WideInt(_))
 }
 
 fn append_instance_argument(name: &mut String, ty: &Type) {
@@ -238,8 +245,9 @@ impl Checker {
         }
         let mut tuple = Vec::with_capacity(arity);
         for arg in args {
-            // This is an assertion in the constructor, not general named
-            // generic type resolution or authority to instantiate a child.
+            // This selects explicit scalar slots in the constructor, not
+            // general named generic type resolution or authority to
+            // instantiate a child.
             if let TypeRefKind::Named { module: None, args, .. } = &arg.kind {
                 if args.is_empty() {
                     let ty = self.resolve_type(arg, module);
@@ -296,7 +304,13 @@ impl Checker {
                     format!("generic class field `{name}` is initialized more than once"));
                 return Type::Error;
             }
-            let actual = self.check_expr(value, None);
+            let required = requested.as_ref().map(|tuple| &tuple[field.ordinal]);
+            // Only a bare integer literal has no independently chosen width.
+            // Ordinary literal checking decides the value/range; a written
+            // tuple cannot convert a typed binding, expression, or float.
+            let literal_context = required.filter(|ty| matches!(ty, Type::Int(_) | Type::UInt(_))
+                && bare_integer_literal(value));
+            let actual = self.check_expr(value, literal_context);
             if actual.is_error() {
                 return Type::Error;
             }
@@ -310,7 +324,7 @@ impl Checker {
                 self.error_code(self.current_module, value.span, "E_GENERIC_CLASS_INFERENCE", message);
                 return Type::Error;
             }
-            if let Some(required) = requested.as_ref().map(|tuple| &tuple[field.ordinal]) {
+            if let Some(required) = required {
                 if required != &concrete {
                     self.error_code(self.current_module, value.span, "E_GENERIC_CLASS_ARGS",
                         format!("field `{name}` has independently checked type `{concrete}`, expected explicit type `{required}`"));
