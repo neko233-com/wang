@@ -16,7 +16,7 @@ pub use parse_cache::{ParseCache, ParseStats};
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 mod offline_leaf;
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
-pub(crate) use offline_leaf::{require_plain_ast, require_plain_program, require_plain_units, PreparedLockedOfflineLeaf, PreparedOfflineLeaf};
+pub(crate) use offline_leaf::{require_plain_ast, require_plain_program, require_plain_units, PreparedLockedOfflineLeaf, PreparedOfflineEnablePreview, PreparedOfflineLeaf};
 
 // Constructed only by the private exact held-store adapter. No callbacks
 // or roots supplied by an import can construct this source role.

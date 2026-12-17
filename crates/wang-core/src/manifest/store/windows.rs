@@ -498,6 +498,12 @@ impl HeldModuleTree<'_> {
     /// Read one exact manifest member, verifying the same physical ID and SHA.
     /// No absolute source path or write access escapes the held authority.
     pub(crate) fn read_member(&self, relative: &str, max: u64) -> io::Result<Vec<u8>> {
+        self.read_member_held(relative, max).map(|(_, bytes)| bytes)
+    }
+
+    /// Retain the exact checked file without write/delete sharing when
+    /// another bounded operation needs the same store readset to stay live.
+    pub(crate) fn read_member_held(&self, relative: &str, max: u64) -> io::Result<(File, Vec<u8>)> {
         let slot = self.manifest.files.binary_search_by(|member| member.path.as_str().cmp(relative))
             .map_err(|_| invalid("path not present in the exact module tree"))?;
         let member = &self.manifest.files[slot];
@@ -515,7 +521,7 @@ impl HeldModuleTree<'_> {
         if self.files[slot] != id || file.metadata()?.len() != member.len { return Err(invalid(PRIVATE_RACE)); }
         let mut bytes = Vec::with_capacity(member.len as usize);
         copy_exact(&mut file, &mut bytes, member.len, &member.sha256, &mut [0; BUFFER])?;
-        Ok(bytes)
+        Ok((file, bytes))
     }
 }
 

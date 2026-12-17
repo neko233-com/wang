@@ -3,7 +3,8 @@
 //! enable. This module has no public selector, lock writer or approval issuer.
 use super::{LoadedProject, OfflineLeafInput};
 use crate::{
-    manifest::{portable_release::{activation_lock, ApprovedGitRelease, ProjectBindingPlan}, store::HeldModuleTree,
+    manifest::{portable_release::{activation_lock, ApprovedGitRelease, ExplicitProjectEnable,
+        ProjectBindingPlan, ProjectLockSnapshot}, store::HeldModuleTree,
         Manifest, Project},
     parser, project::LocalWorkspaceRoot, source::{Diagnostic, SourceFile, Span},
 };
@@ -345,13 +346,13 @@ impl<'owner, 'store> PreparedOfflineLeaf<'owner, 'store> {
         approved_project: LocalWorkspaceRoot, profile: Option<&str>, plan: ProjectBindingPlan,
         approval: &'owner ApprovedGitRelease, tree: &'owner HeldModuleTree<'store>,
     ) -> Result<Self, Failure> {
-        Self::prepare_inner(approved_project, profile, plan, approval, tree, None)
+        Self::prepare_inner(approved_project, profile, plan, approval, tree, None, LockAdmission::Observe)
     }
 
     fn prepare_inner(
         approved_project: LocalWorkspaceRoot, profile: Option<&str>, plan: ProjectBindingPlan,
         approval: &'owner ApprovedGitRelease, tree: &'owner HeldModuleTree<'store>,
-        mut locked_lineage: Option<&mut LockedLineage>,
+        mut locked_lineage: Option<&mut LockedLineage>, lock_admission: LockAdmission,
     ) -> Result<Self, Failure> {
         if plan.pin() != approval.pin() || approval.pin().content_digest() != tree.content_id().as_bytes() {
             return Err(deny(SCOPE, "exact binding, approved release and tree disagree"));
@@ -367,14 +368,19 @@ impl<'owner, 'store> PreparedOfflineLeaf<'owner, 'store> {
             &approved_project, root_id, &location.join(leaf), cap, optional);
         let local_manifest = named("wang.toml", MANIFEST_CAP, false)?
             .ok_or_else(|| deny(SCOPE, "missing project manifest"))?;
-        let local_lock = if locked_lineage.is_some() {
+        let local_lock = if lock_admission == LockAdmission::RequireV5 {
             let lock = named("wang.lock", activation_lock::MAX_LOCK_BYTES, false)?
                 .ok_or_else(|| deny(SCOPE, "an exact v5 module lock is required"))?;
             activation_lock::verify_existing(&lock.bytes, &local_manifest.bytes, &plan, approval, tree)
                 .map_err(|_| deny("E_STORE_MODULE_LOCK", "held project lock does not match an exact independently approved module selection"))?;
             Some(lock)
         } else {
-            let lock = named("wang.lock", LOCK_CAP, true)?;
+            let lock = if lock_admission == LockAdmission::RequireAbsent {
+                require_no_project_lock(&approved_project)?;
+                None
+            } else {
+                named("wang.lock", LOCK_CAP, true)?
+            };
             plan.verify_current(&local_manifest.bytes, lock.as_ref().map(|input| input.bytes.as_slice()))
                 .map_err(|_| deny(STALE, "project declaration or prior lock bytes changed"))?;
             lock
@@ -491,6 +497,74 @@ impl<'owner, 'store> PreparedOfflineLeaf<'owner, 'store> {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LockAdmission { Observe, RequireAbsent, RequireV5 }
+
+fn require_no_project_lock(owner: &LocalWorkspaceRoot) -> Result<(), Failure> {
+    let lock = owner.path().join("wang.lock");
+    if owner.admit_file(&lock).ok().as_deref() == Some(lock.as_path())
+        && fs::symlink_metadata(&lock).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    {
+        Ok(())
+    } else {
+        Err(deny("E_STORE_MODULE_LOCK", "enable preview requires an absent wang.lock"))
+    }
+}
+
+/// A read-only preview holds exact ancestry, manifest, source, and the
+/// selected immutable module tree through the caller's output callback.
+pub(crate) struct PreparedOfflineEnablePreview<'owner, 'store> {
+    lineage: LockedLineage,
+    input: PreparedOfflineLeaf<'owner, 'store>,
+    _tree_members: [File; 2],
+}
+
+impl<'owner, 'store> PreparedOfflineEnablePreview<'owner, 'store> {
+    pub(crate) fn prepare(
+        owner: LocalWorkspaceRoot, profile: Option<&str>, request: ExplicitProjectEnable<'_>,
+        approval: &'owner ApprovedGitRelease, tree: &'owner HeldModuleTree<'store>,
+    ) -> Result<Self, Failure> {
+        let mut lineage = LockedLineage::open(&owner)?;
+        let root = lineage.0.last().ok_or_else(|| deny(SCOPE, "missing held project root"))?;
+        require_no_project_lock(&owner)?;
+        let manifest = hold_input(&owner, root.id, &owner.path().join("wang.toml"), MANIFEST_CAP, false)?
+            .ok_or_else(|| deny(SCOPE, "missing project manifest"))?;
+        let snapshot = ProjectLockSnapshot::capture(&manifest.bytes, None)
+            .map_err(|_| deny(STALE, "expected exact project manifest bytes"))?;
+        let plan = ProjectBindingPlan::prepare(snapshot, request, approval)
+            .map_err(|_| deny("E_STORE_MODULE_APPROVAL", "exact independently approved project selection refused"))?;
+        let input = PreparedOfflineLeaf::prepare_inner(owner, profile, plan, approval, tree,
+            Some(&mut lineage), LockAdmission::RequireAbsent)?;
+        if input.local_manifest.id != manifest.id { return Err(deny(STALE, "project manifest identity changed")); }
+        let (tree_manifest, manifest_bytes) = tree.read_member_held("wang.toml", MANIFEST_CAP as u64)
+            .map_err(|_| deny(CONTENT, "cannot retain the indexed module manifest"))?;
+        let (tree_source, source_bytes) = tree.read_member_held(&input.leaf.manifest.package.entry, SOURCE_CAP as u64)
+            .map_err(|_| deny(CONTENT, "cannot retain the indexed module entry"))?;
+        if manifest_bytes != input.leaf_manifest || source_bytes.as_slice() != input.leaf.text.as_bytes() {
+            return Err(deny(STALE, "retained module inputs differ from admitted source"));
+        }
+        lineage.check()?;
+        Ok(Self { lineage, input, _tree_members: [tree_manifest, tree_source] })
+    }
+
+    pub(crate) fn project_directory(&self) -> &File { &self.input.root }
+
+    pub(crate) fn checked_lock_preview(
+        &self, reobserve: impl FnOnce() -> Result<(), Failure>,
+    ) -> Result<String, Failure> {
+        self.lineage.check()?;
+        crate::driver::check_prepared_offline_leaf_after(&self.input, || {
+            reobserve()?;
+            self.lineage.check()
+        })?;
+        let encoded = activation_lock::encode_proposed(&self.input.plan, self.input.approval, self.input.tree)
+            .map_err(|_| deny("E_STORE_MODULE_LOCK", "cannot render the exact portable lock proposal"))?;
+        self.lineage.check()?;
+        require_no_project_lock(&self.input.owner)?;
+        Ok(encoded)
+    }
+}
+
 // Locked input cannot be given to the private run handoff: no API returns
 // the inner leaf proof, a checked program or an execution capability.
 pub(crate) struct PreparedLockedOfflineLeaf<'owner, 'store> {
@@ -504,7 +578,8 @@ impl<'owner, 'store> PreparedLockedOfflineLeaf<'owner, 'store> {
         approval: &'owner ApprovedGitRelease, tree: &'owner HeldModuleTree<'store>,
     ) -> Result<Self, Failure> {
         let mut lineage = LockedLineage::open(&owner)?;
-        let input = PreparedOfflineLeaf::prepare_inner(owner, profile, plan, approval, tree, Some(&mut lineage))?;
+        let input = PreparedOfflineLeaf::prepare_inner(owner, profile, plan, approval, tree,
+            Some(&mut lineage), LockAdmission::RequireV5)?;
         lineage.check()?;
         Ok(Self { lineage, input })
     }

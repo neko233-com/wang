@@ -1,14 +1,15 @@
-//! Private ordinary shared-store import and explicit project check handoffs.
-//! There is no account issuer, public switch, lock writer or launch path here.
+//! Ordinary shared-store import, project checking and read-only enable preview.
+//! Account approval is independent; there is no lock writer or launch path here.
 use super::{
-    account_policy::{PendingAccountRelease, VerifiedAccountPolicyRead},
+    account_policy::{AccountPolicyLease, PendingAccountRelease, VerifiedAccountPolicyRead},
     offline_input::HeldBundleInput,
-    ExplicitProjectEnable, GitReleaseClaims, ProjectBindingPlan, ProjectLockSnapshot, Refusal,
+    portable_name, ExplicitProjectEnable, GitModuleRoute, GitReleaseClaims, PortableHttpsOrigin,
+    ProjectBindingPlan, ProjectLockSnapshot, Refusal,
 };
 use crate::{
     driver::check_prepared_offline_leaf,
-    loader::{PreparedLockedOfflineLeaf, PreparedOfflineLeaf},
-    manifest::store::{BeginTreePublish, ContentId, HeldModuleTree, ModuleTreeManifest, StoreNamespace},
+    loader::{PreparedLockedOfflineLeaf, PreparedOfflineEnablePreview, PreparedOfflineLeaf},
+    manifest::store::{BeginTreePublish, ContentId, HeldModuleTree, ModuleTreeManifest, StoreNamespace, StoreRootConfig},
     project::LocalWorkspaceRoot,
     source::Diagnostic,
 };
@@ -85,6 +86,87 @@ impl PreparedOfflineImport<'_> {
             }
         }
     }
+}
+
+/// Explicit claims only; nothing here substitutes for an actual account
+/// approval, a verified immutable store member or an admitted local project.
+pub struct ModuleEnablePlan<'a> {
+    pub project: &'a std::path::Path,
+    pub alias: &'a str,
+    pub profile: Option<&'a str>,
+    pub origin: &'a str,
+    pub subdir: &'a str,
+    pub module: &'a str,
+    pub version: &'a str,
+    pub raw_tag: &'a str,
+    pub commit: &'a str,
+    pub content_id: &'a str,
+    pub release_sha256: &'a str,
+}
+
+#[derive(Debug)]
+pub enum ModuleEnablePlanError {
+    Claims, Approval, Store, Project(Vec<Diagnostic>), Output,
+}
+
+/// Check one explicitly selected, already imported leaf and render a portable
+/// V5 candidate. No policy, store or project mutation, fetch, execution or
+/// activation; the sink runs while audited input custody remains live.
+pub fn plan_local_module_enable(
+    request: ModuleEnablePlan<'_>, output: impl FnOnce(&str) -> std::io::Result<()>,
+) -> Result<(), ModuleEnablePlanError> {
+    use ModuleEnablePlanError as Error;
+    if !portable_name(request.alias, false) || crate::builtin_packages::lookup(request.alias).is_some()
+        || request.profile.is_some_and(|profile| profile.is_empty() || profile.len() > 64)
+    { return Err(Error::Claims); }
+    let project_error = |message| Error::Project(vec![Diagnostic::error_code(None, crate::Span::default(),
+        "E_STORE_MODULE_SCOPE", message)]);
+    let origin = PortableHttpsOrigin::parse(request.origin).map_err(|_| Error::Claims)?;
+    let route = GitModuleRoute::new(origin, request.subdir, request.module, request.version).map_err(|_| Error::Claims)?;
+    let content = ContentId::parse(request.content_id).map_err(|_| Error::Claims)?;
+    let mut expected = [0; 32];
+    if request.release_sha256.len() != 64 || !request.release_sha256.bytes()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || hex::decode_to_slice(request.release_sha256, &mut expected).is_err() || expected == [0; 32]
+    { return Err(Error::Claims); }
+    let claims = GitReleaseClaims::new(route.clone(), &route.stable_ref(), request.raw_tag,
+        request.commit, *content.as_bytes()).map_err(|_| Error::Claims)?;
+
+    if claims.transcript_sha256() != expected { return Err(Error::Claims); }
+    let project = LocalWorkspaceRoot::open(request.project).map_err(project_error)?;
+    if !std::fs::symlink_metadata(project.path().join("wang.lock"))
+        .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Err(Error::Project(vec![Diagnostic::error_code(None, crate::Span::default(),
+            "E_STORE_MODULE_LOCK", "enable preview requires an absent wang.lock")]));
+    }
+    let policy = AccountPolicyLease::open_current_route(&route).map_err(|_| Error::Approval)?;
+    let first = policy.observe().map_err(|_| Error::Approval)?;
+    let pending = first.check_claims(claims).map_err(|_| Error::Approval)?;
+    let config = StoreRootConfig::capture().map_err(|_| Error::Store)?;
+    // Existing-only namespace admission; no path or bundle grants trust.
+    let store = StoreNamespace::open_prepared_private(&config, &project).map_err(|_| Error::Store)?;
+    first.require_separate_store(&store).map_err(|_| Error::Approval)?;
+    let tree = store.open(content).map_err(|_| Error::Store)?;
+    let current = policy.observe().map_err(|_| Error::Approval)?;
+    current.require_separate_tree(&tree).map_err(|_| Error::Approval)?;
+    let approved = pending.recheck(&current).map_err(|_| Error::Approval)?;
+    let explicit = ExplicitProjectEnable { alias: request.alias, exact_route: &route,
+        exact_release_sha256: &expected };
+    let prepared = PreparedOfflineEnablePreview::prepare(project, request.profile, explicit, approved, &tree)
+        .map_err(Error::Project)?;
+    let preview = prepared.checked_lock_preview(|| {
+        let denied = |_: Refusal| vec![Diagnostic::error_code(None, crate::Span::default(),
+            "E_STORE_MODULE_APPROVAL", "module account approval was not freshly re-observed")];
+        let latest = policy.observe().map_err(denied)?;
+        latest.require_separate_tree(&tree).map_err(denied)?;
+        latest.require_separate_bundle_parent(prepared.project_directory()).map_err(denied)?;
+        pending.recheck(&latest).map_err(denied)?;
+        Ok(())
+    }).map_err(Error::Project)?;
+    let result = output(&preview).map_err(|_| Error::Output);
+    drop(prepared); // Retain actual project and source handle custody through stdout.
+    result
 }
 
 /// A different exact operator decision enables one known disjoint project

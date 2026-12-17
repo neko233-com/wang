@@ -1,7 +1,8 @@
 use clap::{Args, Subcommand};
-use std::path::PathBuf;
+use std::{io::{self, Write}, path::PathBuf};
 use wang_core::manifest::{
-    approve_module_from_attached_console, import_local_module, setup_module_policy_from_attached_console,
+    approve_module_from_attached_console, import_local_module, plan_local_module_enable,
+    setup_module_policy_from_attached_console, ModuleEnablePlan, ModuleEnablePlanError,
     ModuleImportError, ModuleImportOutcome, ModuleSetupError, ModuleTrustError, ModuleTrustOutcome,
 };
 
@@ -11,6 +12,8 @@ pub(crate) enum Command {
     Setup,
     /// Verify and preseed one previously approved local offline bundle without enabling it.
     Import(Import),
+    /// Check one already imported module and preview its portable lock; writes and enables nothing.
+    PlanEnable(PlanEnable),
     /// Explicit account-local offline release trust.
     Trust {
         #[command(subcommand)]
@@ -27,6 +30,7 @@ pub(crate) enum Trust {
 pub(crate) fn run(command: Command) -> i32 {
     match command {
         Command::Import(request) => import(request),
+        Command::PlanEnable(request) => plan_enable(request),
         Command::Setup => match setup_module_policy_from_attached_console() {
             Ok(()) => {
                 println!("Private account policy directory created. No release approved, imported or enabled.");
@@ -96,6 +100,103 @@ pub(crate) struct Import {
     /// Exact peeled commit.
     #[arg(long)]
     commit: String,
+}
+
+#[derive(Args)]
+pub(crate) struct PlanEnable {
+    /// Explicit local project directory with one matching already declared alias and no wang.lock.
+    project: PathBuf,
+    #[arg(long)]
+    alias: String,
+    #[arg(long)]
+    profile: Option<String>,
+    #[arg(long)]
+    origin: String,
+    #[arg(long, default_value = "")]
+    subdir: String,
+    #[arg(long)]
+    module: String,
+    #[arg(long)]
+    version: String,
+    #[arg(long)]
+    raw_tag: String,
+    #[arg(long)]
+    commit: String,
+    /// Exact lowercase SHA-256 of the already imported tree.
+    #[arg(long)]
+    content_id: String,
+    /// Independently obtained exact approved release transcript SHA-256.
+    #[arg(long)]
+    release_sha256: String,
+}
+
+impl PlanEnable {
+    fn request(&self) -> ModuleEnablePlan<'_> {
+        ModuleEnablePlan { project: &self.project, alias: &self.alias, profile: self.profile.as_deref(),
+            origin: &self.origin, subdir: &self.subdir, module: &self.module, version: &self.version,
+            raw_tag: &self.raw_tag, commit: &self.commit, content_id: &self.content_id,
+            release_sha256: &self.release_sha256 }
+    }
+}
+
+fn plan_enable(request: PlanEnable) -> i32 {
+    match plan_local_module_enable(request.request(), |lock| {
+        let record = serde_json::json!({
+            "format": "wang-offline-module-enable-plan/1",
+            "checked": true, "activated": false, "writes": false,
+            "lock": { "path": "wang.lock", "version": 5, "toml": lock },
+        });
+        let mut stdout = io::stdout().lock();
+        serde_json::to_writer(&mut stdout, &record).map_err(io::Error::other)?;
+        stdout.write_all(b"\n")?;
+        stdout.flush()
+    }) {
+        Ok(()) => 0,
+        Err(ModuleEnablePlanError::Project(diagnostics)) => {
+            eprintln!("{}", wang_core::source::render_diagnostics(&diagnostics));
+            1
+        }
+        Err(error) => {
+            let message = match error {
+                ModuleEnablePlanError::Claims => "E_STORE_MODULE_CLAIMS: exact release coordinates and transcript disagree",
+                ModuleEnablePlanError::Approval => "E_STORE_MODULE_APPROVAL: no matching verified account approval",
+                ModuleEnablePlanError::Store => "E_STORE_MODULE_CONTENT: existing private store or exact imported tree unavailable",
+                ModuleEnablePlanError::Output => "E_STORE_MODULE_OUTPUT: cannot write lock preview to stdout",
+                ModuleEnablePlanError::Project(_) => unreachable!(),
+            };
+            eprintln!("[wang] {message}; nothing enabled.");
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct TestCli {
+        #[command(subcommand)]
+        command: Command,
+    }
+
+    #[test]
+    fn enable_preview_requires_exact_transcript_before_opening_any_path() {
+        let raw_tag = "1".repeat(40);
+        let commit = "2".repeat(40);
+        let content = "3".repeat(64);
+        let bad_release = "4".repeat(64);
+        let argv = ["module", "plan-enable", "not-opened", "--alias", "example",
+            "--origin", "https://example.org/studio/mods", "--subdir", "libs/example",
+            "--module", "example", "--version", "1.2.3", "--raw-tag", &raw_tag,
+            "--commit", &commit, "--content-id", &content, "--release-sha256", &bad_release];
+        assert!(TestCli::try_parse_from(argv[..argv.len() - 2].iter().copied()).is_err());
+        let parsed = TestCli::try_parse_from(argv).unwrap();
+        let Command::PlanEnable(plan) = parsed.command else { panic!("expected plan-enable") };
+        assert!(matches!(plan_local_module_enable(plan.request(), |_| panic!("no preview may escape")),
+            Err(ModuleEnablePlanError::Claims)));
+    }
 }
 
 fn import(request: Import) -> i32 {

@@ -13,6 +13,8 @@ pub use portable_release::account_policy::{
 };
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 pub use portable_release::offline_input::{import_local_module, ModuleImportError, ModuleImportOutcome};
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub use portable_release::offline_store::{plan_local_module_enable, ModuleEnablePlan, ModuleEnablePlanError};
 mod graph;
 pub(crate) use graph::{installed_application_root, installed_source_graph, SelectedPin, Selections};
 pub(crate) mod identity_lock;

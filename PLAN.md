@@ -559,12 +559,16 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 - [ ] **E06** 审查通过的安全随机、摘要、HMAC/KDF/AEAD、签名/密钥交换、证书和密钥格式；标准向量与错误边界，不自造生产算法。
 - [ ] **E07** 日志、指标/追踪、配置参数、断言/Mock、属性测试/模糊、基准、覆盖率、分析和文档。
 - [ ] **E08** 图像/文本格式、数据管道、可组合序列、可观测并发、状态迁移和模块体积解释。窗口/GPU 不塞进编译器，独立由宿主与 wang-gui 负责。
+- [ ] **E09 ByteMsg233。** Windows 先落地第一方自带、项目显式启用的协议支持；默认不启用，不改变普通构建、打包或热更，不下载工具或隐式授予网络能力。对照 [ByteMsg233 参考提交](https://github.com/neko233-com/bytemsg233/tree/db7f9cf221cc10c3cad22632b0abbb1ba3451d0e)，沿用原生 `.bmsg.json` / `bymsg/v1`，不另造线格式。
+  - 首批按小 schema 生成受检 Wang 类型和编解码接口；固定字段 tag、包 ID、协议版本及确定性输出。业务包体不重复写握手版本；已知可跳过的未知字段按参考实现处理。按固定参考向量验证 Go 或 Rust 与 Wang 的双向字节一致，核对截断、超长、非法 wire 和未启用拒绝。
+  - 面向游戏热路径优先调用方缓冲和明确的大小／深度上限，低分配与对象池分别测量，不预宣称零分配。编解码与 Socket、自动协商、热更和资源发布独立；后续再扩展完整类型、诊断和生成工具。
 
 ### F. 官方二方库与包
 - [ ] **F01** [27 库](libraries/libraries.json)逐个核对真实独立源码、清单、版本、许可、消费和回归。先 redis/mysql/cache/guava；其余缺证据不得勾选。
 - [ ] **F02** MySQL、Redis、Kafka、PostgreSQL、ORM 优先：真实隔离服务的握手、认证、TLS、协议、池、事务/位点、超时/取消、重连和错误。
 - [ ] **F03** [其余二方库](docs/library-roadmap.md)区分通用原语与适配层，各有 VM、native、Wang 消费工程和最小依赖证据。
 - [ ] **F04** Git/tag/rev/path、传递依赖、工作区、锁及校验、离线还原、冲突可解释、升级与回滚；发布服务不进语言核心。
+  - Windows 只读 `wang module plan-enable` 提供已审批模块的 V5 锁预览；定向测试验证缺少或不匹配的发布指纹在访问项目、审批配置或共享存储之前被拒绝。不写锁、不启用模块、不联网；真实库存储上的成功预览与传递版本范围解析仍待验收。
   - **已有边界，不等于完成：** [包与依赖](docs/packages.md)已有包根清单、显式 Git 引用／本地路径、精确提交锁与传递 pin 核对；[工作区](docs/project.md#1-wangprojecttoml-工作区-implemented)的成员发现和旧版 `--all` 仍不等于按依赖构建。先验本机路径消费和只读拓扑，远端子包首次安装与自动版本求解分开留证。
   - [x] **F04 局部验收：Windows 本机同仓与成员计划。** Foshan / Windows x64 在源码 `81de1c4994a31c19e647ff93a544a1848f1e9b23` 上两项定向测试均通过：[同仓消费](crates/wang-cli/tests/internal_package_workspace.rs)的离线检查、源码运行及独立 Win64 PE 对拍，双路均输出 `42`；[成员计划](crates/wang-cli/src/workspace_plan.rs)经真实 CLI 参数解析，在隔离目录通过批次、边界和循环验证。本批退出码为 0、双流读到 EOF，自有 Job 活动进程为零。不替代远端首装、自动选版、完整 F04 或平台签收。
   - [x] **F04 局部验收：Windows 工作区变更影响计划。** Foshan / Windows x64 在 `05393aca6678232a5754ca2ef80ebedcff5d7e69` 实跑 1 项集成用例、9 次普通 CLI 调用；源码 VM 输出 `42`，既有计划格式保留，`workspace-plan --changed` 输出去重后的受影响成员及依赖批次。配置变更选择全量，越界、缺失、大小写不符、未声明嵌套成员与不识别的变更均拒绝。只给成员标签，不执行测试或授予跳过其他测试的依据。[本机证据](openspec/changes/plan-affected-workspace-tests/verification.md)；严格规范校验、完整 F04 和平台签收仍待。
