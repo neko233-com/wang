@@ -93,3 +93,17 @@ wang refactor find-usages path/to/package --file src/main.wang --at-byte 142
 不再匹配，退出 1 并返回 `report: null`，不返回部分结果。它不能替代
 跨包引用索引，也不判断将来选的替换名是否合法。可以把返回的快照摘要
 交给 `wang refactor rename --expect-snapshot`，由重命名命令检查新名称及修改后的图。
+
+### 导出补丁：交给 Agent 或人工审阅
+
+```text
+wang refactor rename-patch path/to/package --file src/main.wang --at-byte 142 --to Reload --expect-snapshot SHA --multi-file
+```
+
+使用同一次 `rename` 预览的定位、替换名和实际快照摘要。默认仍只接受一个改动文件；
+只有显式加 `--multi-file`，才按包内路径排序返回同一已检查包的多文件 unified diff。
+保留源码原始 UTF-8 与 LF／CRLF，仍只允许可直接写入 diff 头的普通相对路径
+及完整文本行（每文件最多 4,096 行）。总补丁共享 256 KiB 上限。
+整个图重查且完整补丁在内存通过后才写 stdout；快照过期、任何文件不支持或超限都
+拒绝，不返回已生成的部分。命令不写源码、不执行项目或 Git、不应用补丁；stdout
+写入故障不保证交付完整。它不扩大原语义重命名的包与符号作用域。

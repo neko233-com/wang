@@ -1,4 +1,4 @@
-//! Deterministic, read-only unified diff over one semantically checked file.
+//! Deterministic, read-only unified diff from semantically checked files.
 //! Only exact unquoted Git-compatible path labels and complete text lines
 //! are admitted; no patch consumer or workspace writer lives here.
 
@@ -11,6 +11,11 @@ const CONTEXT: usize = 3;
 pub(super) const HANDOFF: Refusal = Refusal {
     code: "E_REFACTOR_PATCH_HANDOFF",
     message: "patch handoff requires one bounded text file with an unquoted portable path and complete LF or CRLF lines",
+};
+
+pub(super) const MULTI_HANDOFF: Refusal = Refusal {
+    code: HANDOFF.code,
+    message: "multi-file patch handoff requires unquoted portable paths, complete LF or CRLF lines, and one shared patch budget",
 };
 
 struct Line<'a> {
@@ -35,7 +40,7 @@ fn lines(text: &str) -> Result<Vec<Line<'_>>, Refusal> {
 }
 
 fn push(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Refusal> {
-    if bytes.len() > MAX_PATCH_BYTES - out.len() { return Err(HANDOFF); }
+    if out.len().checked_add(bytes.len()).is_none_or(|total| total > MAX_PATCH_BYTES) { return Err(HANDOFF); }
     out.extend_from_slice(bytes);
     Ok(())
 }
@@ -46,7 +51,9 @@ fn emit_line(out: &mut Vec<u8>, prefix: u8, line: &Line<'_>) -> Result<(), Refus
     push(out, line.ending.as_bytes())
 }
 
-pub(super) fn render(file: &PlannedFile, before: &str, after: &str) -> Result<Vec<u8>, Refusal> {
+// The caller does not publish this buffer until every file, the overlay,
+// and the original snapshot pass. The byte ceiling is shared across files.
+pub(super) fn render_into(out: &mut Vec<u8>, file: &PlannedFile, before: &str, after: &str) -> Result<(), Refusal> {
     // This is narrower than the JSON preview and does not infer quoting or
     // rewrite separators. Existing edit_plan/source admission owned file
     // identity before these bytes reach the renderer.
@@ -85,32 +92,37 @@ pub(super) fn render(file: &PlannedFile, before: &str, after: &str) -> Result<Ve
         }
     }
     if hunks.is_empty() { return Err(HANDOFF); }
-    let mut out = Vec::new();
-    push(&mut out, format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n").as_bytes())?;
+    push(out, format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n").as_bytes())?;
     for (first, last) in hunks {
         let one_based = first + 1;
         let length = last - first;
-        push(&mut out, format!("@@ -{one_based},{length} +{one_based},{length} @@\n").as_bytes())?;
+        push(out, format!("@@ -{one_based},{length} +{one_based},{length} @@\n").as_bytes())?;
         let mut index = first;
         while index < last {
             if !changed[index] {
-                emit_line(&mut out, b' ', &old[index])?;
+                emit_line(out, b' ', &old[index])?;
                 index += 1;
                 continue;
             }
             let begin = index;
             while index < last && changed[index] { index += 1; }
-            for line in &old[begin..index] { emit_line(&mut out, b'-', line)?; }
-            for line in &new[begin..index] { emit_line(&mut out, b'+', line)?; }
+            for line in &old[begin..index] { emit_line(out, b'-', line)?; }
+            for line in &new[begin..index] { emit_line(out, b'+', line)?; }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::edit_plan::{plan_file, RawEdit};
+
+    fn render(file: &PlannedFile, before: &str, after: &str) -> Result<Vec<u8>, Refusal> {
+        let mut out = Vec::new();
+        render_into(&mut out, file, before, after)?;
+        Ok(out)
+    }
 
     #[test]
     fn localized_hunks_preserve_crlf_and_raw_utf8_context() {
@@ -127,6 +139,20 @@ mod tests {
             "@@ -8,4 +8,4 @@\n f\r\n g\r\n h\r\n-let Paint;\r\n+let Draw;\r\n",
         ).as_bytes());
         assert!(render(&plan, source, &overlay.replace("\r\n", "\n")).is_err());
+    }
+
+    #[test]
+    fn files_share_one_patch_byte_budget() {
+        let edit = || RawEdit { start: 0, end: 5, old: "Paint".into(), replacement: "Draw".into() };
+        let before = "Paint\n";
+        let (a, after_a) = plan_file("a.wang", before, vec![edit()]).unwrap();
+        let (b, after_b) = plan_file("b.wang", before, vec![edit()]).unwrap();
+        let a_len = render(&a, before, &after_a).unwrap().len();
+        let b_len = render(&b, before, &after_b).unwrap().len();
+        let mut out = vec![b'x'; MAX_PATCH_BYTES - a_len - b_len + 1];
+        render_into(&mut out, &a, before, &after_a).unwrap();
+        assert!(render_into(&mut out, &b, before, &after_b).is_err());
+        assert!(out.len() <= MAX_PATCH_BYTES);
     }
 
     #[test]

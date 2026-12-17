@@ -2,7 +2,7 @@ use std::{io::{self, Write}, path::PathBuf};
 
 use clap::Subcommand;
 use serde_json::json;
-use wang_core::editor::refactor::{find_usages, plan_rename, rename_patch, FORMAT, USAGES_FORMAT};
+use wang_core::editor::refactor::{find_usages, plan_rename, rename_patch, rename_patch_multi, FORMAT, USAGES_FORMAT};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -23,7 +23,7 @@ pub(crate) enum Command {
         #[arg(long)]
         expect_snapshot: Option<String>,
     },
-    /// Recheck a previewed single-file rename and emit a text patch. Never applies it.
+    /// Recheck a previewed rename and emit a text patch. One file by default; never applies it.
     RenamePatch {
         /// Explicit package root containing wang.toml.
         project: PathBuf,
@@ -39,6 +39,9 @@ pub(crate) enum Command {
         /// Required checked source snapshot SHA-256 from rename preview.
         #[arg(long)]
         expect_snapshot: String,
+        /// Permit multiple changed files in the same checked package and patch budget.
+        #[arg(long)]
+        multi_file: bool,
     },
     /// Locate one checked free-function declaration and its direct calls before renaming.
     FindUsages {
@@ -58,8 +61,13 @@ pub(crate) enum Command {
 
 pub(crate) fn run(command: Command) -> i32 {
     let (value, exit) = match command {
-        Command::RenamePatch { project, file, at_byte, replacement, expect_snapshot } => {
-            return match rename_patch(&project, &file, at_byte, &replacement, &expect_snapshot) {
+        Command::RenamePatch { project, file, at_byte, replacement, expect_snapshot, multi_file } => {
+            let checked = if multi_file {
+                rename_patch_multi(&project, &file, at_byte, &replacement, &expect_snapshot)
+            } else {
+                rename_patch(&project, &file, at_byte, &replacement, &expect_snapshot)
+            };
+            return match checked {
                 Ok(patch) => {
                     let mut out = io::stdout().lock();
                     if out.write_all(&patch).and_then(|()| out.flush()).is_ok() { 0 } else {

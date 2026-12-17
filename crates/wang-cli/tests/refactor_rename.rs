@@ -25,7 +25,7 @@ const OTHER: &str = "fn Refresh() -> int32 { return 8; }\r\n";
 struct Fixture(PathBuf);
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for relative in ["wang.toml", "main.wang", "util.wang", "other.wang"] {
+        for relative in ["wang.toml", "main.wang", "util.wang", "a_util.wang", "other.wang"] {
             let _ = fs::remove_file(self.0.join(relative));
         }
         let _ = fs::remove_dir(&self.0);
@@ -37,6 +37,12 @@ fn run(fixture: &Fixture, from: &str, offset: usize, name: &str, pin: Option<&st
 }
 
 fn run_rename(fixture: &Fixture, verb: &str, from: &str, offset: usize, name: &str, pin: Option<&str>) -> Capture {
+    run_rename_mode(fixture, verb, from, offset, name, pin, false)
+}
+
+fn run_rename_mode(
+    fixture: &Fixture, verb: &str, from: &str, offset: usize, name: &str, pin: Option<&str>, multi_file: bool,
+) -> Capture {
     // The Windows Job helper takes an argument tail. All fixture arguments
     // are exact safe ASCII words (file/name/digest), never arbitrary paths.
     let safe_word = |word: &str| !word.is_empty() && word.bytes().all(|byte|
@@ -45,6 +51,10 @@ fn run_rename(fixture: &Fixture, verb: &str, from: &str, offset: usize, name: &s
     assert!(safe_word(from) && safe_word(name) && pin.is_none_or(safe_word));
     assert!(matches!(verb, "rename" | "rename-patch"));
     let mut tail = format!("refactor {verb} . --file {from} --at-byte {offset} --to {name}");
+    if multi_file {
+        assert_eq!(verb, "rename-patch");
+        tail.push_str(" --multi-file");
+    }
     if let Some(pin) = pin {
         tail.push_str(" --expect-snapshot ");
         tail.push_str(pin);
@@ -187,18 +197,59 @@ fn checked_rename_patch_hands_off_exact_bytes_without_touching_sources() {
     assert!(stale.stderr.starts_with(b"E_REFACTOR_STALE:"));
     assert_eq!(fs::read(fixture.0.join("main.wang")).unwrap(), changed.as_bytes());
 
-    for (path, source) in [("main.wang", MAIN), ("util.wang", UTIL), ("other.wang", OTHER)] {
+    // The imported file's name sorts before the entry file, independent of
+    // load order. The other file deliberately defines the same name.
+    let main = MAIN.replacen("util.wang", "a_util.wang", 1);
+    let original = [("wang.toml", MANIFEST), ("main.wang", main.as_str()), ("a_util.wang", UTIL), ("other.wang", OTHER)];
+    for (path, source) in original {
         fs::write(fixture.0.join(path), source).unwrap();
     }
-    let pos = MAIN.find("logic.Refresh").unwrap() + "logic.".len();
+    let pos = main.find("logic.Refresh").unwrap() + "logic.".len();
     let preview = parse(run(&fixture, "main.wang", pos, "Reload", None), 0);
     let pin = preview["plan"]["snapshot_sha256"].as_str().unwrap();
+
     let refused = run_rename(&fixture, "rename-patch", "main.wang", pos, "Reload", Some(pin));
     assert!(refused.issues.is_empty());
     assert_eq!(refused.status.and_then(|status| status.code()), Some(1));
     assert!(refused.stdout.is_empty());
     assert!(refused.stderr.starts_with(b"E_REFACTOR_PATCH_HANDOFF:"));
-    for (path, source) in [("wang.toml", MANIFEST), ("main.wang", MAIN), ("util.wang", UTIL), ("other.wang", OTHER)] {
+
+    let multi = run_rename_mode(&fixture, "rename-patch", "main.wang", pos, "Reload", Some(pin), true);
+    assert!(multi.issues.is_empty());
+    assert_eq!(multi.status.and_then(|status| status.code()), Some(0));
+    assert!(multi.stderr.is_empty());
+    assert_eq!(multi.stdout, concat!(
+        "diff --git a/a_util.wang b/a_util.wang\n--- a/a_util.wang\n+++ b/a_util.wang\n",
+        "@@ -1,2 +1,2 @@\n",
+        "-fn Refresh() -> int32 { return 7; }\r\n-fn again() -> int32 { return Refresh(); }\r\n",
+        "+fn Reload() -> int32 { return 7; }\r\n+fn again() -> int32 { return Reload(); }\r\n",
+        "diff --git a/main.wang b/main.wang\n--- a/main.wang\n+++ b/main.wang\n",
+        "@@ -1,4 +1,4 @@\n import \"a_util.wang\" as logic;\r\n import \"other.wang\" as other;\r\n",
+        " // 🌱 Refresh is not a use\r\n",
+        "-fn main() { let label = \"é🌱 Refresh\"; Io.Println(logic.Refresh() + other.Refresh()); }\r\n",
+        "+fn main() { let label = \"é🌱 Refresh\"; Io.Println(logic.Reload() + other.Refresh()); }\r\n",
+    ).as_bytes());
+    for (path, source) in original {
         assert_eq!(fs::read(fixture.0.join(path)).unwrap(), source.as_bytes());
     }
+
+    // The second changed file still checks and receives a fresh preview. Its
+    // missing final CRLF makes the patch unsupported, not stale; no bytes
+    // from the first already rendered file may reach stdout.
+    let no_final_crlf = main.strip_suffix("\r\n").unwrap();
+    fs::write(fixture.0.join("main.wang"), no_final_crlf).unwrap();
+    let fresh = parse(run(&fixture, "main.wang", pos, "Reload", None), 0);
+    let fresh_pin = fresh["plan"]["snapshot_sha256"].as_str().unwrap();
+    assert_ne!(fresh_pin, pin);
+    assert_eq!(fresh["plan"]["files"].as_array().unwrap().len(), 2);
+    let late = run_rename_mode(&fixture, "rename-patch", "main.wang", pos, "Reload", Some(fresh_pin), true);
+    assert!(late.issues.is_empty());
+    assert_eq!(late.status.and_then(|status| status.code()), Some(1));
+    assert!(late.stdout.is_empty());
+    assert!(late.stderr.starts_with(b"E_REFACTOR_PATCH_HANDOFF:"));
+    for (path, source) in original {
+        let expected = if path == "main.wang" { no_final_crlf } else { source };
+        assert_eq!(fs::read(fixture.0.join(path)).unwrap(), expected.as_bytes());
+    }
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 4);
 }

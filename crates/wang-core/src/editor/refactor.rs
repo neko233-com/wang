@@ -422,12 +422,19 @@ pub fn find_usages(
     })
 }
 
+#[derive(Clone, Copy)]
+enum PatchMode {
+    Preview,
+    Single,
+    Multi,
+}
+
 /// Plan but do not apply one symbol rename in the exact checked source graph.
 /// The caller owns a trusted local package with no concurrent redirection.
 pub fn plan_rename(
     project: &Path, file: &str, offset: usize, replacement: &str, expected: Option<&str>,
 ) -> Result<RenamePlan, Refusal> {
-    prepare_rename(project, file, offset, replacement, expected, false).map(|(plan, _)| plan)
+    prepare_rename(project, file, offset, replacement, expected, PatchMode::Preview).map(|(plan, _)| plan)
 }
 
 /// Rebuild one previously previewed semantic rename and hand it off as a
@@ -437,18 +444,33 @@ pub fn plan_rename(
 pub fn rename_patch(
     project: &Path, file: &str, offset: usize, replacement: &str, expected: &str,
 ) -> Result<Vec<u8>, Refusal> {
+    checked_rename_patch(project, file, offset, replacement, expected, PatchMode::Single)
+}
+
+/// Export one checked local rename as a deterministic, bounded multi-file
+/// text patch. The same snapshot and symbol proof apply; no file is edited.
+pub fn rename_patch_multi(
+    project: &Path, file: &str, offset: usize, replacement: &str, expected: &str,
+) -> Result<Vec<u8>, Refusal> {
+    checked_rename_patch(project, file, offset, replacement, expected, PatchMode::Multi)
+        .map_err(|error| if error.code == patch::HANDOFF.code { patch::MULTI_HANDOFF } else { error })
+}
+
+fn checked_rename_patch(
+    project: &Path, file: &str, offset: usize, replacement: &str, expected: &str, mode: PatchMode,
+) -> Result<Vec<u8>, Refusal> {
     if expected.len() != 64
         || !expected.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     {
         return Err(STALE);
     }
-    prepare_rename(project, file, offset, replacement, Some(expected), true)?
+    prepare_rename(project, file, offset, replacement, Some(expected), mode)?
         .1.ok_or(patch::HANDOFF)
 }
 
 fn prepare_rename(
     project: &Path, file: &str, offset: usize, replacement: &str, expected: Option<&str>,
-    handoff: bool,
+    mode: PatchMode,
 ) -> Result<(RenamePlan, Option<Vec<u8>>), Refusal> {
     if path_label(Path::new(file)).as_deref() != Some(file) { return Err(INPUT); }
     if !validate_name(replacement) { return Err(NAME); }
@@ -473,16 +495,22 @@ fn prepare_rename(
         let site = symbol.captured.get(id).ok_or(SCOPE)?;
         edits.entry(site.module).or_default().push(edit(site.token));
     }
-    if handoff && edits.len() != 1 { return Err(patch::HANDOFF); }
+    if matches!(mode, PatchMode::Single) && edits.len() != 1 { return Err(patch::HANDOFF); }
+    let mut edits = edits.into_iter().collect::<Vec<_>>();
+    if matches!(mode, PatchMode::Multi) {
+        edits.sort_unstable_by(|(a, _), (b, _)| base.names[*a].cmp(&base.names[*b]));
+    }
     let mut overlay = modules.clone();
     let mut files = Vec::new();
-    let mut rendered = None;
+    let mut rendered = (!matches!(mode, PatchMode::Preview)).then(Vec::new);
     let mut bytes: usize = modules.iter().map(|module| module.source.text.len()).sum();
     for (id, source_edits) in edits {
         let (file, replaced) = plan_file(&base.names[id], &modules[id].source.text, source_edits).map_err(|_| BOUNDS)?;
         bytes = (bytes - modules[id].source.text.len()).checked_add(replaced.len()).ok_or(BOUNDS)?;
         if bytes > loader::REFACTOR_INPUT_BYTES { return Err(BOUNDS); }
-        if handoff { rendered = Some(patch::render(&file, &modules[id].source.text, &replaced)?); }
+        if let Some(out) = &mut rendered {
+            patch::render_into(out, &file, &modules[id].source.text, &replaced)?;
+        }
         let source = SourceFile::new(modules[id].source.path.clone(), replaced);
         let (ast, diagnostics) = parser::parse_file(source.clone());
         if has_errors(&diagnostics) { return Err(PATCH); }

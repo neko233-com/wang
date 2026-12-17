@@ -588,6 +588,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 ### G. 工具与实际应用
 - [ ] **G01** CLI 脚手架/脚本/任务/钩子、工程诊断、增量、可复现构建、清单、依赖图和版本。
 - [ ] **G02** 单一格式化标准、跨工作区 LSP、补全/重构/调试/测试/覆盖/分析；同步 Rider/IntelliJ、VS Code、OpenIDEA、TS API。
+  - [x] **G02 局部：只读多文件重命名补丁。** Windows 1 项定向集成测试运行 8 次真实 CLI：默认单文件行为保持，显式多文件补丁按路径稳定输出 617 字节；第二文件不符合条件时 stdout 为空。源码不改写，不算跨包重构、应用补丁或完整 G02 签收。
   - [x] **Agent CLI 先验语义重命名。** Foshan / Windows x64 的[真实 CLI 小样](crates/wang-cli/tests/refactor_rename.rs)验收了 `wang refactor rename <project> --file path.wang --at-byte N --to NAME` 的只读 `wang-refactor-rename/1` JSON 预览。只在一个普通本地包的文件导入闭包内解析已检查的自由函数和直接调用；覆盖跨文件别名、不同绑定的同名符号、UTF-8/CRLF 字节区间、旧文本与哈希，拒绝冲突、不完整引用、越界和过期快照。对内存叠加复检，始终不写文件；未验收跨包重命名、方法、泛型、函数值、反射、公开 API 迁移或应用编辑。
   - [x] **Agent CLI 查找受检引用。** Foshan / Windows x64 的[真实 CLI 小样](crates/wang-cli/tests/refactor_usages.rs)验收了 `wang refactor find-usages` 的只读 `wang-refactor-usages/1` 报告。同一个普通本地包内，从自由函数声明或受检直接调用查询，得到相同的声明、UTF-8 字节区间和快照摘要；该摘要可交给重命名预览复验。过期快照或无法绑定的泛型调用拒绝，不提供部分结果，不写工作区。不覆盖跨包、方法、动态调用或应用编辑。
   - [ ] **按实际收益扩展。** 在现有引用查询和重命名预览之外，显式应用另行验收，须重验全部相关输入和旧字节，限授权文件，冲突或失败保留原内容。先验这条工作流，再按使用频率补签名变更、提取函数等，不复制 IDE 菜单或另造一套语言服务。
