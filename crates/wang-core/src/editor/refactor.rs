@@ -18,6 +18,8 @@ use crate::{
     Type,
 };
 
+mod patch;
+
 const MAX_EDITS: usize = 2048;
 const MAX_NAME_BYTES: usize = 128;
 pub const FORMAT: &str = "wang-refactor-rename/1";
@@ -425,6 +427,29 @@ pub fn find_usages(
 pub fn plan_rename(
     project: &Path, file: &str, offset: usize, replacement: &str, expected: Option<&str>,
 ) -> Result<RenamePlan, Refusal> {
+    prepare_rename(project, file, offset, replacement, expected, false).map(|(plan, _)| plan)
+}
+
+/// Rebuild one previously previewed semantic rename and hand it off as a
+/// bounded text diff. This never applies the result or authorizes external
+/// application later. Reuse the exact selector and replacement reviewed in
+/// the preview; the required fingerprint identifies the original snapshot.
+pub fn rename_patch(
+    project: &Path, file: &str, offset: usize, replacement: &str, expected: &str,
+) -> Result<Vec<u8>, Refusal> {
+    if expected.len() != 64
+        || !expected.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(STALE);
+    }
+    prepare_rename(project, file, offset, replacement, Some(expected), true)?
+        .1.ok_or(patch::HANDOFF)
+}
+
+fn prepare_rename(
+    project: &Path, file: &str, offset: usize, replacement: &str, expected: Option<&str>,
+    handoff: bool,
+) -> Result<(RenamePlan, Option<Vec<u8>>), Refusal> {
     if path_label(Path::new(file)).as_deref() != Some(file) { return Err(INPUT); }
     if !validate_name(replacement) { return Err(NAME); }
     let (root, base) = open_snapshot(project, expected)?;
@@ -448,13 +473,16 @@ pub fn plan_rename(
         let site = symbol.captured.get(id).ok_or(SCOPE)?;
         edits.entry(site.module).or_default().push(edit(site.token));
     }
+    if handoff && edits.len() != 1 { return Err(patch::HANDOFF); }
     let mut overlay = modules.clone();
     let mut files = Vec::new();
+    let mut rendered = None;
     let mut bytes: usize = modules.iter().map(|module| module.source.text.len()).sum();
     for (id, source_edits) in edits {
         let (file, replaced) = plan_file(&base.names[id], &modules[id].source.text, source_edits).map_err(|_| BOUNDS)?;
         bytes = (bytes - modules[id].source.text.len()).checked_add(replaced.len()).ok_or(BOUNDS)?;
         if bytes > loader::REFACTOR_INPUT_BYTES { return Err(BOUNDS); }
+        if handoff { rendered = Some(patch::render(&file, &modules[id].source.text, &replaced)?); }
         let source = SourceFile::new(modules[id].source.path.clone(), replaced);
         let (ast, diagnostics) = parser::parse_file(source.clone());
         if has_errors(&diagnostics) { return Err(PATCH); }
@@ -475,10 +503,10 @@ pub fn plan_rename(
     ensure_current(project, &root, &base)?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let inputs = snapshot_inputs(&base);
-    Ok(RenamePlan {
+    Ok((RenamePlan {
         scope: LOCAL_SCOPE,
         snapshot_sha256: base.sha, inputs, declaration_file: base.names[owner].clone(),
         declaration_start: token.start as usize, declaration_end: token.end as usize,
         old: name.to_owned(), replacement: replacement.to_owned(), files,
-    })
+    }, rendered))
 }

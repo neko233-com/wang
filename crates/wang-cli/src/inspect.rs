@@ -243,6 +243,13 @@ pub fn query(input: Input, view: View) {
     }
 }
 
+pub(super) fn query_member_check(result: Result<wang_core::driver::Build, Vec<Diagnostic>>, ownership: bool) {
+    let result = result.and_then(|build| check_result(&build.program, ownership));
+    let failed = result.is_err();
+    output(document(CHECK_FORMAT, result), true);
+    if failed { std::process::exit(1); }
+}
+
 fn document(format: &str, result: Result<Value, Vec<Diagnostic>>) -> Value {
     match result {
         Ok(mut value) => {

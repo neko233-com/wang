@@ -39,7 +39,7 @@ pub fn prepare_member_tests(
     let mut count = 0;
     for file in filter_test_group(selected, group)? {
         let project = workspace.project(&file.path);
-        let loaded = crate::loader::load_member_test(&project, profile, &workspace)
+        let loaded = crate::loader::load_explicit_workspace_member(&project, profile, &workspace)
             .map_err(|errors| render_diagnostics(&errors))?;
         let build = driver::check_loaded(&project, profile, loaded)
             .map_err(|errors| render_diagnostics(&errors))?;
@@ -64,16 +64,7 @@ pub fn prepare_member_tests(
     if workspace.test_files()?.into_iter().map(|file| file.file).ne(original) {
         return Err(STALE.into());
     }
-    for file in &checked {
-        for module in &file.build.program.modules {
-            let path = &module.source.path;
-            if path.starts_with("<wang-stdlib>") { continue; } // embedded stock bytes, never a file
-            workspace.validate_source(&module.package_root, path, path)?;
-            let current = crate::loader::read_refactor_text(path, module.source.text.len())
-                .map_err(|_| STALE)?;
-            if current.as_bytes() != module.source.text.as_bytes() { return Err(STALE.into()); }
-        }
-    }
+    for file in &checked { workspace.require_current_sources(&file.build)?; }
     Ok(PreparedMemberTests(checked))
 }
 

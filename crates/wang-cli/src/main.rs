@@ -106,6 +106,9 @@ enum Command {
         /// Check every member of the surrounding `wang.project.toml` workspace.
         #[arg(long)]
         all: bool,
+        /// Check the entry of one exact declared member of PATH (local only; "." selects the root member).
+        #[arg(long, conflicts_with_all = ["all", "session"])]
+        workspace_member: Option<String>,
         /// Select a named `[modules.profiles]` entry for module gating.
         #[arg(long)]
         profile: Option<String>,
@@ -523,7 +526,15 @@ fn main() {
         Command::Run { path, watch, args, profile, error_format } => {
             cmd_run(&path, watch, args, profile.as_deref(), &error_format)
         }
-        Command::Check { path, all, profile, error_format, ownership, json, session } => {
+        Command::Check { path, all, workspace_member, profile, error_format, ownership, json, session } => {
+            if let Some(member) = workspace_member {
+                let result = cmd_check_member(&path, &member, profile.as_deref(), &error_format, ownership, json);
+                if let Err(message) = result {
+                    eprintln!("{message}");
+                    exit(1);
+                }
+                return;
+            }
             if session {
                 let input = inspect::Input { path, profile, json };
                 if all {
@@ -1637,6 +1648,27 @@ fn cmd_check(
     }
 }
 
+fn cmd_check_member(
+    root: &Path, member: &str, profile: Option<&str>, error_format: &str, ownership: bool, json: bool,
+) -> Result<(), String> {
+    let build = wang_core::driver::check_workspace_member(root, member, profile);
+    if json {
+        inspect::query_member_check(build, ownership);
+        return Ok(());
+    }
+    let result = build.map_err(|diagnostics| CheckFailure::Checked {
+        diagnostics, summary: "check failed".to_owned(),
+    }).and_then(|build| report_check(&build, ownership));
+    if error_format == "json" {
+        if let Err(failure) = result {
+            failure.emit_jsonl(None);
+            exit(1);
+        }
+        return Ok(());
+    }
+    result.map_err(|failure| failure.emit_with_summary(error_format))
+}
+
 fn check_one(
     path: &Path,
     module_profile: Option<&str>,
@@ -1648,6 +1680,10 @@ fn check_one(
         diagnostics,
         summary: "check failed".to_string(),
     })?;
+    report_check(&build, ownership)
+}
+
+fn report_check(build: &Build, ownership: bool) -> Result<(), CheckFailure> {
     println!(
         "ok: {} module(s), {} function(s), {} struct(s)",
         build.program.modules.len(),
