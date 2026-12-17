@@ -1,5 +1,5 @@
 //! Bounded adapter for the canonical ByteMsg233 native JSON schema.
-//! First slice: exactly one top-level message with bool/int32/uint32, UTF-8 string, and bytes fields.
+//! First slice: exactly one top-level message with boolean, 32-/64-bit integers, fixed32/fixed64 floats, UTF-8 string, and bytes fields.
 //! Compatibility source: neko233-com/bytemsg233 @ db7f9cf221cc10c3cad22632b0abbb1ba3451d0e.
 //! Uses Wang's canonical varint decoder; overlong encodings are refused.
 use serde::{de::{self, MapAccess, Visitor}, Deserialize, Deserializer};
@@ -43,20 +43,24 @@ impl<'de> Deserialize<'de> for Json {
 }
 
 #[derive(Clone, Copy)]
-enum Kind { Bool, Signed, Unsigned, Text, Bytes }
+enum Kind { Bool, Signed, Unsigned, Signed64, Unsigned64, Float32, Float64, Text, Bytes }
 
 impl Kind {
     fn parse(name: String) -> Result<Self, &'static str> {
         match name.as_str() {
             "bool" => Ok(Self::Bool), "int32" => Ok(Self::Signed), "uint32" => Ok(Self::Unsigned),
+            "int64" => Ok(Self::Signed64), "uint64" => Ok(Self::Unsigned64),
+            "float32" => Ok(Self::Float32), "float64" => Ok(Self::Float64),
             "string" => Ok(Self::Text), "bytes" => Ok(Self::Bytes),
-            _ => Err("ByteMsg233 supports only bool, int32, uint32, UTF-8 string and bytes here"),
+            _ => Err("unsupported ByteMsg233 type (expected bool, 32- or 64-bit ints/floats, string or bytes)"),
         }
     }
 
     fn ty(self) -> &'static str {
         match self {
             Self::Bool => "bool", Self::Signed => "int32", Self::Unsigned => "uint32",
+            Self::Signed64 => "int64", Self::Unsigned64 => "uint64",
+            Self::Float32 => "float32", Self::Float64 => "float64",
             Self::Text => "string", Self::Bytes => "bytes",
         }
     }
@@ -64,11 +68,15 @@ impl Kind {
     fn zero(self) -> &'static str {
         match self {
             Self::Bool => "false", Self::Text => "\"\"",
-            Self::Bytes => "Bytes.New(0)", _ => "0",
+            Self::Bytes => "Bytes.New(0)", Self::Float32 | Self::Float64 => "0.0", _ => "0",
         }
     }
 
     fn is_delimited(self) -> bool { matches!(self, Self::Text | Self::Bytes) }
+
+    fn fixed(self) -> Option<(u64, u8)> {
+        match self { Self::Float32 => Some((5, 4)), Self::Float64 => Some((1, 8)), _ => None }
+    }
 }
 
 struct Field { name: String, kind: Kind, tag: u64 }
@@ -170,8 +178,9 @@ fn scalar_write(kind: Kind, field: &str) -> (String, String) {
     match kind {
         Kind::Bool => ("1 as uint64".to_owned(), field.to_owned()),
         Kind::Signed => (format!("bmsg_zigzag({field})"), format!("{field} != 0")),
-        Kind::Unsigned => (format!("{field} as uint64"), format!("{field} != 0")),
-        Kind::Text | Kind::Bytes => unreachable!("length-delimited field"),
+        Kind::Unsigned | Kind::Unsigned64 => (format!("{field} as uint64"), format!("{field} != 0")),
+        Kind::Signed64 | Kind::Float32 | Kind::Float64 | Kind::Text | Kind::Bytes =>
+            unreachable!("separately lowered field"),
     }
 }
 
@@ -189,6 +198,11 @@ fn generate_append(out: &mut String, name: &str, fields: &[Field]) {
                 writeln!(out, "    let bmsg_input_{i} = {field};").unwrap();
             }
             writeln!(out, "    let bmsg_len_{i} = bmsg_input_{i}.Len();\n    if (bmsg_len_{i} > 16384) {{ return -1; }}\n    if (bmsg_len_{i} != 0) {{ size += bmsg_width({} as uint64) + bmsg_width(bmsg_len_{i} as uint64) + bmsg_len_{i}; }}", f.tag * 8 + 2).unwrap();
+        } else if let Some((wire, width)) = f.kind.fixed() {
+            let (bits, sign) = if width == 4 { (32, 2147483648u64) } else { (64, 9223372036854775808) };
+            writeln!(out, "    let bmsg_bits_{i} = Math.Float{bits}ToBits({field});\n    if (bmsg_nan{bits}(bmsg_bits_{i})) {{ return -1; }}\n    let bmsg_emit_{i} = bmsg_bits_{i} != 0 && bmsg_bits_{i} != {sign};\n    if (bmsg_emit_{i}) {{ size += bmsg_width({} as uint64) + {width}; }}", f.tag * 8 + wire).unwrap();
+        } else if matches!(f.kind, Kind::Signed64) {
+            writeln!(out, "    if ({field} != 0) {{ size += bmsg_width({} as uint64) + bmsg_zigzag64_width({field}); }}", f.tag * 8).unwrap();
         } else {
             let (raw, test) = scalar_write(f.kind, &field);
             writeln!(out, "    if ({test}) {{ size += bmsg_width({} as uint64) + bmsg_width({raw}); }}", f.tag * 8).unwrap();
@@ -208,6 +222,13 @@ fn generate_append(out: &mut String, name: &str, fields: &[Field]) {
         if f.kind.is_delimited() {
             let storage = if matches!(f.kind, Kind::Bytes) { "owned" } else { "input" };
             writeln!(out, "    if (bmsg_len_{i} != 0) {{\n        pos += binary.put_uvarint(data, pos, {} as uint64);\n        pos += binary.put_uvarint(data, pos, bmsg_len_{i} as uint64);\n        bmsg_store_payload(data, pos, bmsg_{storage}_{i});\n        pos += bmsg_len_{i};\n    }}", f.tag * 8 + 2).unwrap();
+        } else if let Some((wire, width)) = f.kind.fixed() {
+            let store = if width == 4 { format!("binary.write_le(data, pos, 4, bmsg_bits_{i} as int64)") }
+                else { format!("binary.write_uint64_le(data, pos, bmsg_bits_{i})") };
+            writeln!(out, "    if (bmsg_emit_{i}) {{\n        pos += binary.put_uvarint(data, pos, {} as uint64);\n        {store};\n        pos += {width};\n    }}", f.tag * 8 + wire).unwrap();
+        } else if matches!(f.kind, Kind::Signed64) {
+            let field = format!("value.v_{}", f.name);
+            writeln!(out, "    if ({field} != 0) {{\n        pos += binary.put_uvarint(data, pos, {} as uint64);\n        pos += binary.put_varint(data, pos, {field});\n    }}", f.tag * 8).unwrap();
         } else {
             let field = format!("value.v_{}", f.name);
             let (raw, test) = scalar_write(f.kind, &field);
@@ -243,11 +264,19 @@ fn generate(schema: Schema) -> String {
             }
             continue;
         }
+        if let Some((wire, width)) = f.kind.fixed() {
+            let (bits, reader) = if width == 4 { (32, "binary.read_le(data, pos, 4) as uint32") }
+                else { (64, "binary.read_uint64_le(data, pos)") };
+            writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != {wire} || stop - pos < {width}) {{ return bad_message(); }}\n            let raw = {reader};\n            if (bmsg_nan{bits}(raw)) {{ return bad_message(); }}\n            value.v_{} = Math.Float{bits}FromBits(raw);\n            pos += {width};", f.tag, f.name).unwrap();
+            continue;
+        }
         let (reader, limit, result) = match f.kind {
             Kind::Bool => ("read_uvarint_window", "", "item.value != 0"),
             Kind::Signed => ("read_varint_window", " || item.value < -2147483648 || item.value > 2147483647", "item.value as int32"),
             Kind::Unsigned => ("read_uvarint_window", " || item.value > 4294967295", "item.value as uint32"),
-            Kind::Text | Kind::Bytes => unreachable!("length-delimited field"),
+            Kind::Signed64 => ("read_varint_window", "", "item.value"),
+            Kind::Unsigned64 => ("read_uvarint_window", "", "item.value"),
+            Kind::Float32 | Kind::Float64 | Kind::Text | Kind::Bytes => unreachable!("separately lowered field"),
         };
         writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != 0) {{ return bad_message(); }}\n            let item = binary.{reader}(data, pos, stop - pos);\n            if (!item.ok{limit}) {{ return bad_message(); }}\n            pos += item.size;\n            value.v_{} = {result};", f.tag, f.name).unwrap();
     }

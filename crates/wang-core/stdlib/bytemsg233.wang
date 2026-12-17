@@ -1,8 +1,10 @@
 // ByteMsg233 bymsg/v1 primitives used by generated Wang modules.
 import binary;
 
-// Generated callers use only exact field headers and 32-bit values.
 fn bmsg_width(value: uint64) -> int32 {
+    // Any set unsigned bit 63 needs exactly ten bytes. The remaining
+    // values fit signed division without narrowing the actual wire bits.
+    if (value > 9223372036854775807) { return 10; }
     var rest = value as int64;
     var size: int32 = 1;
     while (rest >= 128) {
@@ -16,6 +18,22 @@ fn bmsg_zigzag(value: int32) -> uint64 {
     let signed = value as int64;
     if (signed < 0) { return ((-signed) * 2 - 1) as uint64; }
     return (signed * 2) as uint64;
+}
+
+fn bmsg_zigzag64_width(value: int64) -> int32 {
+    if (value < -4611686018427387904 || value >= 4611686018427387904) { return 10; }
+    if (value < 0) { return bmsg_width((-(value + 1) * 2 + 1) as uint64); }
+    return bmsg_width((value * 2) as uint64);
+}
+
+// Wang's Math conversion canonicalizes NaNs. Do not silently change a
+// ByteMsg233 wire payload: refuse NaN before encoding or floating decode.
+fn bmsg_nan32(bits: uint32) -> bool {
+    return (bits > 2139095040 && bits < 2147483648) || bits > 4286578688;
+}
+
+fn bmsg_nan64(bits: uint64) -> bool {
+    return (bits > 9218868437227405312 && bits < 9223372036854775808) || bits > 18442240474082181120;
 }
 
 // Callers first prove bounded windows. Always produce an owned snapshot.
