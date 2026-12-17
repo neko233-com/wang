@@ -127,9 +127,9 @@ fn resolve_with_mode(
 
     // Compare the raw declaration, not the normalized origin used in IDs.
     // No optional row can replace the mandatory declaring lock above.
-    if graph::select(application, name, declared)?
-        .is_some_and(|row| row.commit.as_ref() != Some(commit))
-    {
+    let application_pin = graph::select(application, name, declared)?;
+    graph::check_reference(name, application_pin, dependency)?;
+    if application_pin.is_some_and(|row| row.commit.as_ref() != Some(commit)) {
         return Err(graph::conflict(name));
     }
 
