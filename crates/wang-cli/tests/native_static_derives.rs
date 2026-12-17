@@ -182,3 +182,80 @@ fn main() {}
     assert!(stderr.contains("E_DERIVE_ARGUMENT"));
     assert!(stderr.contains("E_DERIVE_COLLISION"));
 }
+
+#[test]
+fn win64_native_equals_derives_readonly_utf8_fields_only() {
+    let fixture = Fixture(support::exclusive_temp_dir("win64-string-equals"));
+    fs::write(fixture.0.join("wang.toml"),
+        "[package]\nname = \"derive-probe\"\nentry = \"main.wang\"\n[modules]\nallow = [\"Io\"]\n").unwrap();
+    let path = fixture.0.join("main.wang");
+    fs::write(&path, r#"
+@Equals
+class ActorKey {
+    readonly Label: string;
+    Kind: int32;
+}
+@Equals
+class Manual {
+    // A matching handwritten method wins even if automatic generation would reject its field.
+    Label: string;
+    fn Equals(other: Manual) -> bool { return false; }
+}
+fn main() {
+    let left = new ActorKey { Label: "星\0海", Kind: 7 };
+    let same = new ActorKey { Label: "星\0海", Kind: 7 };
+    let afterNul = new ActorKey { Label: "星\0湖", Kind: 7 };
+    let prefix = new ActorKey { Label: "星", Kind: 7 };
+    let otherKind = new ActorKey { Label: "星\0海", Kind: 8 };
+    let m1 = new Manual { Label: "manual" };
+    let m2 = new Manual { Label: "manual" };
+    Io.Println(left.Equals(same));
+    Io.Println(left.Equals(afterNul));
+    Io.Println(left.Equals(prefix));
+    Io.Println(left.Equals(otherKind));
+    Io.Println(m1.Equals(m2));
+}
+"#).unwrap();
+
+    let built = fixture.cli("build-bin . --backend native --mode server --no-plugins -o out");
+    assert_eq!(built.status.and_then(|s| s.code()), Some(0),
+        "{}", String::from_utf8_lossy(&built.stderr));
+    let exe = fixture.0.join("out").join("derive-probe.exe");
+    let original = fs::read(&exe).unwrap();
+    assert_eq!(&original[..2], b"MZ");
+    let run = fixture.run(&exe, "");
+    assert_eq!(run.status.and_then(|s| s.code()), Some(0));
+    assert!(run.stderr.is_empty());
+    assert_eq!(run.stdout, b"true\nfalse\nfalse\nfalse\nfalse\n");
+
+    fs::write(&path, r#"
+@Equals
+class MutableText { Label: string; }
+@Equals
+class OptionalText { readonly Label: Option<string>; }
+@Equals
+class Referenced { readonly Other: MutableText; }
+@ToString(type = json)
+class NotJsonText { readonly Label: string; }
+@Equals(true)
+class WrongArgument { Value: bool; }
+@Equals
+@Equals
+class Duplicate { Value: bool; }
+@Equals
+class WrongSignature {
+    readonly Label: string;
+    fn Equals(var other: WrongSignature) -> bool { return true; }
+}
+fn main() {}
+"#).unwrap();
+    let rejected = fixture.cli("build-bin . --backend native --mode server --no-plugins -o refused");
+    assert_eq!(rejected.status.and_then(|s| s.code()), Some(1));
+    assert!(rejected.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert_eq!(stderr.matches("E_DERIVE_FIELD").count(), 4, "{stderr}");
+    assert_eq!(stderr.matches("E_DERIVE_ARGUMENT").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("E_DERIVE_COLLISION").count(), 2, "{stderr}");
+    assert!(!fixture.0.join("refused").exists());
+    assert_eq!(fs::read(exe).unwrap(), original);
+}

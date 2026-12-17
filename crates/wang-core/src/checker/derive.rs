@@ -87,12 +87,16 @@ fn literal_name(name: &str) -> bool {
         && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
-fn scalar_fields(decl: &StructDecl) -> bool {
+fn supported_fields(decl: &StructDecl, kind: Kind) -> bool {
     let mut names = BTreeSet::new();
     !decl.fields.is_empty() && decl.fields.len() <= MAX_FIELDS && decl.fields.iter().all(|field|
         literal_name(&field.name) && names.insert(field.name.as_str())
-        && plain_name(&field.ty).and_then(Type::from_name)
-            .is_some_and(|ty| matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_))))
+        && plain_name(&field.ty).and_then(Type::from_name).is_some_and(|ty| match ty {
+            Type::Bool | Type::Int(_) | Type::UInt(_) => true,
+            // Never admit text to formatting, default or the custom selector.
+            Type::Str => matches!(kind, Kind::Equals) && field.readonly,
+            _ => false,
+        }))
 }
 
 fn same_signature(method: &FnDecl, decl: &StructDecl, kind: Kind) -> bool {
@@ -186,7 +190,7 @@ fn default_field(field: &crate::ast::FieldDecl, span: Span) -> Option<Expr> {
 }
 
 fn generate_factory(decl: &StructDecl, span: Span) -> Option<FnDecl> {
-    if !scalar_fields(decl) { return None; }
+    if !supported_fields(decl, Kind::Default) { return None; }
     let fields = decl.fields.iter().map(|field| Some((field.name.clone(), default_field(field, span)?)))
         .collect::<Option<Vec<_>>>()?;
     let value = expression(ExprKind::StructLit {
@@ -331,9 +335,13 @@ pub(super) fn expand(
                     diagnostics.push(error(annotation, COLLISION, "derived method name is already a field"));
                     continue;
                 }
-                if !scalar_fields(decl) {
-                    diagnostics.push(error(annotation, FIELD,
-                        "generated methods require 1 to 32 direct bool or integer fields"));
+                if !supported_fields(decl, kind) {
+                    let fields = if matches!(kind, Kind::Equals) {
+                        "generated Equals requires 1 to 32 direct bool, integer or readonly string fields"
+                    } else {
+                        "generated methods require 1 to 32 direct bool or integer fields"
+                    };
+                    diagnostics.push(error(annotation, FIELD, fields));
                     continue;
                 }
                 let fields: Vec<_> = decl.fields.iter().filter(|field| {

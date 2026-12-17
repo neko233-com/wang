@@ -1031,6 +1031,10 @@ fn main() {
 }
 ```
 
+### 静态派生：只读字符串相等
+
+Win64 MSVC 的本地独立 Server 原生构建中，具体本地类的 `@Equals` 可比较直接声明的 `readonly Label: string;` 字段。通过 `new` 初始化；比较的是完整 UTF-8 字节，不正规化、不忽略大小写，内嵌 NUL 之后的字节也参与比较。原有布尔和整数比较不变；同签名手写 `fn Equals(other: Class) -> bool` 优先。可写字符串槽、可选字符串、容器及类引用仍不生成比较。不更改 `==`、`@ToString`、`@Default`、VM、归档或客户端热更。
+
 ## 12. 协程 `wang func` `[implemented]`（基础）
 
 > 状态：`[implemented]`（基础；截至 2026-12-07 构建实测）。
