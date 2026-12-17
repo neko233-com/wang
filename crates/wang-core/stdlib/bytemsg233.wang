@@ -42,6 +42,26 @@ fn bmsg_bool_word(value: bool) -> uint64 {
 }
 
 // Callers first prove bounded windows. Always produce an owned snapshot.
+// For long text near the wire budget, measure bounded UTF-8 chunks before
+// allocating the full item. The caller validates the final captured bytes.
+fn bmsg_bounded_utf8_width(value: string, cap: int32) -> int32 {
+    let count = value.Len();
+    if (cap < 0 || count > cap) { return -1; }
+    var at: int32 = 0;
+    var len: int32 = 0;
+    while (at < count) {
+        var span = count - at;
+        if (span > 256) { span = 256; }
+        // Beyond the proven Scalar/UTF-8 fast path no intermediate copy
+        // exceeds 1024 UTF-8 bytes, and only the full admitted item survives.
+        let part = value.Substr(at, span).AsBytes();
+        if (part.Len() > cap - len) { return -1; }
+        len += part.Len();
+        at += span;
+    }
+    return len;
+}
+
 fn bmsg_copy_payload(data: bytes, offset: int32, count: int32) -> bytes {
     let out = Bytes.New(count);
     var i: int32 = 0;

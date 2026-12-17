@@ -60,6 +60,7 @@ fn run_vectors(native: bool) {
           "Stage":"PositiveOnly","Stats":{"map":["uint32","int32"]}
       },
       "Labels":{"packetId":14,"Values":{"map":["string","int32"]}},
+      "Batch":{"packetId":16,"Deltas":"list<int64>","Ids":{"list":"uint64"},"Labels":{"type":"list<string>"},"Chunks":"list<bytes>"},
       "Stamp":{"packetId":12,"Tick":"uint32","Rate":"float32"},
       "Wrapped":{"packetId":13,"Child":"Stamp","Nonce":"uint32"},
       "enums":{
@@ -377,6 +378,84 @@ fn main() {
     overKey[4] = 129;
     overKey[5] = 16;
     if (codec.Decode_Labels(overKey, 0, overKey.Len()).ok) { Panic("oversize string key decoded"); }
+
+    // Pinned Go's counted list format: outer wire 2, item count, then ordered
+    // full ZigZag/UVarint or individually byte-length-prefixed UTF-8/data.
+    let deltas64: List<int64> = List.New();
+    deltas64.Push(-9223372036854775807 - 1);
+    deltas64.Push(0);
+    deltas64.Push(9223372036854775807);
+    let ids64: List<uint64> = List.New();
+    ids64.Push(0);
+    ids64.Push(18446744073709551615);
+    let names: List<string> = List.New();
+    names.Push("");
+    names.Push(Crypto.HexDecodeBytes("e78e8b00").AsString());
+    let chunks: List<bytes> = List.New();
+    chunks.Push(Bytes.New(0));
+    chunks.Push(Crypto.HexDecodeBytes("00ff"));
+    let batch = new codec.ByteMsg_Batch { v_Deltas: deltas64, v_Ids: ids64, v_Labels: names, v_Chunks: chunks };
+    let batchOut = Bytes.New(54);
+    if (codec.Append_Batch(batchOut, 0, batch) != 54
+        || Crypto.HexEncode(batchOut) != "0a1603ffffffffffffffffff0100feffffffffffffffff01120c0200ffffffffffffffffff011a07020004e78e8b00220502000200ff") { Panic("counted wide/text/bytes wire"); }
+    let batchRead = codec.Decode_Batch(batchOut, 0, batchOut.Len());
+    if (!batchRead.ok || batchRead.value.v_Deltas.Len() != 3
+        || batchRead.value.v_Deltas.Get(0) != -9223372036854775807 - 1
+        || batchRead.value.v_Deltas.Get(1) != 0 || batchRead.value.v_Deltas.Get(2) != 9223372036854775807
+        || batchRead.value.v_Ids.Len() != 2 || batchRead.value.v_Ids.Get(1) != 18446744073709551615
+        || batchRead.value.v_Labels.Len() != 2 || batchRead.value.v_Labels.Get(0) != ""
+        || Crypto.HexEncode(batchRead.value.v_Labels.Get(1).AsBytes()) != "e78e8b00"
+        || batchRead.value.v_Chunks.Len() != 2 || batchRead.value.v_Chunks.Get(0).Len() != 0
+        || Crypto.HexEncode(batchRead.value.v_Chunks.Get(1)) != "00ff") { Panic("counted wide/text/bytes values"); }
+    batchOut[53] = 0;
+    if (Crypto.HexEncode(batchRead.value.v_Chunks.Get(1)) != "00ff") { Panic("decoded blobs must be owned"); }
+    let malformedUtf8 = Crypto.HexDecodeBytes("1a040102c0af");
+    let malformedLength = Crypto.HexDecodeBytes("220502000300ff");
+    let batch_trailing = Crypto.HexDecodeBytes("2203010000");
+    let wideOverflow = Crypto.HexDecodeBytes("120b01ffffffffffffffffff02");
+    if (codec.Decode_Batch(malformedUtf8, 0, malformedUtf8.Len()).ok
+        || codec.Decode_Batch(malformedLength, 0, malformedLength.Len()).ok
+        || codec.Decode_Batch(batch_trailing, 0, batch_trailing.Len()).ok
+        || codec.Decode_Batch(wideOverflow, 0, wideOverflow.Len()).ok) { Panic("list refuses malformed item/child"); }
+    let batch_duplicate = Crypto.HexDecodeBytes("1a0201001a0100");
+    let replacement = codec.Decode_Batch(batch_duplicate, 0, batch_duplicate.Len());
+    if (!replacement.ok || replacement.value.v_Labels.Len() != 0
+        || codec.Append_Batch(batchOut, 0, replacement.value) != 0) { Panic("last empty occurrence replaces; omit empty collection"); }
+    deltas64.Clear();
+    ids64.Clear();
+    names.Clear();
+    chunks.Clear();
+    let sameOwner = Crypto.HexDecodeBytes("998877");
+    chunks.Push(sameOwner);
+    if (codec.Append_Batch(sameOwner, 0, batch) != -1
+        || Crypto.HexEncode(sameOwner) != "998877") { Panic("too-short alias must not write"); }
+    chunks.Clear();
+    chunks.Push(Bytes.New(16378));
+    let edge = Bytes.New(16384);
+    if (codec.Append_Batch(edge, 0, batch) != 16384) { Panic("blob list packet cap accepted size"); }
+    chunks.Clear();
+    chunks.Push(Bytes.New(16379));
+    edge[0] = 99;
+    if (codec.Append_Batch(edge, 0, batch) != -1 || edge[0] != 99) { Panic("blob list cap before writes"); }
+    chunks.Clear();
+    names.Push(Bytes.New(4100).AsString());
+    if (codec.Append_Batch(edge, 0, batch) != 4106) { Panic("long text item bounded UTF-8 measurement"); }
+    names.Push("");
+    while (ids64.Len() < 255) { ids64.Push(0); }
+    edge[0] = 99;
+    if (codec.Append_Batch(edge, 0, batch) != -1 || edge[0] != 99) { Panic("all list types share count cap"); }
+
+    let wireAggregate = Bytes.New(265);
+    wireAggregate[0] = 18;
+    wireAggregate[1] = 130;
+    wireAggregate[2] = 2;
+    wireAggregate[3] = 128;
+    wireAggregate[4] = 2;
+    // 256 zero IDs are followed by a 257th item (empty UTF-8 string).
+    wireAggregate[261] = 26;
+    wireAggregate[262] = 2;
+    wireAggregate[263] = 1;
+    if (codec.Decode_Batch(wireAggregate, 0, 265).ok) { Panic("all decoded list types share count cap"); }
     Io.Println("bytemsg233-ok");
 }
 "#).unwrap();

@@ -66,19 +66,27 @@ impl<'de> Deserialize<'de> for Json {
 }
 
 #[derive(Clone, Copy)]
-enum Repeated { Bool, Signed, Unsigned }
+enum Repeated { Bool, Signed, Unsigned, Signed64, Unsigned64, Text, Bytes }
 
 impl Repeated {
     fn parse(name: &str) -> Result<Self, &'static str> {
         match name.trim() {
             "bool" => Ok(Self::Bool), "int32" => Ok(Self::Signed), "uint32" => Ok(Self::Unsigned),
-            _ => Err("ByteMsg233 lists currently support only bool, int32, and uint32 items"),
+            "int64" => Ok(Self::Signed64), "uint64" => Ok(Self::Unsigned64),
+            "string" => Ok(Self::Text), "bytes" => Ok(Self::Bytes),
+            _ => Err("unsupported ByteMsg233 list item; expected bool, int32, uint32, int64, uint64, string, or bytes"),
         }
     }
 
     fn ty(self) -> &'static str {
-        match self { Self::Bool => "List<bool>", Self::Signed => "List<int32>", Self::Unsigned => "List<uint32>" }
+        match self {
+            Self::Bool => "List<bool>", Self::Signed => "List<int32>", Self::Unsigned => "List<uint32>",
+            Self::Signed64 => "List<int64>", Self::Unsigned64 => "List<uint64>",
+            Self::Text => "List<string>", Self::Bytes => "List<bytes>",
+        }
     }
+
+    fn is_delimited(self) -> bool { matches!(self, Self::Text | Self::Bytes) }
 }
 
 #[derive(Clone, Copy)]
@@ -436,10 +444,23 @@ fn generate_append(out: &mut String, append: &str, name: &str, fields: &[Field],
             writeln!(out, "    let bmsg_list_{i} = {field};\n    let bmsg_n_{i} = bmsg_list_{i}.Len();\n    if (bmsg_n_{i} > {MAX_COLLECTION_ITEMS} - bmsg_total_items) {{ return -1; }}\n    bmsg_total_items += bmsg_n_{i};\n    var bmsg_body_{i} = bmsg_width(bmsg_n_{i} as uint64);").unwrap();
             if matches!(item, Repeated::Bool) {
                 writeln!(out, "    bmsg_body_{i} += bmsg_n_{i};").unwrap();
+            } else if item.is_delimited() {
+                // Charge the complete field's byte budget before capturing each
+                // item. Blob elements can alias the caller's output or siblings.
+                let header = f.tag * 8 + 2;
+                let measure = if matches!(item, Repeated::Text) { "bmsg_bounded_utf8_width(item, left - 1)" } else { "item.Len()" };
+                let capture = if matches!(item, Repeated::Text) { "item.AsBytes()" } else { "bmsg_copy_payload(item, 0, len)" };
+                let validate = if matches!(item, Repeated::Text) {
+                    "        if (captured.Len() != len || !Bytes.IsValidUtf8(captured)) { return -1; }\n"
+                } else { "" };
+                writeln!(out, "    let bmsg_payloads_{i}: List<bytes> = List.New();\n    var j_{i}: int32 = 0;\n    while (j_{i} < bmsg_n_{i}) {{\n        let left = 16384 - size - bmsg_body_{i};\n        if (left < 1) {{ return -1; }}\n        let item = bmsg_list_{i}.Get(j_{i});\n        let len = {measure};\n        if (len < 0 || len >= left) {{ return -1; }}\n        let new_body = bmsg_body_{i} + bmsg_width(len as uint64) + len;\n        if (new_body + bmsg_width({header} as uint64) + bmsg_width(new_body as uint64) > 16384 - size) {{ return -1; }}\n        bmsg_body_{i} = new_body;\n        let captured = {capture};\n{validate}        bmsg_payloads_{i}.Push(captured);\n        j_{i} += 1;\n    }}").unwrap();
             } else {
-                let raw = if matches!(item, Repeated::Signed) { format!("bmsg_zigzag(bmsg_list_{i}.Get(j))") }
-                    else { format!("bmsg_list_{i}.Get(j) as uint64") };
-                writeln!(out, "    var j_{i}: int32 = 0;\n    while (j_{i} < bmsg_n_{i}) {{\n        let j = j_{i};\n        bmsg_body_{i} += bmsg_width({raw});\n        j_{i} += 1;\n    }}").unwrap();
+                let width = match item {
+                    Repeated::Signed => format!("bmsg_width(bmsg_zigzag(bmsg_list_{i}.Get(j)))"),
+                    Repeated::Signed64 => format!("bmsg_zigzag64_width(bmsg_list_{i}.Get(j))"),
+                    _ => format!("bmsg_width(bmsg_list_{i}.Get(j) as uint64)"),
+                };
+                writeln!(out, "    var j_{i}: int32 = 0;\n    while (j_{i} < bmsg_n_{i}) {{\n        let j = j_{i};\n        bmsg_body_{i} += {width};\n        j_{i} += 1;\n    }}").unwrap();
             }
             writeln!(out, "    if (bmsg_n_{i} != 0) {{ size += bmsg_width({} as uint64) + bmsg_width(bmsg_body_{i} as uint64) + bmsg_body_{i}; }}", f.tag * 8 + 2).unwrap();
         } else if f.kind.is_delimited() {
@@ -480,12 +501,17 @@ fn generate_append(out: &mut String, append: &str, name: &str, fields: &[Field],
             writeln!(out, "    if (bmsg_n_{i} != 0) {{\n        pos += binary.put_uvarint(data, pos, {} as uint64);\n        pos += binary.put_uvarint(data, pos, bmsg_body_{i} as uint64);\n        pos += binary.put_uvarint(data, pos, bmsg_n_{i} as uint64);\n        var j: int32 = 0;\n        while (j < bmsg_n_{i}) {{\n            pos += binary.put_uvarint(data, pos, bmsg_keys_{i}.Get(j) as uint64);\n            pos += binary.put_uvarint(data, pos, bmsg_zigzag(bmsg_values_{i}.Get(j)));\n            j += 1;\n        }}\n    }}", f.tag * 8 + 2).unwrap();
         } else if let Kind::List(item) = f.kind {
             let value = format!("bmsg_list_{i}.Get(j)");
-            let raw = match item {
-                Repeated::Bool => format!("bmsg_bool_word({value})"),
-                Repeated::Signed => format!("bmsg_zigzag({value})"),
-                Repeated::Unsigned => format!("{value} as uint64"),
+            let write_item = match item {
+                Repeated::Bool => format!("            pos += binary.put_uvarint(data, pos, bmsg_bool_word({value}));\n"),
+                Repeated::Signed => format!("            pos += binary.put_uvarint(data, pos, bmsg_zigzag({value}));\n"),
+                Repeated::Unsigned => format!("            pos += binary.put_uvarint(data, pos, {value} as uint64);\n"),
+                Repeated::Signed64 => format!("            pos += binary.put_varint(data, pos, {value});\n"),
+                Repeated::Unsigned64 => format!("            pos += binary.put_uvarint(data, pos, {value});\n"),
+                Repeated::Text | Repeated::Bytes => format!(
+                    "            let payload = bmsg_payloads_{i}.Get(j);\n            pos += binary.put_uvarint(data, pos, payload.Len() as uint64);\n            bmsg_store_payload(data, pos, payload);\n            pos += payload.Len();\n"
+                ),
             };
-            writeln!(out, "    if (bmsg_n_{i} != 0) {{\n        pos += binary.put_uvarint(data, pos, {} as uint64);\n        pos += binary.put_uvarint(data, pos, bmsg_body_{i} as uint64);\n        pos += binary.put_uvarint(data, pos, bmsg_n_{i} as uint64);\n        var j: int32 = 0;\n        while (j < bmsg_n_{i}) {{\n            pos += binary.put_uvarint(data, pos, {raw});\n            j += 1;\n        }}\n    }}", f.tag * 8 + 2).unwrap();
+            writeln!(out, "    if (bmsg_n_{i} != 0) {{\n        pos += binary.put_uvarint(data, pos, {} as uint64);\n        pos += binary.put_uvarint(data, pos, bmsg_body_{i} as uint64);\n        pos += binary.put_uvarint(data, pos, bmsg_n_{i} as uint64);\n        var j: int32 = 0;\n        while (j < bmsg_n_{i}) {{\n{write_item}            j += 1;\n        }}\n    }}", f.tag * 8 + 2).unwrap();
         } else if f.kind.is_delimited() {
             let storage = if matches!(f.kind, Kind::Bytes) { "owned" } else { "input" };
             writeln!(out, "    if (bmsg_len_{i} != 0) {{\n        pos += binary.put_uvarint(data, pos, {} as uint64);\n        pos += binary.put_uvarint(data, pos, bmsg_len_{i} as uint64);\n        bmsg_store_payload(data, pos, bmsg_{storage}_{i});\n        pos += bmsg_len_{i};\n    }}", f.tag * 8 + 2).unwrap();
@@ -593,15 +619,26 @@ fn generate_message(out: &mut String, message: &Message, named: bool, all: &[Mes
             continue;
         }
         if let Kind::List(item) = f.kind {
-            let (reader, limit, value) = match item {
-                Repeated::Bool => ("read_uvarint_window", "", "item.value != 0"),
-                Repeated::Signed => ("read_varint_window", " || item.value < -2147483648 || item.value > 2147483647", "item.value as int32"),
-                Repeated::Unsigned => ("read_uvarint_window", " || item.value > 4294967295", "item.value as uint32"),
+            let read_item = if item.is_delimited() {
+                let push = if matches!(item, Repeated::Text) {
+                    format!("                if (!Bytes.IsValidUtf8(payload)) {{ return {bad}(); }}\n                list.Push(payload.AsString());\n")
+                } else { "                list.Push(payload);\n".to_owned() };
+                format!("                let len = binary.read_uvarint_window(data, pos, sub_end - pos);\n                if (!len.ok || len.value > ((sub_end - pos - len.size) as uint64)) {{ return {bad}(); }}\n                pos += len.size;\n                let payload = bmsg_copy_payload(data, pos, len.value as int32);\n                pos += len.value as int32;\n{push}")
+            } else {
+                let (reader, limit, value) = match item {
+                    Repeated::Bool => ("read_uvarint_window", "", "item.value != 0"),
+                    Repeated::Signed => ("read_varint_window", " || item.value < -2147483648 || item.value > 2147483647", "item.value as int32"),
+                    Repeated::Unsigned => ("read_uvarint_window", " || item.value > 4294967295", "item.value as uint32"),
+                    Repeated::Signed64 => ("read_varint_window", "", "item.value"),
+                    Repeated::Unsigned64 => ("read_uvarint_window", "", "item.value"),
+                    Repeated::Text | Repeated::Bytes => unreachable!("handled above"),
+                };
+                format!("                let item = binary.{reader}(data, pos, sub_end - pos);\n                if (!item.ok{limit}) {{ return {bad}(); }}\n                pos += item.size;\n                list.Push({value});\n")
             };
             // Count and every item stay inside the proved child window. A
             // repeated occurrence replaces the previous list, as pinned Go
             // does; all occurrences share the same aggregate item budget.
-            writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != 2) {{ return {bad}(); }}\n            let span = binary.read_uvarint_window(data, pos, stop - pos);\n            if (!span.ok || span.value > ((stop - pos - span.size) as uint64)) {{ return {bad}(); }}\n            pos += span.size;\n            let sub_end = pos + (span.value as int32);\n            let items = binary.read_uvarint_window(data, pos, sub_end - pos);\n            if (!items.ok || items.value > (({MAX_COLLECTION_ITEMS} - bmsg_total_items) as uint64) || items.value > ((sub_end - pos - items.size) as uint64)) {{ return {bad}(); }}\n            pos += items.size;\n            let count = items.value as int32;\n            bmsg_total_items += count;\n            let list: {} = List.New();\n            var j: int32 = 0;\n            while (j < count) {{\n                let item = binary.{reader}(data, pos, sub_end - pos);\n                if (!item.ok{limit}) {{ return {bad}(); }}\n                pos += item.size;\n                list.Push({value});\n                j += 1;\n            }}\n            if (pos != sub_end) {{ return {bad}(); }}\n            value.v_{} = list;", f.tag, item.ty(), f.name).unwrap();
+            writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != 2) {{ return {bad}(); }}\n            let span = binary.read_uvarint_window(data, pos, stop - pos);\n            if (!span.ok || span.value > ((stop - pos - span.size) as uint64)) {{ return {bad}(); }}\n            pos += span.size;\n            let sub_end = pos + (span.value as int32);\n            let items = binary.read_uvarint_window(data, pos, sub_end - pos);\n            if (!items.ok || items.value > (({MAX_COLLECTION_ITEMS} - bmsg_total_items) as uint64) || items.value > ((sub_end - pos - items.size) as uint64)) {{ return {bad}(); }}\n            pos += items.size;\n            let count = items.value as int32;\n            bmsg_total_items += count;\n            let list: {} = List.New();\n            var j: int32 = 0;\n            while (j < count) {{\n{read_item}                j += 1;\n            }}\n            if (pos != sub_end) {{ return {bad}(); }}\n            value.v_{} = list;", f.tag, item.ty(), f.name).unwrap();
             continue;
         }
         if f.kind.is_delimited() {
