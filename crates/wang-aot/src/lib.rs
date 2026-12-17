@@ -2938,6 +2938,7 @@ impl<'a> AotCompiler<'a> {
                     return Err(format!("AOT cannot assign to immutable value field `{key}.{name}`"));
                 }
                 let field = self.struct_field_index(&key, name)?;
+                Self::check_class_slot(&store.ty, Some(builder.func.dfg.value_type(value)))?;
                 let offset = builder.ins().iconst(types::I64, field as i64);
                 let slot = self.slot_from_value(builder, value, &store.ty);
                 self.call_runtime(builder, self.runtime.obj_set, &[object, offset, slot]);
@@ -3639,6 +3640,15 @@ impl<'a> AotCompiler<'a> {
             .ok_or_else(|| format!("AOT struct `{}` has no field `{}`", def.name, name))
     }
 
+    fn check_class_slot(ty: &Type, register: Option<ClType>) -> Result<(), String> {
+        if let Some(layout) = ty.direct_inline_sum() {
+            if !layout.is_explicit_class_field() || register.is_some_and(|actual| actual != types::I64) {
+                return Err(format!("AOT class storage has no one-word slot for {ty}"));
+            }
+        }
+        Ok(())
+    }
+
     fn slot_from_value(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -3711,6 +3721,10 @@ impl<'a> AotCompiler<'a> {
             let field = field?;
             let value = self.expr(builder, state, field.expression)?;
             let ty = self.expr_type(field.expression.id)?;
+            Self::check_class_slot(field.ty, Some(builder.func.dfg.value_type(value)))?;
+            if field.ty.direct_inline_sum().is_some() && &ty != field.ty {
+                return Err("AOT explicit class field initializer has a different Option layout".into());
+            }
             let slot = self.slot_from_value(builder, value, &ty);
             let index = builder.ins().iconst(types::I64, field.index as i64);
             self.call_runtime(builder, self.runtime.obj_set, &[obj, index, slot]);
@@ -3784,6 +3798,7 @@ impl<'a> AotCompiler<'a> {
         let field = member.slot().ok_or_else(|| {
             format!("AOT struct `{}` has no field `{}`", member.definition.name, member.name)
         })?;
+        Self::check_class_slot(field.ty, None)?;
         let idx = builder.ins().iconst(types::I64, field.index as i64);
         let slot = self
             .call_runtime(builder, self.runtime.obj_get, &[obj, idx])
@@ -5511,6 +5526,9 @@ impl<'a> AotCompiler<'a> {
                     FieldWriteSlot::Readonly(field) => {
                         return Err(format!("field `{field}` is readonly"));
                     }
+                    FieldWriteSlot::ExplicitOnly(field) => {
+                        return Err(FieldWrite::explicit_only_error(field));
+                    }
                     FieldWriteSlot::Writable { index, ty, .. } => {
                         let slot = self.slot_from_value(builder, value, ty);
                         let index = builder.ins().iconst(types::I64, index as i64);
@@ -5539,6 +5557,13 @@ impl<'a> AotCompiler<'a> {
                     return Err("inferred generic classes cannot be mutated through reflection".into());
                 }
                 if let Ok(idx) = self.struct_field_index(key, field) {
+                    // The legacy resolver can recover a concrete local
+                    // type. It cannot bypass a field excluded from reflection.
+                    if self.program.structs.get(key).and_then(|def| def.fields.get(idx))
+                        .is_some_and(|(_, ty, _)| ty.direct_inline_sum().is_some())
+                    {
+                        return Err(FieldWrite::explicit_only_error(field));
+                    }
                     let idx_v = builder.ins().iconst(types::I64, idx as i64);
                     self.call_runtime(builder, self.runtime.obj_set, &[obj, idx_v, slot]);
                     return Ok(builder.ins().iconst(types::I8, 1));

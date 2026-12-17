@@ -1512,8 +1512,12 @@ impl Checker {
             } else if !decl.is_value && self.is_record(&ty) {
                 self.error(module, field.span, "class fields cannot contain a value struct");
             }
-            if let Some(family) = ty.inline_sum() {
-                self.reject_sum(module, field.span, family, "class fields");
+            if let Some(layout) = ty.inline_sum() {
+                let explicit_class_slot = !decl.is_value && decl.type_params.is_empty()
+                    && ty.direct_inline_sum().is_some_and(InlineSum::is_explicit_class_field);
+                if !explicit_class_slot {
+                    self.reject_sum(module, field.span, layout, "class fields");
+                }
             }
             if ty.contains_payload_enum() {
                 self.error_code(module, field.span, "E_PAYLOAD_ENUM_CONTEXT",
@@ -5966,6 +5970,12 @@ impl Checker {
                                     "this reflected write requires a concrete Wang field value; use a typed field assignment");
                             }
                             self.check_expr(value, Some(&ty));
+                        }
+                        Some(FieldWriteSlot::ExplicitOnly(name)) => {
+                            let message = FieldWrite::explicit_only_error(name);
+                            self.error_code(module, field.span, "E_REFLECT_FIELD_WRITE", message);
+                            // Check nested source without asking it to erase its value.
+                            self.check_expr(value, None);
                         }
                         Some(FieldWriteSlot::Readonly(name)) => {
                             let message = format!("field `{name}` is readonly");

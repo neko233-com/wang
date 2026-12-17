@@ -214,7 +214,7 @@ fn load_mode_with_workspace(
     loader.manifests.insert(root.clone(), project.manifest.clone());
     loader.watch_package_inputs(&root);
     let entry = if let Some((source, ast)) = script {
-        loader.register_module(&root, &project.manifest, source, ast, false, 0)
+        loader.register_module(&root, &project.manifest, source, ast, false, 0, true)
     } else {
         loader.load_module(&root, &project.manifest, &project.entry, !project.single_file, 0, None)
     };
@@ -558,8 +558,10 @@ impl<'a> Loader<'a> {
             let (ast, diagnostics) = parser::parse_file(Arc::clone(&source));
             (source, ast, diagnostics)
         };
+        let follow_imports = !diagnostics.iter().any(|diagnostic|
+            diagnostic.code.as_deref() == Some(crate::lexer::UNEXPECTED_CHARACTER_CODE));
         self.diagnostics.append(&mut diagnostics);
-        self.register_module(package_root, manifest, source, ast, is_dep, depth)
+        self.register_module(package_root, manifest, source, ast, is_dep, depth, follow_imports)
     }
 
     fn register_module(
@@ -570,6 +572,7 @@ impl<'a> Loader<'a> {
         ast: ModuleAst,
         is_dep: bool,
         depth: usize,
+        follow_imports: bool,
     ) -> Option<usize> {
         let path = source.path.clone();
         self.watch(path.clone(), false);
@@ -585,6 +588,13 @@ impl<'a> Loader<'a> {
             is_dep,
         });
         self.by_path.insert(path.clone(), id);
+
+        // Registration retains the source and recovered AST for observation
+        // and diagnostic recovery. Recovered imports in a lexically damaged
+        // module never grant permission for another source or package read.
+        if !follow_imports {
+            return Some(id);
+        }
 
         let imports: Vec<_> = self.modules[id]
             .ast

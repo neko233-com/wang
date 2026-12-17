@@ -7,6 +7,9 @@ use crate::{Type, Value};
 pub enum FieldWriteSlot<'a> {
     Missing,
     Readonly(&'a str),
+    /// Excluded from reflected writes even when a dynamic name later
+    /// identifies this exact checked class and physical slot.
+    ExplicitOnly(&'a str),
     Writable {
         index: usize,
         name: &'a str,
@@ -21,6 +24,10 @@ pub struct FieldWrite<'a> {
 }
 
 impl<'a> FieldWrite<'a> {
+    pub fn explicit_only_error(field: &str) -> String {
+        format!("Reflect.FieldSet cannot write explicit Option field `{field}`; use a typed field assignment")
+    }
+
     pub fn resolve(definition: &'a StructDef, name: &str) -> Option<Self> {
         if definition.is_value || definition.generic_instance.is_some() {
             return None;
@@ -33,6 +40,9 @@ impl<'a> FieldWrite<'a> {
         {
             Some((_, (field, _, _))) if definition.readonly_fields.contains(field) => {
                 FieldWriteSlot::Readonly(field)
+            }
+            Some((_, (field, ty, _))) if ty.direct_inline_sum().is_some() => {
+                FieldWriteSlot::ExplicitOnly(field)
             }
             Some((index, (field, ty, _))) => FieldWriteSlot::Writable {
                 index,
@@ -65,6 +75,7 @@ impl<'a> FieldWrite<'a> {
         let (index, name) = match self.slot {
             FieldWriteSlot::Missing => return Ok(Value::Bool(false)),
             FieldWriteSlot::Readonly(name) => return Err(format!("field `{name}` is readonly")),
+            FieldWriteSlot::ExplicitOnly(name) => return Err(Self::explicit_only_error(name)),
             FieldWriteSlot::Writable { index, name, .. } => (index, name),
         };
         let Some((actual, slot)) = object.fields.get_mut(index) else {

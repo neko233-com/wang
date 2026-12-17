@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use crate::source::{Diagnostic, SourceFile, Span};
 
+pub(crate) const UNEXPECTED_CHARACTER_CODE: &str = "E_LEX_CHARACTER";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TokenKind {
     Ident(String),
@@ -889,11 +891,13 @@ impl Lexer {
                 }
             }
             other => {
-                self.error(
-                    self.span(start),
+                // This scalar was consumed, not EOF. Keep subsequent tokens
+                // available to the parser and the editor on malformed input.
+                self.diagnostics.push(Diagnostic::error_code(
+                    Some(self.file.clone()), self.span(start), UNEXPECTED_CHARACTER_CODE,
                     format!("unexpected character `{}`", other),
-                );
-                TokenKind::Eof
+                ));
+                return;
             }
         };
         self.push(kind, start);

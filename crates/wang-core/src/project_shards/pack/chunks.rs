@@ -5,6 +5,8 @@ use super::{ShardObject, MAX_SHA256_MESSAGE_BYTES};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Seek, SeekFrom};
 
+pub mod persisted;
+
 /// V1 chunk geometry is fixed, not input to the parser.
 pub const CHUNK_BYTES: usize = 64 * 1024;
 pub const MAX_RANGE_BYTES: u64 = 1024 * 1024;

@@ -1,0 +1,34 @@
+class Cell {
+    choice: Option<int32>;
+    marker: int32;
+}
+
+fn read(cell: Cell) -> int32 {
+    return match (cell.choice) {
+        Option.Some(value) => value,
+        Option.None() => -99,
+    };
+}
+
+fn clear(cell: Cell) {
+    cell.choice = Option.None();
+}
+
+fn main() -> int32 {
+    let a = new Cell { marker: 9, choice: Option.Some(0) };
+    let b = new Cell { choice: Option.None(), marker: 7 };
+    let alias = a;
+    let copy = a.choice;
+    Assert(read(alias) == 0);
+    Assert(read(b) == -99);
+    alias.choice = Option.Some(-17);
+    Assert(read(a) == -17);
+    clear(a);
+    Assert(read(alias) == -99);
+    Assert(copy == Option.Some(0));
+    b.choice = Option.Some(-2147483648);
+    Assert(read(b) == -2147483648);
+    Assert(a.marker == 9 && b.marker == 7);
+    Io.Println("class-option:42");
+    return 0;
+}

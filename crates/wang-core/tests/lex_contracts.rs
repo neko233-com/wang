@@ -206,3 +206,130 @@ fn both_active_documents_match_the_full_reserved_spelling_table() {
     assert_eq!(table.len(), expected.len());
     assert_eq!(table.into_iter().collect::<BTreeSet<_>>(), expected);
 }
+
+#[test]
+fn unexpected_scalar_recovers_later_declarations_and_diagnostics() {
+    let text = "\u{feff}fn 先() {}\r\n/*前*/ 🦀\r\nfn 后() {}\r\nfn tail() { let if = 1; }\r\n";
+    let file = SourceFile::new("probe.wang", text);
+    let (tokens, lex_errors) = lex(file.clone());
+    let crab = text.find('🦀').unwrap();
+    let span = Span::new(crab, crab + '🦀'.len_utf8());
+    assert_eq!(lex_errors.len(), 1);
+    assert_eq!(lex_errors[0].code.as_deref(), Some("E_LEX_CHARACTER"));
+    assert_eq!(lex_errors[0].span, Some(span));
+    let json: serde_json::Value = serde_json::from_str(&lex_errors[0].json_line()).unwrap();
+    assert_eq!(json["code"], "E_LEX_CHARACTER");
+    assert_eq!(json["line"], 2);
+    assert_eq!(json["column"], 7);
+    assert_eq!(json["end_line"], 2);
+    assert_eq!(json["end_column"], 8);
+    assert_eq!(tokens.iter().filter(|token| token.kind == Eof).count(), 1);
+    assert_eq!(tokens.last().unwrap().span, Span::new(text.len(), text.len()));
+
+    let (module, diagnostics) = parse_file(file);
+    for name in ["先", "后"] {
+        assert!(module.items.iter().any(|item|
+            matches!(item, wang_core::ast::Item::Fn(function) if function.name == name)));
+    }
+    let keyword = text.find("if =").unwrap();
+    assert!(diagnostics.iter().any(|error|
+        error.span == Some(Span::new(keyword, keyword + 2))
+        && error.message == "expected variable name, found `if`"));
+}
+
+#[test]
+fn invalid_interpolation_scalar_is_not_a_trailing_expression_boundary() {
+    let text = "fn main() { let word = \"前{1🦀 2}\"; }\nfn 后() {}";
+    let (module, diagnostics) = parse_file(SourceFile::new("probe.wang", text));
+    let crab = text.find('🦀').unwrap();
+    let trailing = text.find("2}").unwrap();
+    assert!(diagnostics.iter().any(|error|
+        error.code.as_deref() == Some("E_LEX_CHARACTER")
+        && error.span == Some(Span::new(crab, crab + '🦀'.len_utf8()))));
+    assert!(diagnostics.iter().any(|error|
+        error.message == "unexpected tokens after interpolation expression"
+        && error.span == Some(Span::new(trailing, trailing + 1))));
+    assert!(module.items.iter().any(|item|
+        matches!(item, wang_core::ast::Item::Fn(function) if function.name == "后")));
+}
+
+#[test]
+fn lexical_recovery_does_not_fuse_tokens_or_admit_bad_sources() {
+    let (tokens, errors) = lex(SourceFile::new("probe.wang", "林🦀木2"));
+    assert_eq!(tokens.len(), 3);
+    assert_eq!(tokens[0].kind, Ident("林".into()));
+    assert_eq!(tokens[1].kind, Ident("木2".into()));
+    assert_eq!(tokens[2].kind, Eof);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].code.as_deref(), Some("E_LEX_CHARACTER"));
+
+    let healthy = "fn main() -> int32 { let 猫2: int32 = 42; let 字 = \"🦀\"; return 猫2; }";
+    assert!(build_sources("probe.wang", &[("probe.wang".into(), healthy.into())]).is_ok());
+    let invalid = healthy.replace("let 猫2", "🦀 let 猫2");
+    let errors = build_sources("probe.wang", &[("probe.wang".into(), invalid)])
+        .expect_err("lexical recovery must not permit compilation of invalid source");
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].code.as_deref(), Some("E_LEX_CHARACTER"));
+}
+
+#[test]
+fn on_disk_recovered_imports_do_not_open_file_or_path_package() {
+    use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+    use wang_core::{driver::build_project, loader, manifest::Project};
+
+    const ENTRY: &str = "import \"leaf.wang\" as local;\n\
+        import sentinel_dep as pkg;\n\
+        fn main() -> int32 { return local.value() + pkg.value(); }\n";
+
+    struct OwnedFixture(PathBuf);
+    impl Drop for OwnedFixture {
+        fn drop(&mut self) {
+            for leaf in ["wang.toml", "main.wang", "leaf.wang", "dep/wang.toml", "dep/value.wang"] {
+                let _ = fs::remove_file(self.0.join(leaf));
+            }
+            let _ = fs::remove_dir(self.0.join("dep"));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("wang-lex-imports-{}-{time}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let fixture = OwnedFixture(root);
+    let root = &fixture.0;
+    let entry = root.join("main.wang");
+    fs::create_dir(root.join("dep")).unwrap();
+    fs::write(root.join("wang.toml"), "[package]\nname = 'lex-import'\nentry = 'main.wang'\n\
+        [dependencies]\nsentinel_dep = { path = './dep' }\n").unwrap();
+    fs::write(root.join("dep/wang.toml"), "[package]\nname = 'sentinel_dep'\nentry = 'value.wang'\n").unwrap();
+    fs::write(root.join("leaf.wang"), "☃").unwrap();
+    fs::write(root.join("dep/value.wang"), "⚑").unwrap();
+    fs::write(&entry, format!("🦀\n{ENTRY}")).unwrap();
+    let project = Project::discover(root).unwrap();
+
+    // Ordinary (not a local-only mock) and cached disk loaders share this fence.
+    let mut cache = loader::ParseCache::default();
+    for result in [loader::load(&project, None), loader::load_cached(&project, None, &mut cache)] {
+        let errors = result.err().expect("recovered but invalid root source must fail");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code.as_deref(), Some("E_LEX_CHARACTER"));
+        assert_eq!(errors[0].span, Some(Span::new(0, '🦀'.len_utf8())));
+    }
+
+    // The exact same imports must touch both on-disk sentinels when the
+    // declaring module is valid. This also checks a valid parent can still
+    // visit another healthy edge after encountering a bad child.
+    fs::write(&entry, ENTRY).unwrap();
+    let sentinels = loader::load(&project, None).err().expect("both sentinels must be read");
+    assert_eq!(sentinels.len(), 2, "{sentinels:?}");
+    for (error, (leaf, scalar)) in sentinels.iter().zip([("leaf.wang", '☃'), ("value.wang", '⚑')]) {
+        assert_eq!(error.code.as_deref(), Some("E_LEX_CHARACTER"));
+        assert_eq!(error.span, Some(Span::new(0, scalar.len_utf8())));
+        assert!(error.file.as_ref().unwrap().path.ends_with(leaf));
+        assert!(error.message.contains(scalar));
+    }
+
+    fs::write(root.join("leaf.wang"), "pub fn value() -> int32 { return 20; }\n").unwrap();
+    fs::write(root.join("dep/value.wang"), "pub fn value() -> int32 { return 22; }\n").unwrap();
+    assert!(build_project(&project, None).is_ok(), "repaired file and package imports must both check");
+}

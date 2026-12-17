@@ -307,8 +307,23 @@ requires the complete leaf-to-root sibling proof for each. It checks separate
 payload and proof digest budgets before input access and returns no bytes
 unless the whole requested range verifies, with a 1 MiB output cap.
 
-The existing V2 receipt, persisted partition indexes, CLI packer/reader,
-active selection and full-shard verification are unchanged. This source does
-not yet define a persisted chunk-index codec, publish its pin in a receipt,
-or wire chunk proofs into the Win64 store or active reader. It does not
-establish real large-disk performance or production qualification.
+`chunks::persisted::write_persisted_chunk_index` writes one fresh, empty
+caller-owned stage and reopens the completed index on that same handle.
+The fixed little-endian V1 header (104 bytes) binds shard length and SHA-256,
+the independent tree pin, the fixed chunk size, and the derived node count.
+The records are exactly 32-byte SHA-256 digests in compact binary-tree
+postorder: real leaves and internal nodes, plus one node per maximal empty
+tail subtree. There are no gaps or variable-width pointers.
+`PersistedChunkIndex::open(handle, independent_pin)` verifies the canonical
+header and exact file length; `read_range` reads the requested sibling
+records directly under the same proof and payload budgets. It never loads a
+full index or silently falls back. `chunk_index_leaf` is a canonical immutable
+name for callers, not a locator or an authority. A failed writer leaves only
+its caller-owned unapproved stage; discard it instead of installing it.
+
+The remaining consumer attachment is an ordinary Win64 store/receipt
+adapter that stages and seals that sidecar and binds the exact independent
+pin before enabling reads in a selected reader or CLI. The existing V2
+receipt, persisted partition indexes, CLI packer/reader and full-shard
+behavior remain unchanged. No actual large-disk throughput, physical
+durability or production qualification is claimed.

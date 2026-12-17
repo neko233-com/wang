@@ -306,6 +306,14 @@ MUST 支持 `import "相对路径.wang" as 别名;` 与 `import 包名;` 两种�
 #### Scenario: R14-diagnostics 场景
 - **Given** 运行期在 `main` 中触发 `Panic("boom")`，**When** 运行，**Then** stderr 含 `error: runtime error` 与 `in \`main\` at`。
 
+
+#### Scenario: An unsupported scalar does not end lexical recovery
+
+- **WHEN** a valid UTF-8 scalar outside a string or comment is not recognized as part of any token, in a source file or a ranged interpolation
+- **THEN** emit `E_LEX_CHARACTER` for exactly that scalar's half-open source-byte span and continue with the original subsequent tokens
+- **AND** end-of-input occurs only at the actual end of that lexer input; recovering later declarations or diagnostics does not make the invalid source executable
+- **AND** the on-disk loader retains diagnostics and the actual read source, but does not resolve imports from a module with this error
+
 ### Requirement: R15-coroutine-stmt — `wang func` 语句 [implemented]（基础）
 
 `wang` MUST 引入协程语句；`func` 是可选标记，`go` 不启动协程。
