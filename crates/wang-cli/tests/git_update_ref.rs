@@ -6,6 +6,9 @@
 mod fixture_process;
 #[allow(dead_code)]
 mod support;
+#[cfg(target_env = "msvc")]
+#[path = "../src/native_test/windows_job.rs"]
+mod windows_job;
 
 use std::{
     fs,
@@ -13,14 +16,156 @@ use std::{
     process::{Command, Output},
 };
 
+#[cfg(target_env = "msvc")]
+struct BoundedGitFixture {
+    git: PathBuf,
+    canonical_parent: PathBuf,
+    canonical_root: PathBuf,
+    environment: std::collections::BTreeMap<String, std::ffi::OsString>,
+}
+
+#[cfg(target_env = "msvc")]
+impl BoundedGitFixture {
+    fn new() -> (PathBuf, Self) {
+        use std::os::windows::fs::MetadataExt;
+        use std::path::{Component, Prefix};
+        use wang_core::project::LocalWorkspaceRoot;
+
+        let get_path = |key: &str| PathBuf::from(std::env::var_os(key)
+            .unwrap_or_else(|| panic!("set {key} for the installed-Git fixture")));
+        let plain_drive = |path: &Path| path.is_absolute() && matches!(path.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)));
+        let parent = get_path("WANG_TEST_GIT_FIXTURE_DIR");
+        let git = get_path("WANG_TEST_GIT_EXE");
+        assert!(plain_drive(&parent), "fixture scratch must use an ordinary absolute drive path");
+        assert!(plain_drive(&git) && git.file_name().and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("git.exe")));
+        let metadata = fs::symlink_metadata(&git).unwrap();
+        assert!(metadata.is_file() && metadata.file_attributes() & 0x400 == 0,
+            "need the bound installed Git executable, not a redirect");
+        let system = get_path("SYSTEMROOT");
+        assert!(plain_drive(&system) && system.is_dir());
+
+        let owner = LocalWorkspaceRoot::open(&parent).unwrap();
+        assert!(fs::read_dir(owner.path()).unwrap().next().is_none(),
+            "Git fixture needs an empty exclusively provisioned directory");
+        let leaf = Path::new("installed-git-members");
+        let canonical_root = owner.admit_direct_child(leaf).unwrap();
+        assert_eq!(canonical_root.parent(), Some(owner.path()));
+        let root = parent.join(leaf);
+
+        // No inherited Git/object/config/credential paths, package cache, or
+        // ambient executable lookup other than this bound Git install and Windows.
+        let tools = [git.parent().unwrap().to_owned(), system.join("System32")];
+        let mut environment = std::collections::BTreeMap::new();
+        for key in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "GIT_CEILING_DIRECTORIES"] {
+            environment.insert(key.into(), root.clone().into());
+        }
+        for key in ["TEMP", "TMP"] { environment.insert(key.into(), root.join("temp").into()); }
+        for key in ["SYSTEMROOT", "WINDIR"] { environment.insert(key.into(), system.clone().into()); }
+        environment.insert("PATH".into(), std::env::join_paths(tools).unwrap());
+        environment.insert("GIT_NO_LAZY_FETCH".into(), "1".into());
+
+        // Acquire only the exact new child. The owner and canonical expected
+        // identity are retained for scoped cleanup, including on a fixture failure.
+        fs::create_dir(&root).unwrap();
+        (root, Self {
+            git, canonical_parent: owner.path().to_owned(), canonical_root, environment,
+        })
+    }
+
+    fn capture(&self, command: &Command, root: &Path) -> Output {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use std::time::Duration;
+        use windows_job::Image;
+
+        let program = command.get_program();
+        let cli = Path::new(env!("CARGO_BIN_EXE_wang"));
+        let exe = if program == OsStr::new("git") {
+            self.git.as_path()
+        } else {
+            assert_eq!(program, cli.as_os_str());
+            cli
+        };
+        assert_eq!(command.get_current_dir(), Some(root));
+        let allowed = |arg: &str| !arg.is_empty()
+            && !arg.contains('"') && !arg.chars().any(char::is_control);
+        // The fixture uses only fixed switches and directly owned paths.
+        // Quote spaces, and reject cases needing general Windows argv escapes.
+        let tail = command.get_args().map(|arg| {
+            let arg = arg.to_str().expect("UTF-8 Git fixture argument");
+            assert!(allowed(arg));
+            if arg.contains(' ') {
+                assert!(!arg.ends_with('\\'));
+                format!("\"{arg}\"")
+            } else {
+                arg.to_owned()
+            }
+        }).collect::<Vec<_>>().join(" ");
+
+        let mut vars = self.environment.clone();
+        for (key, value) in command.get_envs() {
+            let key = key.to_str().expect("UTF-8 fixture environment key");
+            assert!(key.bytes().all(|byte| byte.is_ascii_uppercase() || byte == b'_'));
+            if let Some(value) = value {
+                vars.insert(key.to_owned(), value.to_owned());
+            } else {
+                vars.remove(key);
+            }
+        }
+        assert!(vars["GIT_ALLOW_PROTOCOL"].as_os_str() == OsStr::new("file")
+            || vars["GIT_ALLOW_PROTOCOL"].as_os_str() == OsStr::new("none"));
+        let mut block = Vec::new();
+        for (key, value) in vars {
+            block.extend(key.encode_utf16());
+            block.push('=' as u16);
+            block.extend(value.encode_wide());
+            block.push(0);
+        }
+        block.push(0);
+
+        let mut image = Image::new(exe);
+        image.cwd = Some(root);
+        image.tail = &tail;
+        image.environment = Some(&block);
+        image.nested_git = true;
+        let result = image.capture_native_test(Duration::from_secs(45)).unwrap();
+        assert!(result.issues.is_empty(), "{tail:?}: {:?}: {}",
+            result.issues, String::from_utf8_lossy(&result.stderr));
+        Output {
+            status: result.status.expect("owned Git or Wang exit status"),
+            stdout: result.stdout,
+            stderr: result.stderr,
+        }
+    }
+
+    fn remove(&self, root: &Path) -> std::io::Result<()> {
+        let resolved = root.canonicalize()?;
+        if resolved != self.canonical_root || resolved.parent() != Some(self.canonical_parent.as_path()) {
+            return Err(std::io::Error::other("installed-Git fixture changed identity before cleanup"));
+        }
+        fs::remove_dir_all(root)
+    }
+}
+
 struct Fixture {
     root: PathBuf,
     origin: PathBuf,
     url: String,
+    #[cfg(target_env = "msvc")]
+    bounded: Option<BoundedGitFixture>,
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        #[cfg(target_env = "msvc")]
+        if let Some(bounded) = &self.bounded {
+            if let Err(error) = bounded.remove(&self.root) {
+                if !std::thread::panicking() { panic!("owned installed-Git fixture cleanup: {error}"); }
+            }
+            return;
+        }
         // Only our exclusively created tree (including its disposable clones).
         let _ = fs::remove_dir_all(&self.root);
     }
@@ -28,15 +173,38 @@ impl Drop for Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = support::exclusive_temp_dir("git-update");
+        Self::initialize(
+            support::exclusive_temp_dir("git-update"),
+            #[cfg(target_env = "msvc")]
+            None,
+        )
+    }
+
+    #[cfg(target_env = "msvc")]
+    fn new_bounded() -> Self {
+        let (root, bounded) = BoundedGitFixture::new();
+        Self::initialize(root, Some(bounded))
+    }
+
+    fn initialize(
+        root: PathBuf,
+        #[cfg(target_env = "msvc")]
+        bounded: Option<BoundedGitFixture>,
+    ) -> Self {
         let origin = root.join("origin");
-        fs::create_dir(&origin).unwrap();
-        fs::write(root.join("empty.gitconfig"), "").unwrap();
         let path = origin.to_str().unwrap().replace('\\', "/");
         let path = path.strip_prefix("//?/").unwrap_or(&path);
         let url = format!("file:///{}", path.replace('%', "%25").replace(' ', "%20")
             .replace('#', "%23").replace('\'', "%27"));
-        let f = Self { root, origin, url };
+        let f = Self {
+            root, origin, url,
+            #[cfg(target_env = "msvc")]
+            bounded,
+        };
+        fs::create_dir(&f.origin).unwrap();
+        fs::write(f.root.join("empty.gitconfig"), "").unwrap();
+        #[cfg(target_env = "msvc")]
+        if f.bounded.is_some() { fs::create_dir(f.root.join("temp")).unwrap(); }
         f.git(&f.origin, &["init", "-q", "--initial-branch=main", "--template="]);
         fs::write(f.origin.join("wang.toml"),
             "[package]\nname='library'\nentry='lib.wang'\n").unwrap();
@@ -65,8 +233,14 @@ impl Fixture {
         cmd
     }
 
+    fn run_owned(&self, command: &mut Command) -> Output {
+        #[cfg(target_env = "msvc")]
+        if let Some(bounded) = &self.bounded { return bounded.capture(command, &self.root); }
+        fixture_process::run(command)
+    }
+
     fn git(&self, repo: &Path, args: &[&str]) -> String {
-        let output = fixture_process::run(self.command("git")
+        let output = self.run_owned(self.command("git")
             .args(["-c", "core.longpaths=true"]).arg("-C").arg(repo).args(args));
         assert!(output.status.success(), "git {args:?}: {output:?}");
         String::from_utf8(output.stdout).unwrap().trim().to_string()
@@ -95,14 +269,23 @@ impl Fixture {
 
     fn cli(&self, project: &Path, home: &str, command: &str, update: bool) -> Output {
         let mut cmd = self.command(env!("CARGO_BIN_EXE_wang"));
-        cmd.env("WANG_HOME", self.root.join(home)).arg(command).arg(project);
+        let home_path = if home == "member-home/../member-home" {
+            // Preserve the authored parent component; a verbatim
+            // Windows PathBuf join could normalize it before Wang sees it.
+            let mut literal = self.root.as_os_str().to_owned();
+            literal.push(r"\member-home\..\member-home");
+            PathBuf::from(literal)
+        } else {
+            self.root.join(home)
+        };
+        cmd.env("WANG_HOME", home_path).arg(command).arg(project);
         if update {
             cmd.arg("--update");
         } else {
             // Ordinary get and actual source consumption must work offline.
             cmd.env("GIT_ALLOW_PROTOCOL", "none");
         }
-        fixture_process::run(&mut cmd)
+        self.run_owned(&mut cmd)
     }
 
     fn assert_cache_path(&self, cache: &Path, home: &str) {
@@ -374,10 +557,10 @@ fn transitive_pins_bind_the_checkout_and_the_published_graph() {
 
     // An otherwise ordinary future package version has a newer lock
     // format. Reject before publication; ordinary reuse still selects B.
-    fs::write(f.origin.join("wang.lock"), b"version = 3\n").unwrap();
+    fs::write(f.origin.join("wang.lock"), b"version = 4\n").unwrap();
     f.git(&f.origin, &["add", "wang.lock"]);
     let c = f.commit(33);
-    f.reject(&aliases, "shared", "unsupported dependency lock version 3");
+    f.reject(&aliases, "shared", "unsupported dependency lock version 4");
     assert!(!third.join("wang.lock").exists() && !fourth.join("wang.lock").exists());
     f.run_graph(&aliases, b"44\n");
     assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), b);
@@ -426,4 +609,158 @@ fn typed_cache_acquisition_refuses_missing_wrong_origin_and_unadmitted_head() {
     assert!(refused.stdout.is_empty());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("no admitted Git tip"));
     assert!(!fresh.join("wang.lock").exists());
+}
+
+#[test]
+fn installed_git_member_graph_imports_root_two_packages_and_declared_child_offline() {
+    // The outer runner still owns the libtest process and test descendants.
+    #[cfg(target_env = "msvc")]
+    let f = Fixture::new_bounded();
+    #[cfg(not(target_env = "msvc"))]
+    let f = Fixture::new();
+    let math = f.origin.join("libs/math");
+    let play = f.origin.join("libs/play");
+    fs::create_dir_all(&math).unwrap();
+    fs::create_dir_all(&play).unwrap();
+    fs::write(math.join("wang.toml"), "[package]\nname='math'\nentry='api.wang'\n").unwrap();
+    fs::write(math.join("api.wang"), "import \"detail.wang\" as detail;\npub fn answer() -> int { return detail.value(); }\n").unwrap();
+    fs::write(math.join("detail.wang"), "pub fn value() -> int { return 31; }\n").unwrap();
+    fs::write(play.join("wang.toml"), format!(
+        "[package]\nname='play'\nentry='lib.wang'\n[dependencies]\ninternal={{git_package={{origin='{}',branch='main',subdir='libs/math'}}}}\n",
+        f.url)).unwrap();
+    fs::write(play.join("lib.wang"), "import internal;\npub fn answer() -> int { return internal.answer() + 10; }\n").unwrap();
+    // Separately declared parent package; its file import must not inherit
+    // the installed nested package, even when app source never imports math.
+    fs::write(f.origin.join("libs/wang.toml"), "[package]\nname='hub'\nentry='hub.wang'\n").unwrap();
+    fs::write(f.origin.join("libs/hub.wang"),
+        "import \"math/detail.wang\" as detail;\npub fn answer() -> int { return detail.value(); }\n").unwrap();
+    f.git(&f.origin, &["add", "libs"]);
+    let hash = f.commit(11);
+
+    // Existing exact root bootstrap provisions one private named checkout.
+    let seed = f.project("seed", ",branch='main'");
+    let installed = f.cli(&seed, "member-home", "get", true);
+    assert!(installed.status.success(), "{installed:?}");
+    let installed = String::from_utf8(installed.stdout).unwrap();
+    let cache = PathBuf::from(installed.lines().nth(1).unwrap().trim());
+    f.assert_cache_path(&cache, "member-home");
+    let git_files = [".git/HEAD", ".git/config", ".git/FETCH_HEAD"];
+    let cache_before = git_files.map(|name| fs::read(cache.join(name)).unwrap());
+    assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), hash);
+
+    let app = f.root.join("mixed");
+    fs::create_dir(&app).unwrap();
+    let text = format!(
+        "[package]\nname='mixed'\nentry='main.wang'\n[dependencies]\nmath={{git_package={{origin='{0}',branch='main',subdir='libs/math'}}}}\nplay={{git_package={{origin='{0}',branch='main',subdir='libs/play'}}}}\nrootlib={{git='{0}',branch='main'}}\n",
+        f.url);
+    let manifest = app.join("wang.toml");
+    fs::write(&manifest, &text).unwrap();
+    fs::write(app.join("main.wang"),
+        "import math; import play; import rootlib;\nfn main() { Io.Println(rootlib.answer()); Io.Println(math.answer()); Io.Println(play.answer()); }\n").unwrap();
+    let no_pin = f.cli(&app, "member-home", "check", false);
+    assert_eq!(no_pin.status.code(), Some(1), "{no_pin:?}");
+    assert!(String::from_utf8_lossy(&no_pin.stderr).contains("E_GIT_PACKAGE_PIN"), "{no_pin:?}");
+
+    let offline = f.cli(&app, "member-home", "get", false);
+    assert!(offline.status.success(), "{offline:?}");
+    let reported = String::from_utf8(offline.stdout).unwrap();
+    let mut lines = reported.lines();
+    assert_eq!(lines.next(), Some("resolved 3 package(s)"));
+    let actual: std::collections::BTreeSet<_> =
+        lines.map(|line| fs::canonicalize(line.trim()).unwrap()).collect();
+    assert_eq!(actual, [cache.clone(), cache.join("libs/math"), cache.join("libs/play")]
+        .into_iter().map(|path| fs::canonicalize(path).unwrap()).collect());
+    let lock = app.join("wang.lock");
+    let before = fs::read(&lock).unwrap();
+    let file: toml::Value = toml::from_str(std::str::from_utf8(&before).unwrap()).unwrap();
+    assert_eq!(file["version"].as_integer(), Some(3));
+    let rows = file["packages"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    for (name, dir) in [("math", Some("libs/math")), ("play", Some("libs/play")),
+        ("rootlib", None), ("internal", Some("libs/math"))] {
+        let row = rows.iter().find(|row| row["name"].as_str() == Some(name)).unwrap();
+        assert_eq!(row["commit"].as_str(), Some(hash.as_str()));
+        assert_eq!(row.get("subdir").and_then(toml::Value::as_str), dir);
+    }
+    let run = f.cli(&app, "member-home", "run", false);
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.stdout, b"11\n31\n41\n");
+    assert!(run.stderr.is_empty(), "{run:?}");
+    assert!(f.cli(&app, "member-home", "get", false).status.success());
+    assert_eq!(fs::read(&lock).unwrap(), before);
+
+    for (contents, message) in [
+        (text.replace("libs/math", "../math"), "E_GIT_PACKAGE_DECLARATION"),
+        (text.replace("libs/math", "libs/not-present"), "E_GIT_PACKAGE_PATH"),
+        (text.replace("libs/math", "libs/Math"), "E_GIT_PACKAGE_PATH"),
+    ] {
+        fs::write(&manifest, contents).unwrap();
+        let reject = f.cli(&app, "member-home", "get", false);
+        assert_eq!(reject.status.code(), Some(1), "{reject:?}");
+        assert!(reject.stdout.is_empty() && String::from_utf8_lossy(&reject.stderr).contains(message), "{reject:?}");
+        assert_eq!(fs::read(&lock).unwrap(), before);
+        assert_eq!(git_files.map(|name| fs::read(cache.join(name)).unwrap()), cache_before);
+    }
+    let app_entry = app.join("main.wang");
+    let app_source = fs::read(&app_entry).unwrap();
+    for alias in ["a_path", "z_path"] {
+        let local = cache.join("libs/math");
+        fs::write(&manifest, format!("{text}{alias}={{path={:?}}}\n", local.to_str().unwrap())).unwrap();
+        fs::write(&app_entry, format!(
+            "import {alias};\nfn main() {{ Io.Println({alias}.answer()); }}\n")).unwrap();
+        for command in ["get", "check", "run"] {
+            let reject = f.cli(&app, "member-home", command, false);
+            assert_eq!(reject.status.code(), Some(1), "{command}: {reject:?}");
+            assert!(reject.stdout.is_empty(), "{command}: {reject:?}");
+            assert!(String::from_utf8_lossy(&reject.stderr)
+                .contains(&format!("path dependency {alias} is not admitted in the installed Git graph")), "{reject:?}");
+            assert_eq!(fs::read(&lock).unwrap(), before);
+            assert_eq!(git_files.map(|name| fs::read(cache.join(name)).unwrap()), cache_before);
+        }
+    }
+    fs::write(&manifest, &text).unwrap();
+    fs::write(&app_entry, app_source).unwrap();
+
+    for command in ["get", "check", "run"] {
+        // Same physical cache if canonicalized first; the non-normal
+        // configured prefix must be refused before reaching any Git slot.
+        let reject = f.cli(&app, "member-home/../member-home", command, false);
+        assert_eq!(reject.status.code(), Some(1), "{command}: {reject:?}");
+        assert!(reject.stdout.is_empty(), "{command}: {reject:?}");
+        assert!(String::from_utf8_lossy(&reject.stderr)
+            .contains("missing or redirected configured Wang package cache"), "{reject:?}");
+        assert_eq!(fs::read(&lock).unwrap(), before);
+        assert_eq!(git_files.map(|name| fs::read(cache.join(name)).unwrap()), cache_before);
+    }
+
+    let nested = f.root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("wang.toml"), format!(
+        "[package]\nname='nested'\nentry='main.wang'\n[dependencies]\nhub={{git_package={{origin='{0}',branch='main',subdir='libs'}}}}\nmath={{git_package={{origin='{0}',branch='main',subdir='libs/math'}}}}\n", f.url)).unwrap();
+    fs::write(nested.join("main.wang"),
+        "import hub;\nfn main() { Io.Println(hub.answer()); }\n").unwrap();
+    let acquired = f.cli(&nested, "member-home", "get", false);
+    assert!(acquired.status.success(), "{acquired:?}");
+    let nested_lock = fs::read(nested.join("wang.lock")).unwrap();
+    for command in ["check", "run"] {
+        let reject = f.cli(&nested, "member-home", command, false);
+        assert_eq!(reject.status.code(), Some(1), "{command}: {reject:?}");
+        assert!(reject.stdout.is_empty(), "{command}: {reject:?}");
+        assert!(String::from_utf8_lossy(&reject.stderr)
+            .contains("file import belongs to another installed package"), "{reject:?}");
+        assert_eq!(fs::read(nested.join("wang.lock")).unwrap(), nested_lock);
+        assert_eq!(fs::read(&lock).unwrap(), before);
+        assert_eq!(git_files.map(|name| fs::read(cache.join(name)).unwrap()), cache_before);
+    }
+    f.reject(&app, "member-home", "E_GIT_PACKAGE_OFFLINE");
+    let dirty = cache.join("libs/math/api.wang");
+    let source = fs::read(&dirty).unwrap();
+    fs::write(&dirty, "pub fn answer() -> int { return 99; }\n").unwrap();
+    let rejected = f.cli(&app, "member-home", "run", false);
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    assert!(rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("does not match its locked Git blob"), "{rejected:?}");
+    fs::write(&dirty, source).unwrap();
+    assert_eq!(fs::read(&lock).unwrap(), before);
+    assert_eq!(git_files.map(|name| fs::read(cache.join(name)).unwrap()), cache_before);
 }

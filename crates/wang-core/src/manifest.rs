@@ -5,7 +5,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 mod graph;
-pub(crate) use graph::Selections;
+pub(crate) use graph::{installed_application_root, installed_source_graph, SelectedPin, Selections};
 pub(crate) mod identity_lock;
 mod update;
 
@@ -39,6 +39,67 @@ pub struct Dependency {
     pub tag: Option<String>,
     pub branch: Option<String>,
     pub path: Option<String>,
+    /// A separately named package in a repository. Do not combine with the
+    /// legacy root source fields: older tools must not silently use the root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_package: Option<GitPackage>,
+    // Reject the tempting legacy spelling explicitly. Keeping the actual
+    // selector in its own envelope also prevents an older tool from using
+    // the repository root for a new subdirectory declaration.
+    #[doc(hidden)]
+    #[serde(default, rename = "subdir", skip_serializing_if = "Option::is_none")]
+    pub invalid_bare_subdir: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitPackage {
+    pub origin: String,
+    pub subdir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+fn valid_member_subdir(path: &str) -> bool {
+    let count = path.split('/').count();
+    !path.is_empty() && path.len() <= 240 && count <= 16 && path.split('/').all(|part| {
+        let stem = part.split('.').next().unwrap_or_default().to_ascii_uppercase();
+        !part.is_empty() && !part.starts_with('.') && !part.ends_with('.')
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            && !stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
+                .is_some_and(|digit| digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit())
+    })
+}
+
+impl Dependency {
+    fn validate_git_package(&self, name: &str) -> Result<(), String> {
+        if self.invalid_bare_subdir.is_some() {
+            return Err(format!("E_GIT_PACKAGE_DECLARATION: use git_package.subdir for dependency {name}"));
+        }
+        let Some(member) = &self.git_package else { return Ok(()) };
+        if self.git.is_some() || self.tag.is_some() || self.branch.is_some() || self.path.is_some()
+            || !valid_member_subdir(&member.subdir) || member.origin.is_empty()
+            || member.origin.chars().any(char::is_control)
+            || (member.tag.is_some() == member.branch.is_some())
+            || !member.tag.as_deref().or(member.branch.as_deref()).is_some_and(valid_lock_ref_name)
+        {
+            return Err(format!("E_GIT_PACKAGE_DECLARATION: dependency {name} requires one named ref, origin and a canonical relative Git package subdir"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_git(&self) -> bool {
+        self.git_package.is_some() || (self.path.is_none() && self.git.is_some())
+    }
+}
+
+impl Manifest {
+    pub(crate) fn uses_git_packages(&self) -> bool {
+        self.dependencies.values().any(|dep| dep.git_package.is_some())
+    }
 }
 
 /// Lifecycle hooks declared in `[build]` of `wang.toml`. Each value is a
@@ -151,7 +212,9 @@ impl Manifest {
     }
 
     pub(crate) fn parse(path: &Path, text: &str) -> Result<Self, String> {
-        toml::from_str(text).map_err(|e| format!("invalid {}: {}", path.display(), e))
+        let manifest: Self = toml::from_str(text).map_err(|e| format!("invalid {}: {}", path.display(), e))?;
+        for (name, dependency) in &manifest.dependencies { dependency.validate_git_package(name)?; }
+        Ok(manifest)
     }
 
     /// A discovered manifest is optional only when its directory entry does
@@ -436,6 +499,9 @@ fn configure_named_git(command: &mut Command) {
 /// Resolve one dependency to a package root, cloning public git tags into the
 /// local Wang package cache the same way `go get` does.
 pub fn resolve_dependency(root: &Path, dep: &Dependency) -> Result<PathBuf, String> {
+    if dep.git_package.is_some() {
+        return Err("E_GIT_PACKAGE_SCOPE: Git members require the checked installed package graph".into());
+    }
     if let Some(path) = &dep.path {
         let resolved = root.join(path);
         return std::fs::canonicalize(&resolved)
@@ -495,6 +561,7 @@ fn ref_tip(repo: &Path, reference: &str) -> Option<String> {
 
 const LEGACY_LOCK_VERSION: u32 = 1;
 const LOCK_VERSION: u32 = 2;
+const MEMBER_LOCK_VERSION: u32 = 3;
 
 fn load_lock(root: &Path) -> Result<Option<LockFile>, String> {
     read_lock(root).map(|lock| lock.map(|(parsed, _)| parsed))
@@ -514,10 +581,10 @@ pub(crate) fn read_lock(root: &Path) -> Result<Option<(LockFile, String)>, Strin
 pub(crate) fn parse_lock(path: &Path, text: &str) -> Result<LockFile, String> {
     let lock: LockFile = toml::from_str(text)
         .map_err(|err| format!("invalid dependency lock {}: {err}", path.display()))?;
-    if !matches!(lock.version, LEGACY_LOCK_VERSION | LOCK_VERSION) {
+    if !matches!(lock.version, LEGACY_LOCK_VERSION | LOCK_VERSION | MEMBER_LOCK_VERSION) {
         return Err(format!(
-            "unsupported dependency lock version {} in {}; expected version 1 or {}",
-            lock.version, path.display(), LOCK_VERSION,
+            "unsupported dependency lock version {} in {}; expected version 1, 2 or 3",
+            lock.version, path.display(),
         ));
     }
     lock.check_selectors()?;
@@ -662,6 +729,8 @@ struct LockPackage {
     // Kept on the wire as "tag": the name of either named selector.
     #[serde(skip_serializing_if = "Option::is_none")]
     tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subdir: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     commit: Option<String>,
 }
@@ -674,11 +743,20 @@ fn ambiguous_git_pin(name: &str) -> String {
 impl LockFile {
     fn check_selectors(&self) -> Result<(), String> {
         for row in &self.packages {
+            if let Some(path) = &row.subdir {
+                if self.version != MEMBER_LOCK_VERSION || !valid_member_subdir(path)
+                    || !row.git.as_ref().is_some_and(|origin| !origin.is_empty())
+                    || !matches!(row.selector, Some(LockSelector::Tag | LockSelector::Branch))
+                    || !row.commit.as_deref().is_some_and(is_commit_id)
+                {
+                    return Err(format!("invalid wang.lock Git member for dependency {}", row.name));
+                }
+            }
             let valid = match (self.version, row.git.is_some(), row.selector) {
                 (LEGACY_LOCK_VERSION, _, None) => true,
-                (LOCK_VERSION, false, None) => row.tag.is_none() && row.commit.is_none(),
-                (LOCK_VERSION, true, Some(LockSelector::Head)) => row.tag.is_none(),
-                (LOCK_VERSION, true, Some(LockSelector::Tag | LockSelector::Branch)) =>
+                (LOCK_VERSION | MEMBER_LOCK_VERSION, false, None) => row.tag.is_none() && row.commit.is_none(),
+                (LOCK_VERSION | MEMBER_LOCK_VERSION, true, Some(LockSelector::Head)) => row.tag.is_none(),
+                (LOCK_VERSION | MEMBER_LOCK_VERSION, true, Some(LockSelector::Tag | LockSelector::Branch)) =>
                     row.tag.as_deref().is_some_and(valid_lock_ref_name),
                 _ => false,
             };
@@ -689,8 +767,12 @@ impl LockFile {
         Ok(())
     }
     fn git_entry(&self, name: &str, git: &str) -> Result<Option<&LockPackage>, String> {
+        self.git_entry_at(name, git, None)
+    }
+
+    fn git_entry_at(&self, name: &str, git: &str, subdir: Option<&str>) -> Result<Option<&LockPackage>, String> {
         let mut rows = self.packages.iter().filter(|row| {
-            row.name == name && row.git.as_deref() == Some(git)
+            row.name == name && row.git.as_deref() == Some(git) && row.subdir.as_deref() == subdir
         });
         let first = rows.next();
         if rows.next().is_some() {
@@ -706,7 +788,7 @@ impl LockFile {
         let mut keys = HashSet::new();
         for row in &self.packages {
             if let Some(git) = &row.git {
-                if !keys.insert((&row.name, git)) {
+                if !keys.insert((&row.name, git, row.subdir.as_deref())) {
                     return Err(ambiguous_git_pin(&row.name));
                 }
             }

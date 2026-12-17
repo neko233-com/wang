@@ -46,3 +46,32 @@ pwsh -NoProfile -File ./editors/build.ps1 -IdeHome "D:\IDE\Rider"
 JetBrains [自定义更新源](https://plugins.jetbrains.com/docs/intellij/custom-plugin-repository.html) 必须先有公开 HTTPS 索引和对应 ZIP。维护者发布并设为 Latest 后，确认 `https://github.com/neko233-com/wang/releases/latest/download/updatePlugins.xml` 可访问，再添加到 Manage Plugin Repositories。是否自动安装由 IDE 设置决定。磁盘安装不等于已订阅。VS Code、OpenIDEA 和 npm 目前按版本手动安装，未接入市场自动发布。不得把本地打包、CI 或生成索引写成已上架。
 
 GitHub 统计与 IDE 识别相互独立。按 [Linguist 贡献规则](https://github.com/github-linguist/linguist/blob/main/CONTRIBUTING.md#language-extension-and-filename-usage-requirements)，常规源码扩展名需要过去一年索引至少 2,000 个非 fork 公开文件，且分布于不同作者和项目。达到门槛后再准备语言元数据、样本与 TextMate 语法；不以批量生成文件凑数。
+## Agent CLI：语义重命名预览
+
+```text
+wang refactor rename path/to/package --file src/main.wang --at-byte 142 --to Reload
+```
+
+CLI 在明确指定的本地包根（必须含 `wang.toml`）检查入口及实际文件导入图。
+`--file` 是使用 `/` 的准确包内路径；`--at-byte` 是定位到函数名词元内部的
+零起点 UTF-8 原始字节偏移，不是编辑器的 UTF-16 坐标。可从声明或任何受检
+直接调用选中普通顶层函数；跨文件调用仅改别名后的函数名。
+同名的其他定义、注释、字符串和别名不改。
+
+stdout 是一行 `wang-refactor-rename/1` JSON。成功时 `plan` 包含作用域、声明位置、
+`snapshot_sha256`、全部受查输入及其 SHA-256（缺失的 `wang.lock` 为 `null`）、
+以及按相对路径排序的 `files`。每个文件包含 `base_sha256`/`result_sha256` 和
+按升序排列的原字节半开区间 `start..end`、预期原文 `old`、替换文 `replacement`。
+这不是统一 diff，也不要求使用某一种编辑工具。Agent 应先核对仍是同一批输入，
+然后在自己选定的工具中按倒序位置应用，并重新执行 Wang 检查。
+可用 `--expect-snapshot SHA` 拒绝基于旧快照的操作。绝对路径不进回执。
+
+该命令只生成计划，不写入源文件、锁、缓存或产物，不运行钩子、程序或 Git。
+它在内存重解析和重查新图，对照选中声明和调用的确切绑定并重读原快照；
+但不是磁盘事务，也不覆盖包外或未加载的调用者。首版拒绝包依赖导入、
+重定向、错误项目、入口公开 ABI、更改可见性、目标函数值引用、动态反射、
+外部绑定、方法、泛型目标，以及已加载源码中可能引用旧名、却未被编译器证明的
+位置（例如尚未实例化的泛型方法）；拒绝时退出 1，`plan: null`，
+不输出部分编辑。若清单声明了安装式 Git 子包，即使没有导入它，也会在解析包依赖前拒绝。
+最多检查 64 个源文件、每文件 1 MiB、源码合计 4 MiB，
+配置和锁各 64 KiB，最多给出 2,048 处替换。原 `wang editor` 协议保持不变。

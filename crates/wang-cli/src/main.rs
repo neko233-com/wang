@@ -22,6 +22,7 @@ use wang_core::Vm;
 #[cfg(test)]
 mod library_profile_tests;
 mod analysis_transport;
+mod refactor;
 mod bundle;
 mod build_plan;
 mod hot_session;
@@ -191,6 +192,11 @@ enum Command {
         /// Validate a local rename without modifying the file.
         #[arg(long)]
         rename: Option<String>,
+    },
+    /// Prepare a read-only semantic source edit plan for an agent.
+    Refactor {
+        #[command(subcommand)]
+        command: refactor::Command,
     },
     /// Format Wang sources in place. Use `--check` to verify without writing.
     Format {
@@ -562,6 +568,7 @@ fn main() {
                 .map(usize::to_string).collect::<Vec<_>>().join("\t"));
             Ok(())
         })(),
+        Command::Refactor { command } => return refactor::run(command),
         Command::Format { path, check } => cmd_format(&path, check),
         Command::BuildBin { path, out, mode, backend, profile, private_symbols: true, .. } =>
             private_symbol_build::run(&path, out.as_deref(), &mode, backend.as_deref(), profile.as_deref()),

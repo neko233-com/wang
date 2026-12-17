@@ -177,7 +177,7 @@ fn typed_slot_name(repo: &Path) -> Result<&str, String> {
         .ok_or_else(|| "invalid typed Git cache slot".into())
 }
 
-fn named_read(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+pub(super) fn named_read(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = offline_named_command(repo).args(args).output()
         .map_err(|_| "cannot run Git for the typed dependency cache")?;
     if !output.status.success() { return Err("cannot read the typed Git cache".into()); }
@@ -230,6 +230,16 @@ pub(super) fn admitted_named_tip(repo: &Path, name: &str, origin: &str) -> Resul
         return Err(invalid());
     }
     Ok(commit.to_owned())
+}
+
+/// Unlike the legacy restore path, never check out or fetch an object.
+pub(super) fn require_installed_pin(repo: &Path, name: &str, origin: &str, pin: &str) -> Result<(), String> {
+    check_named_origin(repo, name, origin)?;
+    if detached_head(repo).as_deref() == Some(pin) {
+        Ok(())
+    } else {
+        Err(format!("E_GIT_PACKAGE_PIN: installed named Git checkout for {name} does not match its locked commit; provision the exact detached checkout separately"))
+    }
 }
 
 pub(super) fn ensure_named_pin(repo: &Path, name: &str, origin: &str, pin: &str) -> Result<(), String> {

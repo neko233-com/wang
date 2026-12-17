@@ -13,6 +13,7 @@ pub mod layout;
 pub mod flow;
 pub mod foundation;
 pub mod editor;
+pub mod edit_plan;
 pub mod formatter;
 pub mod host;
 mod hot_schema;

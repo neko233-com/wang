@@ -386,12 +386,12 @@ impl MatchPattern {
         }
     }
 
-    fn renumber(&mut self, next: &mut ExprId) {
+    fn renumber(&mut self, next: &mut ExprId, observe: &mut impl FnMut(&Expr)) {
         match self {
             Self::Any | Self::InlineSum { .. } => {}
-            Self::Constant(e) => renumber_expr(e, next),
+            Self::Constant(e) => renumber_expr(e, next, observe),
             Self::Sequence { items, .. } => {
-                for item in items { item.renumber(next); }
+                for item in items { item.renumber(next, observe); }
             }
         }
     }
@@ -499,19 +499,29 @@ impl ModuleAst {
         &mut self, next: &mut ExprId,
         free_function: &mut impl FnMut(&FnDecl, std::ops::Range<ExprId>),
     ) {
+        self.renumber_observed(next, free_function, &mut |_| {});
+    }
+
+    /// Observe exactly the source expressions that receive the checker's
+    /// global IDs, without introducing a parallel tree traversal.
+    pub(crate) fn renumber_observed(
+        &mut self, next: &mut ExprId,
+        free_function: &mut impl FnMut(&FnDecl, std::ops::Range<ExprId>),
+        observe: &mut impl FnMut(&Expr),
+    ) {
         for item in &mut self.items {
             match item {
                 Item::Fn(f) => {
                     if let Some(body) = &mut f.body {
                         let first = *next;
-                        renumber_block(body, next);
+                        renumber_block_observed(body, next, observe);
                         free_function(f, first..*next);
                     }
                 }
                 Item::Struct(s) => {
                     for method in &mut s.methods {
                         if let Some(body) = &mut method.body {
-                            renumber_block(body, next);
+                            renumber_block_observed(body, next, observe);
                         }
                     }
                 }
@@ -520,7 +530,7 @@ impl ModuleAst {
                 Item::Enum(_) => {}
                 Item::Global(g) => {
                     if let Some(init) = &mut g.init {
-                        renumber_expr(init, next);
+                        renumber_expr(init, next, observe);
                     }
                 }
             }
@@ -529,98 +539,103 @@ impl ModuleAst {
 }
 
 pub(crate) fn renumber_block(block: &mut Block, next: &mut ExprId) {
+    renumber_block_observed(block, next, &mut |_| {});
+}
+
+fn renumber_block_observed(block: &mut Block, next: &mut ExprId, observe: &mut impl FnMut(&Expr)) {
     for stmt in &mut block.stmts {
         match stmt {
-            Stmt::Let { init, .. } => renumber_expr(init, next),
+            Stmt::Let { init, .. } => renumber_expr(init, next, observe),
             Stmt::Assign { target, value, .. } => {
-                renumber_expr(target, next);
-                renumber_expr(value, next);
+                renumber_expr(target, next, observe);
+                renumber_expr(value, next, observe);
             }
-            Stmt::Expr(e) => renumber_expr(e, next),
+            Stmt::Expr(e) => renumber_expr(e, next, observe),
             Stmt::If {
                 cond,
                 then_block,
                 else_block,
                 ..
             } => {
-                renumber_expr(cond, next);
-                renumber_block(then_block, next);
+                renumber_expr(cond, next, observe);
+                renumber_block_observed(then_block, next, observe);
                 if let Some(b) = else_block {
-                    renumber_block(b, next);
+                    renumber_block_observed(b, next, observe);
                 }
             }
             Stmt::While { cond, body, .. } => {
-                renumber_expr(cond, next);
-                renumber_block(body, next);
+                renumber_expr(cond, next, observe);
+                renumber_block_observed(body, next, observe);
             }
             Stmt::For {
                 start, end, body, ..
             } => {
-                renumber_expr(start, next);
-                renumber_expr(end, next);
-                renumber_block(body, next);
+                renumber_expr(start, next, observe);
+                renumber_expr(end, next, observe);
+                renumber_block_observed(body, next, observe);
             }
             Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return { value: None, .. } => {}
-            Stmt::Return { value: Some(e), .. } => renumber_expr(e, next),
-            Stmt::Spawn { call, .. } => renumber_expr(call, next),
-            Stmt::Block(b) => renumber_block(b, next),
+            Stmt::Return { value: Some(e), .. } => renumber_expr(e, next, observe),
+            Stmt::Spawn { call, .. } => renumber_expr(call, next, observe),
+            Stmt::Block(b) => renumber_block_observed(b, next, observe),
         }
     }
 }
 
-fn renumber_expr(expr: &mut Expr, next: &mut ExprId) {
+fn renumber_expr(expr: &mut Expr, next: &mut ExprId, observe: &mut impl FnMut(&Expr)) {
     expr.id = *next;
     *next += 1;
+    observe(expr);
     match &mut expr.kind {
         ExprKind::Int(_) | ExprKind::WideInt(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Ident(_)
         | ExprKind::BytesLit(_) => {}
         ExprKind::Str(segs) => {
             for seg in segs {
                 if let StrSeg::Expr(e) = seg {
-                    renumber_expr(e, next);
+                    renumber_expr(e, next, observe);
                 }
             }
         }
-        ExprKind::Unary { expr, .. } => renumber_expr(expr, next),
-        ExprKind::Await(expr) => renumber_expr(expr, next),
+        ExprKind::Unary { expr, .. } => renumber_expr(expr, next, observe),
+        ExprKind::Await(expr) => renumber_expr(expr, next, observe),
         ExprKind::Match { subject, arms } => {
-            renumber_expr(subject, next);
+            renumber_expr(subject, next, observe);
             for arm in arms {
-                arm.pattern.renumber(next);
-                if let Some(guard) = &mut arm.guard { renumber_expr(guard, next); }
-                renumber_expr(&mut arm.result, next);
+                arm.pattern.renumber(next, observe);
+                if let Some(guard) = &mut arm.guard { renumber_expr(guard, next, observe); }
+                renumber_expr(&mut arm.result, next, observe);
             }
         }
         ExprKind::Binary { left, right, .. } => {
-            renumber_expr(left, next);
-            renumber_expr(right, next);
+            renumber_expr(left, next, observe);
+            renumber_expr(right, next, observe);
         }
         ExprKind::Range { start, end } => {
-            renumber_expr(start, next);
-            renumber_expr(end, next);
+            renumber_expr(start, next, observe);
+            renumber_expr(end, next, observe);
         }
         ExprKind::Call { callee, args } => {
-            renumber_expr(callee, next);
+            renumber_expr(callee, next, observe);
             for arg in args {
-                renumber_expr(arg, next);
+                renumber_expr(arg, next, observe);
             }
         }
-        ExprKind::Field { base, .. } => renumber_expr(base, next),
+        ExprKind::Field { base, .. } => renumber_expr(base, next, observe),
         ExprKind::EnumVariant { .. } => {}
         ExprKind::Index { base, index } => {
-            renumber_expr(base, next);
-            renumber_expr(index, next);
+            renumber_expr(base, next, observe);
+            renumber_expr(index, next, observe);
         }
         ExprKind::Array(items) => {
             for item in items {
-                renumber_expr(item, next);
+                renumber_expr(item, next, observe);
             }
         }
         ExprKind::StructLit { fields, .. } => {
             for (_, e) in fields {
-                renumber_expr(e, next);
+                renumber_expr(e, next, observe);
             }
         }
-        ExprKind::Cast { expr, .. } => renumber_expr(expr, next),
+        ExprKind::Cast { expr, .. } => renumber_expr(expr, next, observe),
     }
 }

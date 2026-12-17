@@ -5,6 +5,8 @@ use crate::{
     parser, SourceFile, Span, Type,
 };
 use serde::Serialize;
+
+pub mod refactor;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Serialize, Debug)]

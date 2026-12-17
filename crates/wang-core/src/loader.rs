@@ -121,6 +121,34 @@ pub(crate) fn load_workspace_snapshot(
         LoadMode::LocalSnapshot, Some(failed), Some(root))
 }
 
+/// This lane cannot resolve package dependencies. Bounds apply at each
+/// actual plain-file read, not after allocating arbitrary input.
+pub(crate) fn load_refactor_snapshot(
+    project: &Project, root: &crate::project::LocalWorkspaceRoot,
+) -> Result<LoadedProject, Vec<Diagnostic>> {
+    let mut failed = FailedWatchLoad::default();
+    load_mode_with_workspace(project, None, None, None, LoadMode::LocalRefactor,
+        Some(&mut failed), Some(root))
+}
+
+pub(crate) const REFACTOR_SOURCE_BYTES: usize = 1024 * 1024;
+pub(crate) const REFACTOR_INPUT_BYTES: usize = 4 * REFACTOR_SOURCE_BYTES;
+pub(crate) const REFACTOR_INPUT_FILES: usize = 64;
+pub(crate) const REFACTOR_CONFIG_BYTES: usize = 64 * 1024;
+
+pub(crate) fn read_refactor_text(path: &Path, cap: usize) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut input = std::fs::File::open(path)?.take(cap as u64 + 1);
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes)?;
+    if bytes.len() > cap {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "refactor input byte limit"));
+    }
+    String::from_utf8(bytes).map_err(|_| std::io::Error::new(
+        std::io::ErrorKind::InvalidData, "refactor input is not UTF-8",
+    ))
+}
+
 /// Project-relative target without using the filesystem or escaping the
 /// supplied virtual root. The loaders additionally compare the actual file.
 pub(crate) fn local_file_import(base: &Path, request: &Path) -> Option<PathBuf> {
@@ -148,6 +176,7 @@ enum LoadMode {
     InstalledArchive,
     ConfigSnapshot,
     LocalSnapshot,
+    LocalRefactor,
 }
 
 fn load_mode(
@@ -176,11 +205,23 @@ fn load_mode_with_workspace(
     project.validate_profile(profile).map_err(|message| {
         vec![Diagnostic::error_code(None, Span::default(), "E_MODULE_PROFILE", message)]
     })?;
-    let root = match workspace {
-        Some(workspace) => workspace.admit_dir(&project.root).map_err(|message| {
+    let member_root = if project.manifest.uses_git_packages() {
+        if mode != LoadMode::Ordinary || workspace.is_some() || script.is_some() || project.single_file {
+            return Err(vec![Diagnostic::error_code(None, Span::default(), "E_GIT_PACKAGE_SCOPE",
+                "installed Git packages require an ordinary filesystem source project")]);
+        }
+        Some(manifest::installed_application_root(&project.root).map_err(|message| {
+            vec![Diagnostic::error_code(None, Span::default(), "E_GIT_PACKAGE_SCOPE", message)]
+        })?)
+    } else {
+        None
+    };
+    let root = match (member_root.as_ref(), workspace) {
+        (Some(boundary), _) => boundary.path().to_owned(),
+        (_, Some(workspace)) => workspace.admit_dir(&project.root).map_err(|message| {
             vec![Diagnostic::error_code(None, Span::default(), "E_CHECK_SESSION_WORKSPACE_PATH", message)]
         })?,
-        None => std::fs::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone()),
+        _ => std::fs::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone()),
     };
     let mut loader = Loader {
         workspace,
@@ -189,9 +230,13 @@ fn load_mode_with_workspace(
         by_path: HashMap::new(),
         manifests: HashMap::new(),
         application_root: root.clone(),
-        local_only: matches!(mode, LoadMode::LocalOnly | LoadMode::LocalSnapshot),
-        selections: manifest::Selections::default(),
+        local_only: matches!(mode, LoadMode::LocalOnly | LoadMode::LocalSnapshot | LoadMode::LocalRefactor),
+        refactor_remaining: (mode == LoadMode::LocalRefactor).then_some(REFACTOR_INPUT_BYTES),
+        selections: manifest::Selections::for_application(&project.manifest),
+        member_root,
+        member_edges: HashMap::new(),
         ordinary_pins: HashMap::new(),
+        active_packages: HashSet::from([root.clone()]),
         pinned_watch_sources: HashMap::new(),
         native_locks: BTreeMap::new(),
         diagnostics: Vec::new(),
@@ -216,7 +261,14 @@ fn load_mode_with_workspace(
     let entry = if let Some((source, ast)) = script {
         loader.register_module(&root, &project.manifest, source, ast, false, 0, true)
     } else {
-        loader.load_module(&root, &project.manifest, &project.entry, !project.single_file, 0, None)
+        let member_entry;
+        let entry = if loader.member_root.is_some() {
+            member_entry = project.manifest.entry_path(&root);
+            member_entry.as_path()
+        } else {
+            project.entry.as_path()
+        };
+        loader.load_module(&root, &project.manifest, entry, !project.single_file, 0, None)
     };
     let Some(entry) = entry else {
         if loader.diagnostics.is_empty() {
@@ -234,7 +286,7 @@ fn load_mode_with_workspace(
         manifests: std::mem::take(&mut loader.manifests),
         locked,
     });
-    let snapshot = matches!(mode, LoadMode::ConfigSnapshot | LoadMode::LocalSnapshot);
+    let snapshot = matches!(mode, LoadMode::ConfigSnapshot | LoadMode::LocalSnapshot | LoadMode::LocalRefactor);
     let consumed_configs = snapshot.then(|| {
         let locks = &loader.native_locks;
         let mut configs: Vec<_> = std::mem::take(&mut loader.manifests).into_iter().map(|(root, manifest)| {
@@ -268,8 +320,12 @@ struct Loader<'a> {
     manifests: HashMap<PathBuf, Manifest>,
     application_root: PathBuf,
     local_only: bool,
+    refactor_remaining: Option<usize>,
     selections: manifest::Selections,
-    ordinary_pins: HashMap<PathBuf, manifest::identity_lock::PinnedCheckout>,
+    member_root: Option<crate::project::LocalWorkspaceRoot>,
+    member_edges: HashMap<PathBuf, HashMap<String, PathBuf>>,
+    ordinary_pins: HashMap<PathBuf, PinnedPackage>,
+    active_packages: HashSet<PathBuf>,
     pinned_watch_sources: HashMap<PathBuf, [u8; 32]>,
     // Keep the validated input, including absence, for both ordinary and
     // read-only identity resolution. Only config snapshots export digests.
@@ -281,6 +337,48 @@ struct Loader<'a> {
     cache: Option<&'a mut ParseCache>,
     locked: Option<HashMap<PathBuf, manifest::identity_lock::LockedGit>>,
     source_watch: Option<WatchLoad<'a>>,
+}
+
+struct PinnedPackage {
+    checkout: PathBuf,
+    boundary: Option<crate::project::LocalWorkspaceRoot>,
+    proof: manifest::identity_lock::PinnedCheckout,
+}
+
+impl PinnedPackage {
+    fn new(root: &Path, pin: &manifest::SelectedPin) -> Result<Self, String> {
+        let boundary = if pin.strict {
+            Some(crate::project::LocalWorkspaceRoot::open(root)
+                .map_err(|_| "E_GIT_PACKAGE_PATH: cannot identify the selected installed package")?)
+        } else { None };
+        if boundary.as_ref().is_some_and(|b| b.path() != root) {
+            return Err("E_GIT_PACKAGE_PATH: installed package path is not exact".into());
+        }
+        let proof = if pin.strict {
+            manifest::identity_lock::PinnedCheckout::new_named(pin.commit.clone())
+        } else {
+            manifest::identity_lock::PinnedCheckout::new(pin.commit.clone())
+        };
+        Ok(Self { checkout: pin.checkout.clone(), boundary, proof })
+    }
+
+    fn shares_pin(&self, other: &Self) -> bool {
+        self.boundary.is_some() && other.boundary.is_some() && self.checkout == other.checkout
+            && self.proof.commit() == other.proof.commit()
+    }
+
+    fn read_text(&mut self, file: &Path) -> Result<Option<(String, [u8; 32])>, String> {
+        if let Some(boundary) = &self.boundary {
+            if boundary.admit_file(file).ok().as_deref() != Some(file) {
+                return Err("E_GIT_PACKAGE_PATH: installed input is redirected or outside its package".into());
+            }
+        }
+        self.proof.read_text(&self.checkout, file)
+    }
+
+    fn prefetch(&mut self, files: impl IntoIterator<Item = PathBuf>) {
+        self.proof.prefetch(&self.checkout, files);
+    }
 }
 
 struct WatchLoad<'a> {
@@ -344,6 +442,16 @@ impl<'a> Loader<'a> {
         canonical: &Path,
         imported_from: Option<ImportSite<'_>>,
     ) -> std::io::Result<String> {
+        if let Some(remaining) = self.refactor_remaining.as_mut() {
+            if !canonical.starts_with(package_root) || canonical.extension().is_none_or(|ext| ext != "wang")
+                || self.modules.len() >= REFACTOR_INPUT_FILES
+            {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "refactor source outside supported graph"));
+            }
+            let text = read_refactor_text(canonical, (*remaining).min(REFACTOR_SOURCE_BYTES))?;
+            *remaining -= text.len();
+            return Ok(text);
+        }
         let Some(attempt) = imported_from
             .filter(|_| file == canonical)
             .and_then(|site| self.observe_local_leaf(package_root, file, site))
@@ -405,6 +513,20 @@ impl<'a> Loader<'a> {
         } else {
             file
         };
+        let member_boundary = self.member_root.as_ref()
+            .filter(|_| package_root == self.application_root.as_path())
+            .or_else(|| self.ordinary_pins.get(package_root).and_then(|pin| pin.boundary.as_ref()));
+        let exact_member_file = match member_boundary {
+            Some(boundary) => match boundary.admit_file(file) {
+                Ok(exact) if exact.extension().and_then(|ext| ext.to_str()) == Some("wang") => Some(exact),
+                _ => {
+                    self.diagnostics.push(io_diagnostic(
+                        "E_GIT_PACKAGE_PATH: installed entry or import is not an ordinary in-package .wang file".into()));
+                    return None;
+                }
+            },
+            None => None,
+        };
         let canonical = match std::fs::canonicalize(file) {
             Ok(path) => path,
             Err(e) => {
@@ -459,10 +581,26 @@ impl<'a> Loader<'a> {
                 return None;
             }
         }
-        // An alias cannot reuse a pinned package's source as unverified
-        // application/path-dependency input (or vice versa).
-        if self.ordinary_pins.keys().any(|root| {
+        if let Some(exact) = exact_member_file {
+            if canonical != exact {
+                self.diagnostics.push(io_diagnostic("E_GIT_PACKAGE_PATH: installed source path is not exact".into()));
+                return None;
+            }
+            // A parent package never inherits a nested package's source. The
+            // complete declared owner map exists before any dependency source
+            // load, so this is independent of import and traversal order.
+            let owner = self.ordinary_pins.keys().filter(|root| canonical.starts_with(root))
+                .max_by_key(|root| root.components().count())
+                .map_or(self.application_root.as_path(), PathBuf::as_path);
+            if owner != package_root {
+                self.diagnostics.push(io_diagnostic(
+                    "E_GIT_PACKAGE_SCOPE: file import belongs to another installed package; use its declared package name".into()));
+                return None;
+            }
+        } else if self.ordinary_pins.iter().any(|(root, pin)| {
             root.as_path() != package_root && canonical.starts_with(root)
+                && !self.ordinary_pins.get(package_root).is_some_and(|owner|
+                    package_root.starts_with(root) && canonical.starts_with(package_root) && pin.shares_pin(owner))
         }) {
             self.diagnostics.push(io_diagnostic("pinned source is owned by a different package".into()));
             return None;
@@ -479,10 +617,13 @@ impl<'a> Loader<'a> {
             None
         };
         if let Some(&id) = self.by_path.get(&canonical) {
-            if self.locked.is_some() && self.modules[id].package_root != package_root {
+            if (self.locked.is_some() || self.selections.is_installed_only())
+                && self.modules[id].package_root != package_root
+            {
+                let code = if self.selections.is_installed_only() { "E_GIT_PACKAGE_SCOPE" } else { "E_STABLE_SYMBOL_LOCK" };
                 self.diagnostics.push(Diagnostic::error_code(
                     Some(self.modules[id].source.clone()), Span::default(),
-                    "E_STABLE_SYMBOL_LOCK", "source module has conflicting checked package owners",
+                    code, "source module has conflicting checked package owners",
                 ));
                 return None;
             }
@@ -493,7 +634,7 @@ impl<'a> Loader<'a> {
         }
         let text = if let Some(member) = pinned_file {
             let checkout = self.ordinary_pins.get_mut(package_root).expect("selected pinned checkout");
-            match checkout.read_text(package_root, &member) {
+            match checkout.read_text(&member) {
                 Ok(Some((text, observed))) => {
                     if self.source_watch.is_some() {
                         self.pinned_watch_sources.insert(canonical.clone(), observed);
@@ -596,6 +737,20 @@ impl<'a> Loader<'a> {
             return Some(id);
         }
 
+        if depth == 0 && self.member_root.is_some() {
+            // The application entry is in a physically disjoint local tree.
+            // Once parsed, validate the declared graph before following any
+            // import; lexical recovery above must not start package reads.
+            if crate::source::has_errors(&self.diagnostics) {
+                return Some(id);
+            }
+            if let Err(message) = self.prepare_member_graph() {
+                self.diagnostics.push(Diagnostic::error_code(
+                    Some(source.clone()), Span::default(), "E_GIT_PACKAGE_SCOPE", message));
+                return Some(id);
+            }
+        }
+
         let imports: Vec<_> = self.modules[id]
             .ast
             .items
@@ -606,9 +761,9 @@ impl<'a> Loader<'a> {
             })
             .collect();
 
-        if path.starts_with(package_root) && !crate::source::has_errors(&self.diagnostics) {
+        if self.member_root.is_none() && path.starts_with(package_root) && !crate::source::has_errors(&self.diagnostics) {
             if let (Some(checkout), Some(parent)) = (self.ordinary_pins.get_mut(package_root), path.parent()) {
-                checkout.prefetch(package_root, imports.iter().filter_map(|import| {
+                checkout.prefetch(imports.iter().filter_map(|import| {
                     let ImportPath::File(request) = &import.path else { return None };
                     let mut pieces = Path::new(request).components()
                         .filter(|piece| !matches!(piece, std::path::Component::CurDir));
@@ -672,6 +827,11 @@ impl<'a> Loader<'a> {
                     (alias, target_id, checked_file)
                 }
                 ImportPath::Package(name) => {
+                    if self.refactor_remaining.is_some() {
+                        self.diagnostics.push(Diagnostic::error_code(Some(source.clone()), import.span,
+                            "E_REFACTOR_DEPENDENCY", "rename plan allows only in-package file imports"));
+                        continue;
+                    }
                     // Authorize the declared package, not its local alias or origin.
                     // Do this even if another import has already populated by_path.
                     if !self.project.manifest.modules.is_allowed(name, self.profile) {
@@ -733,7 +893,7 @@ impl<'a> Loader<'a> {
                             ));
                             continue;
                         };
-                        if self.local_only && (dep.path.is_none() || dep.git.is_some()) {
+                        if self.local_only && (dep.path.is_none() || dep.git.is_some() || dep.git_package.is_some()) {
                             let (code, action) = if self.source_watch.is_some() {
                                 ("E_CHECK_SESSION_NONLOCAL", "check")
                             } else {
@@ -770,11 +930,19 @@ impl<'a> Loader<'a> {
                         };
                         let dep_entry = dep_manifest.entry_path(&dep_root);
                         let site = ImportSite { source: &source, span: import.span, local_leaf: false };
-                        let Some(dep_id) = self.load_module(
-                            &dep_root, &dep_manifest, &dep_entry, true, depth + 1, Some(site),
-                        ) else {
+                        let scoped = self.selections.is_installed_only();
+                        if scoped && !self.active_packages.insert(dep_root.clone()) {
+                            self.diagnostics.push(Diagnostic::error_code(
+                                Some(source.clone()), import.span, "E_GIT_PACKAGE_CYCLE",
+                                format!("dependency {name} closes an installed package cycle"),
+                            ));
                             continue;
-                        };
+                        }
+                        let dependency = self.load_module(
+                            &dep_root, &dep_manifest, &dep_entry, true, depth + 1, Some(site),
+                        );
+                        if scoped { self.active_packages.remove(&dep_root); }
+                        let Some(dep_id) = dependency else { continue; };
                         let alias = import.alias.clone().unwrap_or_else(|| name.clone());
                         if !is_valid_identifier(&alias) {
                             self.diagnostics.push(Diagnostic::error(
@@ -818,8 +986,17 @@ impl<'a> Loader<'a> {
             workspace.admit_file(&root.join("wang.lock"))?;
         }
         let path = root.join("wang.lock");
+        if self.refactor_remaining.is_some() {
+            let input = match read_refactor_text(&path, REFACTOR_CONFIG_BYTES) {
+                Ok(text) => Some((manifest::parse_lock(&path, &text)?, Sha256::digest(text.as_bytes()).into())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.to_string()),
+            };
+            self.native_locks.insert(root.to_owned(), input);
+            return Ok(());
+        }
         if let Some(checkout) = self.ordinary_pins.get_mut(root) {
-            let input = checkout.read_text(root, &path)?
+            let input = checkout.read_text(&path)?
                 .map(|(text, observed)| {
                     let digest = if self.source_watch.is_some() {
                         observed
@@ -849,9 +1026,26 @@ impl<'a> Loader<'a> {
         Ok(())
     }
 
+    fn prepare_member_graph(&mut self) -> Result<(), String> {
+        let lock = self.native_locks.get(&self.application_root)
+            .ok_or("missing application lock input")?.as_ref().map(|(lock, _)| lock);
+        let graph = manifest::installed_source_graph(&self.application_root, &self.project.manifest, lock)?;
+        for (root, selected) in graph.pins {
+            let pin = PinnedPackage::new(&root, &selected)?;
+            self.ordinary_pins.insert(root, pin);
+        }
+        self.manifests.extend(graph.manifests);
+        self.member_edges = graph.edges;
+        Ok(())
+    }
+
     fn resolve_dependency(
         &mut self, root: &Path, name: &str, dep: &manifest::Dependency,
     ) -> Result<PathBuf, String> {
+        if self.member_root.is_some() {
+            return self.member_edges.get(root).and_then(|edges| edges.get(name)).cloned()
+                .ok_or_else(|| format!("E_GIT_PACKAGE_SCOPE: dependency {name} lacks a checked installed package edge"));
+        }
         if let Some(workspace) = self.workspace {
             // The normal local-only guard already rejects Git and mixed edges.
             // Authorize the resolver's path before it can canonicalize it.
@@ -868,6 +1062,12 @@ impl<'a> Loader<'a> {
         } else {
             None
         };
+        if self.locked.is_some() && dep.git_package.is_some() {
+            return Err("E_GIT_PACKAGE_SCOPE: installed archive and stable identity queries do not yet admit Git subdirectory packages".into());
+        }
+        if dep.path.is_some() && self.ordinary_pins.get(&key).is_some_and(|pin| pin.boundary.is_some()) {
+            return Err(format!("E_GIT_PACKAGE_SCOPE: installed Git package cannot delegate to path dependency {name}"));
+        }
         if self.installed_archive && (dep.path.is_some() == dep.git.is_some()
             || (dep.path.is_some() && self.installed_pin(&key).is_some()))
         {
@@ -895,23 +1095,38 @@ impl<'a> Loader<'a> {
             Ok(root)
         } else {
             let (path, selected) = self.selections.load(root, name, dep, app, parent)?;
-            if let Some((canonical, commit)) = selected {
-                if !self.ordinary_pins.contains_key(&canonical)
-                    && (self.manifests.contains_key(&canonical)
-                        || self.modules.iter().any(|module| module.source.path.starts_with(&canonical)))
-                {
-                    return Err("a cached package was already consumed without its selected pin".into());
-                }
-                let checkout = self.ordinary_pins.entry(canonical.clone())
-                    .or_insert_with(|| manifest::identity_lock::PinnedCheckout::new(commit.clone()));
-                if checkout.commit() != commit {
-                    return Err("conflicting selected commits for one cached package".into());
+            if let Some(pin) = selected {
+                let canonical = path.canonicalize()
+                    .map_err(|_| "cannot identify the selected pinned package")?;
+                let proposed = PinnedPackage::new(&canonical, &pin)?;
+                if let Some(existing) = self.ordinary_pins.get(&canonical) {
+                    if existing.checkout != pin.checkout || existing.proof.commit() != pin.commit
+                        || existing.boundary.is_some() != pin.strict
+                    {
+                        return Err("conflicting selected commits for one cached package".into());
+                    }
+                } else {
+                    // The repository root can be a separate package from an
+                    // already admitted child. It cannot steal any child input
+                    // (or bless a previously consumed unpinned source).
+                    if self.manifests.contains_key(&canonical) || self.modules.iter().any(|module| {
+                        let owner = &module.package_root;
+                        module.source.path.starts_with(&canonical)
+                            && !(owner != &canonical && owner.starts_with(&canonical)
+                                && self.ordinary_pins.get(owner)
+                                    .is_some_and(|existing| proposed.shares_pin(existing)))
+                    }) {
+                        return Err("a cached package was already consumed without its selected pin".into());
+                    }
+                    self.ordinary_pins.insert(canonical.clone(), proposed);
                 }
                 return Ok(canonical);
             }
             if !self.ordinary_pins.is_empty() {
                 if let Ok(canonical) = path.canonicalize() {
-                    if self.ordinary_pins.contains_key(&canonical) {
+                    if self.ordinary_pins.iter().any(|(root, pin)|
+                        canonical == *root || (pin.boundary.is_some() && canonical.starts_with(root)))
+                    {
                         if dep.path.is_some() {
                             return Err("one source root cannot be both a local path and a pinned Git package".into());
                         }
@@ -924,6 +1139,12 @@ impl<'a> Loader<'a> {
     }
 
     fn manifest_for(&mut self, root: &Path, path_dependency: bool) -> Result<Manifest, String> {
+        if self.member_root.is_some() {
+            let manifest = self.manifests.get(root).cloned()
+                .ok_or("E_GIT_PACKAGE_SCOPE: package has no validated installed manifest")?;
+            self.watch_package_inputs(root);
+            return Ok(manifest);
+        }
         let canonical = match self.workspace {
             Some(workspace) => {
                 let root = workspace.admit_dir(root)?;
@@ -937,8 +1158,8 @@ impl<'a> Loader<'a> {
         } else {
             let manifest = if let Some(checkout) = self.ordinary_pins.get_mut(&canonical) {
                 let path = canonical.join("wang.toml");
-                checkout.prefetch(&canonical, [path.clone(), canonical.join("wang.lock")]);
-                let (text, observed) = checkout.read_text(&canonical, &path)?
+                checkout.prefetch([path.clone(), canonical.join("wang.lock")]);
+                let (text, observed) = checkout.read_text(&path)?
                     .ok_or("pinned dependency manifest is missing from its locked Git tree")?;
                 let manifest = Manifest::parse(&path, &text)?;
                 if let Some(watch) = &mut self.source_watch {

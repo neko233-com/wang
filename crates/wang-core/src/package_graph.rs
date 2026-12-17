@@ -183,7 +183,7 @@ fn package<'a>(
             config.manifest.dependencies.iter().map(|(name, dep)| Declaration {
                 name: label(name),
                 source: if dep.path.is_some() { "path" }
-                    else if dep.git.is_some() { "git" }
+                    else if dep.is_git() { "git" }
                     else { "unspecified" },
                 selected: selected.contains(&(key, name.as_str())),
             }).collect()

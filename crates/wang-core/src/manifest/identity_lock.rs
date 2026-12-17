@@ -104,6 +104,9 @@ fn resolve_with_mode(
     application: Option<&LockFile>,
     installed_archive: bool,
 ) -> Result<(PathBuf, Option<LockedGit>), String> {
+    if dependency.git_package.is_some() {
+        return Err("E_GIT_PACKAGE_SCOPE: installed archive and stable identity queries do not yet admit Git subdirectory packages".into());
+    }
     if dependency.path.is_some() {
         return resolve_dependency(parent, dependency).map(|root| (root, None));
     }
@@ -263,7 +266,14 @@ fn pinned_regular_blob(root: &Path, commit: &str, relative: &str) -> Result<Opti
 }
 
 fn pinned_regular_oid(root: &Path, commit: &str, relative: &str) -> Result<Option<String>, String> {
-    let entry = git_read(root, &["ls-tree", "--full-tree", "-z", commit, "--", relative])?;
+    pinned_regular_oid_with(root, commit, relative, git_read)
+}
+
+fn pinned_regular_oid_with(
+    root: &Path, commit: &str, relative: &str,
+    read: impl Fn(&Path, &[&str]) -> Result<Vec<u8>, String>,
+) -> Result<Option<String>, String> {
+    let entry = read(root, &["ls-tree", "--full-tree", "-z", commit, "--", relative])?;
     if entry.is_empty() {
         return Ok(None);
     }
@@ -296,6 +306,7 @@ enum TreeEntry {
 /// load. The owning Loader keys the state by the canonical checkout root.
 pub(crate) struct PinnedCheckout {
     commit: String,
+    named: bool,
     entries: HashMap<String, TreeEntry>,
     blobs: HashMap<String, std::sync::Arc<Vec<u8>>>,
     memo_bytes: usize,
@@ -305,10 +316,21 @@ impl PinnedCheckout {
     pub(crate) fn new(commit: String) -> Self {
         Self {
             commit,
+            named: false,
             entries: HashMap::new(),
             blobs: HashMap::new(),
             memo_bytes: 0,
         }
+    }
+
+    /// The caller already admitted the exact named checkout. All object
+    /// reads also bind its local .git and scrub inherited repository locators.
+    pub(crate) fn new_named(commit: String) -> Self {
+        Self { named: true, ..Self::new(commit) }
+    }
+
+    fn git_read(&self, root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+        if self.named { super::update::named_read(root, args) } else { git_read(root, args) }
     }
 
     pub(crate) fn commit(&self) -> &str {
@@ -339,7 +361,7 @@ impl PinnedCheckout {
         }
         let mut args = vec!["ls-tree", "--full-tree", "-z", &self.commit, "--"];
         args.extend(paths.iter().map(String::as_str));
-        let Ok(output) = git_read(root, &args) else { return };
+        let Ok(output) = self.git_read(root, &args) else { return };
         if let Some(entries) = exact_tree_rows(&paths, &output) {
             self.entries.extend(entries);
         }
@@ -357,7 +379,8 @@ impl PinnedCheckout {
             }
             Some(TreeEntry::Blob(oid)) => oid.clone(),
             None => {
-                let Some(oid) = pinned_regular_oid(root, &self.commit, relative)? else {
+                let Some(oid) = pinned_regular_oid_with(root, &self.commit, relative,
+                    |repo, args| self.git_read(repo, args))? else {
                     return Ok(None);
                 };
                 oid
@@ -366,12 +389,19 @@ impl PinnedCheckout {
         if let Some(blob) = self.blobs.get(&oid) {
             return Ok(Some(blob.clone()));
         }
-        let blob = std::sync::Arc::new(git_read(root, &["cat-file", "blob", &oid])?);
+        let blob = std::sync::Arc::new(self.git_read(root, &["cat-file", "blob", &oid])?);
         if self.blobs.len() < MAX_BLOBS_PER_LOAD && blob.len() <= MAX_BLOB_MEMO_BYTES - self.memo_bytes {
             self.memo_bytes += blob.len();
             self.blobs.insert(oid, blob.clone());
         }
         Ok(Some(blob))
+    }
+
+    /// Prove the exact tracked entry without reading package source bytes.
+    pub(super) fn has_regular_input(&self, root: &Path, file: &Path) -> Result<bool, String> {
+        let relative = installed_relative(root, file)?;
+        pinned_regular_oid_with(root, &self.commit, &relative,
+            |repo, args| self.git_read(repo, args)).map(|oid| oid.is_some())
     }
 
     /// Every admitted path still reads and compares its own live bytes. Only

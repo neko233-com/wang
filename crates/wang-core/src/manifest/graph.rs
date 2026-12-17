@@ -2,9 +2,10 @@
 //! independently maintained declaring package lock are distinct inputs.
 use super::{
     ambiguous_git_pin, ensure_commit, git_head, load_lock, ref_tip, resolve_dependency, update,
-    Dependency, LockFile, LockPackage, LockSelector, Manifest, Project, LOCK_VERSION,
+    Dependency, LockFile, LockPackage, LockSelector, Manifest, Project, LOCK_VERSION, MEMBER_LOCK_VERSION,
 };
-use std::collections::{HashMap, HashSet};
+use crate::project::LocalWorkspaceRoot;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,10 +24,27 @@ struct Checkout {
     commit: Option<String>,
 }
 
+/// A physical Git object and the package path that imports may use are
+/// deliberately separate. The loader verifies member-prefixed tree entries.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SelectedPin {
+    pub(crate) checkout: PathBuf,
+    pub(crate) commit: String,
+    pub(crate) strict: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct MemberKey {
+    origin: String,
+    subdir: String,
+}
+
 #[derive(Default)]
 pub(crate) struct Selections {
+    installed_only: bool,
     by_location: HashMap<PathBuf, Checkout>,
-    by_key: HashMap<(String, String), PathBuf>,
+    by_key: HashMap<(String, String, Option<String>), PathBuf>,
+    member_locations: HashMap<MemberKey, PathBuf>,
 }
 
 pub(super) fn conflict(name: &str) -> String {
@@ -38,10 +56,17 @@ pub(super) fn select<'a>(
     name: &str,
     origin: &str,
 ) -> Result<Option<&'a LockPackage>, String> {
-    let Some(lock) = lock else {
-        return Ok(None);
-    };
-    let row = lock.git_entry(name, origin)?;
+    select_at(lock, name, origin, None)
+}
+
+fn select_at<'a>(
+    lock: Option<&'a LockFile>,
+    name: &str,
+    origin: &str,
+    subdir: Option<&str>,
+) -> Result<Option<&'a LockPackage>, String> {
+    let Some(lock) = lock else { return Ok(None); };
+    let row = lock.git_entry_at(name, origin, subdir)?;
     if row.is_some_and(|p| !p.commit.as_deref().is_some_and(super::is_commit_id)) {
         return Err(format!("invalid wang.lock commit for dependency {name}"));
     }
@@ -81,6 +106,12 @@ pub(super) fn check_reference(
 }
 
 impl Selections {
+    pub(crate) fn for_application(manifest: &Manifest) -> Self {
+        Self { installed_only: manifest.uses_git_packages(), ..Self::default() }
+    }
+
+    pub(crate) fn is_installed_only(&self) -> bool { self.installed_only }
+
     /// The loader supplies the same validated snapshots it uses for watch
     /// baselines. An edge from the application has no separate parent lock.
     pub(crate) fn load(
@@ -90,7 +121,7 @@ impl Selections {
         dep: &Dependency,
         app: Option<&LockFile>,
         parent: Option<&LockFile>,
-    ) -> Result<(PathBuf, Option<(PathBuf, String)>), String> {
+    ) -> Result<(PathBuf, Option<SelectedPin>), String> {
         self.edge(root, name, dep, app, parent, Mode::Load)
             .map(|(path, _, pin)| (path, pin))
     }
@@ -103,13 +134,36 @@ impl Selections {
         app: Option<&LockFile>,
         parent: Option<&LockFile>,
         mode: Mode,
-    ) -> Result<(PathBuf, Option<LockPackage>, Option<(PathBuf, String)>), String> {
+    ) -> Result<(PathBuf, Option<LockPackage>, Option<SelectedPin>), String> {
+        let member = dep.git_package.as_ref();
+        if member.is_some() {
+            dep.validate_git_package(name)?;
+            if !self.installed_only || mode == Mode::Update {
+                return Err("E_GIT_PACKAGE_SCOPE: declare a Git member in the application manifest and use offline wang get with its separately installed named checkout".into());
+            }
+        }
+        let member_dep;
+        let dep = match member {
+            Some(member) => {
+                // Reuse exact named-selector/cache validation, never the
+                // declaring-package path resolver or acquiring root fallback.
+                member_dep = Dependency {
+                    git: Some(member.origin.clone()),
+                    tag: member.tag.clone(),
+                    branch: member.branch.clone(),
+                    ..Dependency::default()
+                };
+                &member_dep
+            }
+            None => dep,
+        };
         let Some(origin) = dep.git.as_deref().filter(|_| dep.path.is_none()) else {
             return resolve_dependency(root, dep).map(|p| (p, None, None));
         };
+        let subdir = member.map(|p| p.subdir.as_str());
         // Select both exact keys before any access to this dependency cache.
-        let project = select(app, name, origin)?;
-        let declaring = select(parent, name, origin)?;
+        let project = select_at(app, name, origin, subdir)?;
+        let declaring = select_at(parent, name, origin, subdir)?;
         check_reference(name, declaring, dep)?;
         if mode != Mode::Update {
             check_reference(name, project, dep)?;
@@ -126,6 +180,14 @@ impl Selections {
         };
         let selector = declared_selector(name, dep)?;
         let named = selector != LockSelector::Head;
+        if self.installed_only {
+            if !named {
+                return Err(format!("E_GIT_PACKAGE_SCOPE: offline Git member graph requires a named Git ref for dependency {name}"));
+            }
+            if mode == Mode::Load && required.is_none() {
+                return Err(format!("E_GIT_PACKAGE_PIN: dependency {name} is not locked for this Git package; run wang get offline"));
+            }
+        }
         let cache = super::package_cache_dir_under(&super::wang_home(), origin,
             dep.tag.as_deref(), dep.branch.as_deref());
 
@@ -135,6 +197,11 @@ impl Selections {
         let path = if named && mode != Mode::Update {
             // No acquiring resolver here: a vanished or unsafe slot is an
             // offline refusal, not a reason to clone or use an ancestor Git dir.
+            if self.installed_only {
+                LocalWorkspaceRoot::open(&cache).map_err(|_| {
+                    format!("E_GIT_PACKAGE_PATH: missing or redirected installed Git slot for {name}")
+                })?;
+            }
             update::installed_named_slot(&cache, name)?
         } else {
             let acquired = resolve_dependency(root, dep)?;
@@ -143,7 +210,7 @@ impl Selections {
         let location = path.canonicalize().map_err(|e| {
             format!("cannot identify Git checkout for dependency {name}: {e}")
         })?;
-        let key = (name.to_owned(), origin.to_owned());
+        let key = (name.to_owned(), origin.to_owned(), subdir.map(str::to_owned));
         if self.by_key.get(&key).is_some_and(|prior| prior != &location) {
             return Err(ambiguous_git_pin(name));
         }
@@ -172,12 +239,14 @@ impl Selections {
                 let tip = update::refresh_to_tip(&path, name, dep, project, &source, owner)?;
                 Some(tip)
             } else if let Some(pin) = required {
-                if named {
+                if self.installed_only {
+                    update::require_installed_pin(&path, name, origin, pin)?;
+                } else if named {
                     update::ensure_named_pin(&path, name, origin, pin)?;
                 } else {
                     ensure_commit(&path, pin)?;
                 }
-                if let Some(reference) = reference {
+                if let Some(reference) = reference.filter(|_| !self.installed_only) {
                     if ref_tip(&path, reference).is_some_and(|tip| tip != pin) {
                         eprintln!(
                             "[wang] lock: `{name}` reference `{reference}` moved; keeping pinned commit {pin} (use `wang get --update` to advance)"
@@ -200,9 +269,27 @@ impl Selections {
             });
             commit
         };
-        let consumed_pin = if mode == Mode::Load {
+        let package = match subdir {
+            Some(subdir) => {
+                let key = MemberKey { origin: origin.to_owned(), subdir: subdir.to_owned() };
+                if self.member_locations.get(&key).is_some_and(|prior| prior != &location) {
+                    return Err(format!("E_GIT_PACKAGE_PIN: one Git package selects incompatible checkouts for {name}"));
+                }
+                let boundary = LocalWorkspaceRoot::open(&location)
+                    .map_err(|_| format!("E_GIT_PACKAGE_PATH: cannot identify the checkout for {name}"))?;
+                let root = boundary.admit_dir(&location.join(subdir))
+                    .map_err(|_| format!("E_GIT_PACKAGE_PATH: missing or redirected Git package subdir for {name}"))?;
+                if root.canonicalize().ok().as_deref() != Some(root.as_path()) {
+                    return Err(format!("E_GIT_PACKAGE_PATH: Git package subdir is not exact for {name}"));
+                }
+                self.member_locations.insert(key, location.clone());
+                root
+            }
+            None => path,
+        };
+        let consumed_pin = if mode == Mode::Load || self.installed_only {
             required.map(str::to_owned).or_else(|| if named { commit.clone() } else { None })
-                .map(|pin| (location.clone(), pin))
+                .map(|commit| SelectedPin { checkout: location.clone(), commit, strict: self.installed_only })
         } else {
             None
         };
@@ -214,12 +301,13 @@ impl Selections {
                 git: Some(origin.to_owned()),
                 selector: Some(selector),
                 tag: reference.cloned(),
+                subdir: subdir.map(str::to_owned),
                 commit: Some(commit),
             })
         } else {
             None
         };
-        Ok((path, row, consumed_pin))
+        Ok((package, row, consumed_pin))
     }
 }
 
@@ -229,7 +317,7 @@ pub(super) fn direct(
     dep: &Dependency,
     update: bool,
 ) -> Result<PathBuf, String> {
-    if dep.path.is_some() || dep.git.is_none() {
+    if dep.git_package.is_some() || dep.path.is_some() || dep.git.is_none() {
         return resolve_dependency(root, dep);
     }
     let mode = if update { Mode::Update } else { Mode::Load };
@@ -238,74 +326,302 @@ pub(super) fn direct(
         .map(|v| v.0)
 }
 
+/// Exact named routes and the already validated declaring manifests. Ordinary
+/// source loading may consume this graph, never resolve a second route.
+pub(crate) struct InstalledSourceGraph {
+    pub(crate) pins: HashMap<PathBuf, SelectedPin>,
+    pub(crate) manifests: HashMap<PathBuf, Manifest>,
+    pub(crate) edges: HashMap<PathBuf, HashMap<String, PathBuf>>,
+}
+
+pub(crate) fn installed_application_root(root: &Path) -> Result<LocalWorkspaceRoot, String> {
+    let app = LocalWorkspaceRoot::open(root)
+        .map_err(|_| "E_GIT_PACKAGE_PATH: cannot identify application package directory")?;
+    // Validate the original configured chain, not a spelling recovered after
+    // canonicalization. The application file owner must be disjoint from the
+    // whole cache, even before the source has granted an import.
+    let pkg = LocalWorkspaceRoot::open(&super::wang_home().join("pkg"))
+        .map_err(|_| "E_GIT_PACKAGE_PATH: missing or redirected configured Wang package cache")?;
+    if app.path().starts_with(pkg.path()) || pkg.path().starts_with(app.path()) {
+        return Err("E_GIT_PACKAGE_SCOPE: application source root overlaps the installed package cache".into());
+    }
+    for name in ["wang.toml", "wang.lock"] {
+        let file = app.path().join(name);
+        app.admit_file(&file).map_err(|_| "E_GIT_PACKAGE_PATH: invalid application package input")?;
+        match file.canonicalize() {
+            Ok(actual) if actual == file => {}
+            Err(error) if name == "wang.lock" && error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err("E_GIT_PACKAGE_PATH: application package input is not exact".into()),
+        }
+    }
+    Ok(app)
+}
+
+pub(crate) fn installed_source_graph(
+    root: &Path, manifest: &Manifest, lock: Option<&LockFile>,
+) -> Result<InstalledSourceGraph, String> {
+    let mut walk = Walk::new(root, Selections::for_application(manifest), Mode::Load, lock);
+    walk.visit(root, manifest, None, false)?;
+    walk.verify_installed_entries()?;
+    Ok(InstalledSourceGraph {
+        pins: walk.owners.into_iter().filter_map(|(path, pin)| pin.map(|pin| (path, pin))).collect(),
+        manifests: walk.manifests,
+        edges: walk.edges,
+    })
+}
+
 struct Walk<'a> {
     app: Option<&'a LockFile>,
     mode: Mode,
     selections: Selections,
     visited: HashSet<PathBuf>,
+    active: HashSet<PathBuf>,
+    owners: HashMap<PathBuf, Option<SelectedPin>>,
+    entries: BTreeMap<PathBuf, PathBuf>,
+    manifests: HashMap<PathBuf, Manifest>,
+    edges: HashMap<PathBuf, HashMap<String, PathBuf>>,
+    installed_edges: usize,
     packages: Vec<PathBuf>,
     rows: Vec<LockPackage>,
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
+    fn new(root: &Path, selections: Selections, mode: Mode, app: Option<&'a LockFile>) -> Self {
+        let owners = if selections.is_installed_only() {
+            HashMap::from([(root.to_owned(), None)])
+        } else {
+            HashMap::new()
+        };
+        Self {
+            app, mode, selections, owners,
+            visited: HashSet::new(),
+            active: HashSet::from([root.to_owned()]),
+            entries: BTreeMap::new(), manifests: HashMap::new(), edges: HashMap::new(),
+            installed_edges: 0, packages: Vec::new(), rows: Vec::new(),
+        }
+    }
+
+    fn verify_installed_entries(&self) -> Result<(), String> {
+        for (root, entry) in &self.entries {
+            let pin = self.owners.get(root).and_then(Option::as_ref)
+                .ok_or("E_GIT_PACKAGE_SCOPE: installed entry has no checked owner")?;
+            let mut proof = super::identity_lock::PinnedCheckout::new_named(pin.commit.clone());
+            // The loader will compare bytes for consumed source before
+            // parsing. For an unused declaration prove the tree entry without
+            // opening its source. The get transaction checks the live bytes.
+            let present = if self.mode == Mode::Load {
+                proof.has_regular_input(&pin.checkout, entry)?
+            } else {
+                proof.read_text(&pin.checkout, entry)?.is_some()
+            };
+            if !present {
+                return Err("E_GIT_PACKAGE_PATH: package entry is not in the selected Git tree".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn claim_installed_owner(
+        &mut self, name: &str, path: &Path, pin: Option<&SelectedPin>,
+    ) -> Result<(), String> {
+        if !self.selections.is_installed_only() {
+            return Ok(());
+        }
+        let conflict = || format!("E_GIT_PACKAGE_SCOPE: dependency {name} has conflicting installed package ownership");
+        if let Some(previous) = self.owners.get(path) {
+            if previous.as_ref() != pin { return Err(conflict()); }
+            return Ok(());
+        }
+        // Do not read a second overlapping manifest under a less restrictive
+        // path authority. Two different logical Git roots may nest only inside
+        // the same checked snapshot, e.g. repo root plus one member.
+        for (other, previous) in &self.owners {
+            if (path.starts_with(other) || other.starts_with(path))
+                && (pin.is_some() || previous.is_some())
+                && (pin.is_none() || pin != previous.as_ref())
+            {
+                return Err(conflict());
+            }
+        }
+        if self.entries.iter().any(|(owner, entry)| {
+            path != owner && path.starts_with(owner) && entry.starts_with(path)
+        }) {
+            return Err(conflict());
+        }
+        if self.owners.len() >= 4096 || self.active.len() >= crate::loader::MAX_IMPORT_DEPTH {
+            return Err("E_GIT_PACKAGE_SCOPE: installed package graph exceeds its bounded size or depth".into());
+        }
+        self.owners.insert(path.to_owned(), pin.cloned());
+        Ok(())
+    }
+
     fn visit(
         &mut self,
         root: &Path,
         manifest: &Manifest,
         parent: Option<&LockFile>,
+        pinned: bool,
     ) -> Result<(), String> {
+        let installed = self.selections.is_installed_only();
         for (name, dep) in &manifest.dependencies {
-            let (path, row, _) = self
+            if (installed || pinned) && dep.path.is_some() {
+                return Err(format!("E_GIT_PACKAGE_SCOPE: path dependency {name} is not admitted in the installed Git graph"));
+            }
+            if installed {
+                self.installed_edges += 1;
+                if self.installed_edges > 16_384 {
+                    return Err("E_GIT_PACKAGE_SCOPE: installed package graph has too many declared edges".into());
+                }
+            }
+            let (path, row, selected) = self
                 .selections
                 .edge(root, name, dep, self.app, parent, self.mode)?;
+            self.claim_installed_owner(name, &path, selected.as_ref())?;
+            if installed && self.mode == Mode::Load {
+                self.edges.entry(root.to_owned()).or_default().insert(name.to_owned(), path.clone());
+            }
             if let Some(row) = row {
-                // Different aliases need separate v1 keys even when they
+                // Different aliases need separate lock keys even when they
                 // share the same already resolved checkout and module.
                 self.rows.push(row);
+            }
+            if self.selections.is_installed_only() && self.active.contains(&path) {
+                return Err(format!("E_GIT_PACKAGE_CYCLE: dependency {name} closes an installed package cycle"));
             }
             if !self.visited.insert(path.clone()) {
                 continue;
             }
-            let child = Manifest::load(&path)?;
-            // Validate all children, including a Git leaf with no imports.
-            let child_lock = load_lock(&path)?;
+            let (child, child_lock) = if let Some(pin) = &selected {
+                let (child, lock, entry) = validate_pinned_member(&path, pin)?;
+                if self.owners.keys().any(|owner| owner != &path && owner.starts_with(&path)
+                    && entry.starts_with(owner))
+                {
+                    return Err(format!("E_GIT_PACKAGE_SCOPE: dependency {name} uses another package's entry"));
+                }
+                self.entries.insert(path.clone(), entry);
+                (child, lock)
+            } else {
+                (Manifest::load(&path)?, load_lock(&path)?)
+            };
             if dep.path.is_some() {
                 self.rows.push(LockPackage {
                     name: name.clone(),
                     git: None,
                     selector: None,
                     tag: None,
+                    subdir: None,
                     commit: None,
                 });
             }
             self.packages.push(path.clone());
-            self.visit(&path, &child, child_lock.as_ref())?;
+            self.active.insert(path.clone());
+            self.visit(&path, &child, child_lock.as_ref(), selected.is_some())?;
+            self.active.remove(&path);
+            if installed && self.mode == Mode::Load {
+                self.manifests.insert(path, child);
+            }
         }
         Ok(())
     }
 }
 
+fn validate_pinned_member(
+    path: &Path, pin: &SelectedPin,
+) -> Result<(Manifest, Option<LockFile>, PathBuf), String> {
+    let boundary = LocalWorkspaceRoot::open(path)
+        .map_err(|_| "E_GIT_PACKAGE_PATH: cannot identify installed package root")?;
+    let mut proof = super::identity_lock::PinnedCheckout::new_named(pin.commit.clone());
+    let manifest = path.join("wang.toml");
+    let manifest = boundary.admit_file(&manifest)
+        .map_err(|_| "E_GIT_PACKAGE_PATH: invalid installed package manifest path")?;
+    let (text, _) = proof.read_text(&pin.checkout, &manifest)?
+        .ok_or("E_GIT_PACKAGE_PATH: package wang.toml is not in the selected Git tree")?;
+    let manifest = Manifest::parse(&manifest, &text)?;
+    let requested = manifest.entry_path(path);
+    let entry = boundary.admit_file(&requested)
+        .map_err(|_| "E_GIT_PACKAGE_PATH: installed package entry escapes its package or is redirected")?;
+    if entry != requested || entry.extension().and_then(|ext| ext.to_str()) != Some("wang")
+        || entry.canonicalize().ok().as_deref() != Some(entry.as_path())
+    {
+        return Err("E_GIT_PACKAGE_PATH: package entry is not an exact in-package .wang file".into());
+    }
+    let lock = boundary.admit_file(&path.join("wang.lock"))
+        .map_err(|_| "E_GIT_PACKAGE_PATH: invalid installed package lock path")?;
+    let parsed = proof.read_text(&pin.checkout, &lock)?
+        .map(|(text, _)| super::parse_lock(&lock, &text)).transpose()?;
+    Ok((manifest, parsed, entry))
+}
+
 pub(super) fn collect(project: &Project, update: bool) -> Result<Vec<PathBuf>, String> {
-    let existing = load_lock(&project.root)?;
-    let mut walk = Walk {
-        app: existing.as_ref(),
-        mode: if update { Mode::Update } else { Mode::Get },
-        selections: Selections::default(),
-        visited: HashSet::new(),
-        packages: Vec::new(),
-        rows: Vec::new(),
-    };
-    walk.visit(&project.root, &project.manifest, None)?;
-    // The only write follows graph validation and v1 serialization. This
+    let selections = Selections::for_application(&project.manifest);
+    if update && selections.is_installed_only() {
+        return Err("E_GIT_PACKAGE_OFFLINE: Git member graphs use installed named checkouts; provision the exact repository ref separately, then run wang get without --update".into());
+    }
+    let installed_only = selections.is_installed_only();
+    let boundary = installed_only.then(|| installed_application_root(&project.root)).transpose()?;
+    let root = boundary.as_ref().map_or(project.root.as_path(), LocalWorkspaceRoot::path);
+    let before = super::read_lock(root)?;
+    let mode = if update { Mode::Update } else { Mode::Get };
+    let mut walk = Walk::new(root, selections, mode, before.as_ref().map(|(lock, _)| lock));
+    walk.visit(root, &project.manifest, None, false)?;
+    if installed_only {
+        walk.verify_installed_entries()?;
+    }
+    // The only write follows graph validation and serialization. This
     // does not roll back cache fetches/checkouts or promise crash durability.
     if walk.rows.iter().any(|row| row.git.is_some()) {
         let lock = LockFile {
-            version: LOCK_VERSION,
+            version: if walk.rows.iter().any(|row| row.subdir.is_some()) { MEMBER_LOCK_VERSION } else { LOCK_VERSION },
             packages: walk.rows,
         };
         let text = lock.encode()?;
-        std::fs::write(project.root.join("wang.lock"), text)
-            .map_err(|e| format!("cannot write wang.lock: {e}"))?;
+        if installed_only {
+            write_member_lock(root, before.as_ref().map(|(_, text)| text.as_bytes()), &text)?;
+        } else {
+            std::fs::write(project.root.join("wang.lock"), text)
+                .map_err(|e| format!("cannot write wang.lock: {e}"))?;
+        }
     }
     Ok(walk.packages)
+}
+
+fn write_member_lock(root: &Path, prior: Option<&[u8]>, contents: &str) -> Result<(), String> {
+    use std::io::{ErrorKind, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    let boundary = LocalWorkspaceRoot::open(root)
+        .map_err(|_| "E_GIT_PACKAGE_PATH: cannot identify application package directory")?;
+    let output = boundary.admit_file(&boundary.path().join("wang.lock"))
+        .map_err(|_| "E_GIT_PACKAGE_PATH: invalid application lock path")?;
+    let unchanged = || -> Result<(), String> {
+        boundary.admit_file(&output).map_err(|_| "E_GIT_PACKAGE_PATH: invalid application lock path")?;
+        let now = std::fs::read(&output);
+        let matches = match (now, prior) {
+            (Ok(now), Some(before)) => now.as_slice() == before,
+            (Err(error), None) => error.kind() == ErrorKind::NotFound,
+            _ => false,
+        };
+        if !matches { return Err("E_GIT_PACKAGE_LOCK: application lock changed while resolving".into()); }
+        Ok(())
+    };
+    unchanged()?;
+    for _ in 0..16 {
+        let leaf = format!(".wang-lock-stage-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let stage = boundary.admit_direct_child(Path::new(&leaf))
+            .map_err(|_| "E_GIT_PACKAGE_PATH: invalid application lock stage")?;
+        let mut file = match std::fs::File::create_new(&stage) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("cannot create application lock stage: {error}")),
+        };
+        let written = file.write_all(contents.as_bytes()).and_then(|()| file.sync_all());
+        drop(file);
+        let result = written.map_err(|e| format!("cannot write application lock stage: {e}"))
+            .and_then(|()| unchanged())
+            .and_then(|()| std::fs::rename(&stage, &output).map_err(|e| format!("cannot publish application lock: {e}")));
+        if result.is_err() { let _ = std::fs::remove_file(&stage); }
+        return result;
+    }
+    Err("cannot reserve an owned application lock stage".into())
 }
