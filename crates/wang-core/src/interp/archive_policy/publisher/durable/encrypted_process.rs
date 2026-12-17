@@ -225,3 +225,78 @@ fn phase_3_reopen_b42() {
         marker("reopen-b42", 42, prior, app.active.inner(), b);
     });
 }
+
+const FINITE_A: &str = "hot var ticks: int32 = 40; fn main() -> int32 { ticks += 2; return ticks; }";
+const FINITE_B: &str = "hot var ticks: int32 = 900; fn main() -> int32 { ticks += 5; return ticks; }";
+const ALIEN: &str = "hot var other: int32 = 900; fn main() -> int32 { other += 5; return other; }";
+
+#[test]
+#[ignore = "dedicated exact selector: independently pin two real sealed finite App inputs"]
+fn phase_provision_finite_app() {
+    run_phase("provision-finite-app", &[], |root, mut fence, key, publisher| {
+        ledger(root, &mut fence, &[]);
+        assert!(fence.0.slot().ok() == Some(store::Slot::Fresh));
+        let a = seal(key, publisher, 41, FINITE_A);
+        let b = seal(key, publisher, 42, FINITE_B);
+        expect_app(&protection(publisher), &a, 41, FINITE_A);
+        expect_app(&protection(publisher), &b, 42, FINITE_B);
+        let ap = sha(&a);
+        let bp = sha(&b);
+        assert_ne!(ap, bp);
+        fence.0.stage(&ap, &a).ok().expect("publish only exact immutable A");
+        fence.0.stage(&bp, &b).ok().expect("publish only exact immutable B");
+        ledger(root, &mut fence, &[ap, bp]);
+        assert!(fence.0.slot().ok() == Some(store::Slot::Fresh));
+        println!("WANG_FINITE_APP_PREPARED a_wire_sha256={} b_wire_sha256={} a_bytes={} b_bytes={}",
+            hex::encode(ap), hex::encode(bp), a.len(), b.len());
+    });
+}
+
+#[test]
+#[ignore = "dedicated exact selector: cold then hot finite entry under held local authority"]
+fn phase_run_finite_app() {
+    run_phase("run-finite-app", &[A_WIRE, B_WIRE], |root, mut fence, key, publisher| {
+        let ap = pin(A_WIRE);
+        let bp = pin(B_WIRE);
+        ledger(root, &mut fence, &[ap, bp]);
+        assert!(fence.0.slot().ok() == Some(store::Slot::Fresh));
+        let a = fence.0.wire(&ap, TINY).ok().unwrap();
+        let b = fence.0.wire(&bp, TINY).ok().unwrap();
+        expect_app(&protection(publisher), &a, 41, FINITE_A);
+        expect_app(&protection(publisher), &b, 42, FINITE_B);
+        let mut app = super::finite::FiniteApp::fresh(protection(publisher), fence, &a, ap).unwrap();
+        let before = receipt(app.fixture_owner(), ap, FINITE_A, 41);
+        assert_eq!(app.run_committed().unwrap(), 42);
+        assert!(matches!(app.run_committed(), Err(Failure::Order)));
+
+        assert!(matches!(app.activate(&a), Err(Failure::Order)));
+        let mut bad = b.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert!(matches!(app.activate(&bad), Err(Failure::Offer(ProtectedArchiveError::Encrypted(
+            EncryptedPublisherError::Authentication)))));
+        // Correctly authenticated and fresh, but a different hot slot
+        // cannot obtain this finite owner's executable or publication proof.
+        let different = seal(key, publisher, 42, ALIEN);
+        assert!(matches!(app.activate(&different), Err(Failure::Vm(LoadFailure::Preflight(diags)))
+            if diags[0].code.as_deref() == Some("E_PROTECTED_FINITE_ENTRY")));
+        assert_eq!(receipt(app.fixture_owner(), ap, FINITE_A, 41), before);
+        ledger(root, &mut app.fixture_owner().fence, &[ap, bp]);
+
+        assert_eq!(app.activate(&b).unwrap(), Applied::Reloaded);
+        let after = receipt(app.fixture_owner(), bp, FINITE_B, 42);
+        assert_ne!(before, after);
+        assert_eq!(app.run_committed().unwrap(), 47, "execute B against retained A state");
+        assert!(matches!(app.activate(&a), Err(Failure::Order)));
+        assert_eq!(receipt(app.fixture_owner(), bp, FINITE_B, 42), after);
+
+        let reissue = seal(key, publisher, 43, FINITE_B);
+        let rp = sha(&reissue);
+        let installed = Arc::clone(app.fixture_owner().vm.project().unwrap());
+        assert_eq!(app.activate(&reissue).unwrap(), Applied::MetadataOnly);
+        assert!(Arc::ptr_eq(app.fixture_owner().vm.project().unwrap(), &installed));
+        assert_eq!(app.run_committed().unwrap(), 52);
+        let record = receipt(app.fixture_owner(), rp, FINITE_B, 43);
+        ledger(root, &mut app.fixture_owner().fence, &[ap, bp, rp]);
+        println!("WANG_FINITE_APP_EXECUTION A=42 B=47 reissue=52 seq=43 record_sha256={}", hex::encode(record));
+    });
+}

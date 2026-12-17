@@ -9,6 +9,7 @@ pub mod api;
 #[cfg(test)]
 mod encrypted_process;
 mod prototype;
+mod finite;
 use crate::wanglib::publisher::activation_record::{
     store::{self, Binding, Lease, Outcome, PrepareError, Unavailable},
     Authority, Refusal,
@@ -142,6 +143,14 @@ impl<'a, H: Host, F: OwnerFence> DurableIdle<'a, H, F> {
 
 impl<H: Host, F: OwnerFence> DurableIdle<'_, H, F> {
     fn activate(&mut self, wire: &[u8]) -> Result<Applied, Failure> {
+        self.activate_proved(wire, |_| Ok(())).map(|(applied, ())| applied)
+    }
+
+    // Certify an optional private consumer against the same checked App
+    // and proposed release the existing transaction would install.
+    fn activate_proved<P>(
+        &mut self, wire: &[u8], proof: impl FnOnce(&CheckedApp) -> Result<P, Failure>,
+    ) -> Result<(Applied, P), Failure> {
         if self.vm.activation_quarantined() { return Err(Failure::Unavailable); }
         // App/ABI/ceiling admission authenticates this exact immutable slice;
         // the store cannot substitute another wire or reconstruct the offer.
@@ -164,6 +173,7 @@ impl<H: Host, F: OwnerFence> DurableIdle<'_, H, F> {
             self.vm.quarantine_activation();
             return Err(Failure::Identity);
         }
+        let proved = proof(&checked)?;
         // Prepare is read-only. Acquire no new lock: hold the same transaction
         // across VM staging, then rebuild its borrowed token against the
         // exact two authenticated bindings so the closure can OWN the lease.
@@ -191,6 +201,7 @@ impl<H: Host, F: OwnerFence> DurableIdle<'_, H, F> {
             }
         };
         self.vm.activate_checked_hot(installed, candidate, checked.program, checked.ceiling, commit)
+            .map(|applied| (applied, proved))
             .map_err(Failure::Vm)
     }
 }
