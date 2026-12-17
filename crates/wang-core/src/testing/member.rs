@@ -28,6 +28,10 @@ pub struct PreparedMemberTests(Vec<CheckedFile>);
 pub fn prepare_member_tests(
     root: &Path, member: &str, profile: Option<&str>, group: Option<&str>, filter: Option<&str>,
 ) -> Result<PreparedMemberTests, String> {
+    // A VM test can temporarily change the process CWD. Hold the same
+    // read fence as legacy test loading, including relative root admission.
+    // This guard ends with preparation; execution may need the write fence.
+    let _cwd = super::CWD.read().map_err(|_| "test directory lock poisoned")?;
     let workspace = ExplicitMembers::open(root, member, profile)?;
     let selected = workspace.test_files()?;
     let original = selected.iter().map(|file| file.file.clone()).collect::<Vec<_>>();
