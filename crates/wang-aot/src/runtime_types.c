@@ -1033,22 +1033,37 @@ int64_t wang_meta_names(const uint8_t *hit) {
 int64_t wang_str_concat_imm(int64_t ah, int64_t bh) {
     TWangStr *a = (TWangStr *)(intptr_t)ah;
     TWangStr *b = (TWangStr *)(intptr_t)bh;
-    int64_t al = a == 0 ? 0 : (int64_t)a->len;
-    int64_t bl = b == 0 ? 0 : (int64_t)b->len;
-    int64_t n = al + bl;
+    t_u64 al = a == 0 ? 0 : a->len;
+    t_u64 bl = b == 0 ? 0 : b->len;
+    /* Text length also crosses signed 64-bit runtime operations. Reserve
+     * room for the terminator before adding or narrowing either length. */
+    t_u64 max_len = 0x7ffffffffffffffeULL;
+#if !defined(WANG_FREESTANDING)
+    t_u64 alloc_max = (t_u64)((size_t)-1) - 1u;
+    if (max_len > alloc_max) max_len = alloc_max;
+#endif
+    if (al > max_len || bl > max_len - al
+        || (al != 0 && a->data == 0) || (bl != 0 && b->data == 0)) {
+        return 0;
+    }
+    t_u64 n = al + bl;
     TWangStr *s = (TWangStr *)t_alloc(sizeof(TWangStr));
     if (s == 0) {
         return 0;
     }
-    s->data = (char *)t_alloc((t_u64)n + 1u);
-    if (al > 0 && a->data != 0) {
+    s->data = (char *)t_alloc(n + 1u);
+    if (s->data == 0) {
+        t_free(s);
+        return 0;
+    }
+    if (al != 0) {
 #if defined(WANG_FREESTANDING)
         t_copy(s->data, a->data, (t_u64)al);
 #else
         memcpy(s->data, a->data, (size_t)al);
 #endif
     }
-    if (bl > 0 && b->data != 0) {
+    if (bl != 0) {
 #if defined(WANG_FREESTANDING)
         t_copy(s->data + al, b->data, (t_u64)bl);
 #else
