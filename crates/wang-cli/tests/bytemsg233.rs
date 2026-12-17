@@ -17,7 +17,11 @@ impl Drop for Fixture {
 
 impl Fixture {
     fn call(&self, tail: &str) -> Capture {
-        let mut child = Image::new(Path::new(env!("CARGO_BIN_EXE_wang")));
+        self.run(Path::new(env!("CARGO_BIN_EXE_wang")), tail)
+    }
+
+    fn run(&self, executable: &Path, tail: &str) -> Capture {
+        let mut child = Image::new(executable);
         child.cwd = Some(&self.0);
         child.tail = tail;
         let result = child.capture_native_test(Duration::from_secs(25)).expect("owned Wang process");
@@ -28,6 +32,15 @@ impl Fixture {
 
 #[test]
 fn explicit_bytemsg233_generator_and_wire_vectors() {
+    run_vectors(false);
+}
+
+#[test]
+fn win64_native_bytemsg233_generated_wire_vectors() {
+    run_vectors(true);
+}
+
+fn run_vectors(native: bool) {
     let fixture = Fixture(support::exclusive_temp_dir("bytemsg233"));
     let schema = fixture.0.join("move.bmsg.json");
     fs::write(&schema, r#"{
@@ -73,10 +86,24 @@ fn main() {
     Io.Println("bytemsg233-ok");
 }
 "#).unwrap();
-    let run = fixture.call("run .");
+    let run = if native {
+        let build = fixture.call("build-bin . --backend native --mode server --no-plugins -o out");
+        assert_eq!(build.status.and_then(|status| status.code()), Some(0), "{}", String::from_utf8_lossy(&build.stderr));
+        let package = fixture.0.join("out");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(package.join("wang.pack.json")).unwrap()).unwrap();
+        assert_eq!(manifest["target"], "bin-aot");
+        let executable = package.join("bytemsg-fixture.exe");
+        assert_eq!(&fs::read(&executable).unwrap()[..2], b"MZ");
+        fixture.run(&executable, "")
+    } else {
+        fixture.call("run .")
+    };
     assert_eq!(run.status.and_then(|status| status.code()), Some(0), "{}", String::from_utf8_lossy(&run.stderr));
     assert_eq!(run.stdout, b"bytemsg233-ok\n");
     assert!(run.stderr.is_empty());
+
+    if native { return; }
 
     fs::write(&schema, r#"{"schema":"bymsg/v1","Broken":{"A":"int32","A":"uint32"}}"#).unwrap();
     let refused = fixture.call("bytemsg233 move.bmsg.json");
