@@ -30,6 +30,9 @@ mod source_watch;
 pub use native_source::{
     build_freestanding_win64_source, build_native_source, CheckedNativeSource, FreestandingWin64Source,
 };
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[doc(hidden)]
+pub use native_source::{build_native_partition_source, NativePartitionSource};
 #[doc(hidden)]
 pub use native_source::{build_win64_backend_source, build_win64_backend_with_derive_selector, Win64BackendSource, DerivedWin64BackendSource};
 pub use source_watch::{

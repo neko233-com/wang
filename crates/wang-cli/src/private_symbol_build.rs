@@ -223,7 +223,7 @@ mod tests {
         let baseline = scope.join("baseline");
         if gui {
             crate::cmd_build_bin(&source, Some(&baseline), mode, None, false, false,
-                None, Some("native"), false, false, &[], None).unwrap();
+                None, Some("native"), false, false, &[], None, None).unwrap();
             verify_files(&baseline, &["parity.exe", "parity.obj", "wang.pack.json"]);
             verify_files(&scope, &["baseline", "parity.wang", "product", "wang.toml"]);
         } else {

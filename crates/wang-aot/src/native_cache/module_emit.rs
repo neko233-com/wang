@@ -122,8 +122,8 @@ pub(crate) fn emit_or_reuse_plain_owner<'a>(
     }
     cranelift_codegen::verify_function(&cx.func, compiler.module.isa())
         .map_err(|_| "selected module CLIF did not verify")?;
-    // Only the existing fixed-RBP i64 recipe family is cacheable. Other
-    // supported scalar owners retain the original fresh emission path.
+    // Only the existing fixed-RBP i64 recipe family is cacheable. A selected
+    // partition cache route refuses an unsupported owner rather than claiming a miss.
     let cache = store.and_then(|store| {
         if function.ret != Type::Int(wang_core::types::IntTy::I64)
             || function.params.iter().any(|(_, ty)| *ty != function.ret)
@@ -135,6 +135,7 @@ pub(crate) fn emit_or_reuse_plain_owner<'a>(
             &record.implementation, &record.exported_interface, &recipe);
         Some((store, key))
     });
+    if store.is_some() && cache.is_none() { return Err(UNSUPPORTED.into()); }
     let witness = |object| EmittedScalarOwner {
         origin, owner: owner.clone(), function: function.name.clone(), symbol: symbol.clone(),
         signature: signature.clone(), implementation: record.implementation,

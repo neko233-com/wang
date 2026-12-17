@@ -47,9 +47,15 @@ pub fn build_native_source(
     if let Some(name) = profile.filter(|name| !project.manifest.modules.profiles.contains_key(*name)) {
         return Err(vec![Diagnostic::error_plain(format!("unknown module profile `{name}`"))]);
     }
-    let mut loaded = loader::load_config_snapshot(&project, profile, None)?;
+    let loaded = loader::load_config_snapshot(&project, profile, None)?;
+    seal_native_source(&project, profile, loaded)
+}
+
+fn seal_native_source(
+    project: &Project, profile: Option<&str>, mut loaded: loader::LoadedProject,
+) -> Result<CheckedNativeSource, Vec<Diagnostic>> {
     let configs = loaded.consumed_configs.take().expect("native source records consumed config");
-    let build = check_loaded(&project, profile, loaded)?;
+    let build = check_loaded(project, profile, loaded)?;
     let mut input = Framed(Sha256::new());
     input.bytes(b"wang-checked-native-source-v2");
     input.bytes(build.root.as_os_str().as_encoded_bytes());
@@ -83,6 +89,96 @@ pub fn build_native_source(
     let fragment_context = input.0.clone().finalize().into();
     checked_identity(&build.program, &mut input);
     Ok(CheckedNativeSource { build, fingerprint: input.0.finalize().into(), fragment_context })
+}
+
+/// Only the local, dependency-free partition producer can create this source
+/// authority. The fixed manifest and two checked sources stay open without
+/// write/delete sharing until publication completes.
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub struct NativePartitionSource {
+    checked: CheckedNativeSource,
+    _inputs: [std::fs::File; 3],
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+impl NativePartitionSource {
+    pub fn checked(&self) -> &CheckedNativeSource { &self.checked }
+
+    pub fn verify_current(&self) -> Result<(), String> {
+        // The opened read handles deny edits/replacements. The absent lock
+        // is not a content or admission authority; check absence again before
+        // commit. The publication caller must hold the admitted root directory.
+        partition_no_lock(&self.checked.build().root)
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+fn partition_no_lock(root: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(root.join("wang.lock")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err("module partition requires an absent wang.lock".into()),
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub fn build_native_partition_source(
+    root: &crate::project::LocalWorkspaceRoot,
+) -> Result<NativePartitionSource, Vec<Diagnostic>> {
+    use std::io::Read;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
+    const MAX_SOURCE: usize = 64 * 1024;
+    let error = |message: String| vec![Diagnostic::error_code(
+        None, crate::Span::default(), "E_NATIVE_PARTITION_SOURCE", message,
+    )];
+    let read_held = |path: &Path| -> Result<(std::fs::File, String), Vec<Diagnostic>> {
+        let exact = root.admit_file(path).map_err(&error)?;
+        if exact != path || path.parent() != Some(root.path()) {
+            return Err(error("module partition inputs must be direct package files".into()));
+        }
+        let denied = || error("cannot hold exact bounded module partition input".into());
+        let mut file = std::fs::File::options().read(true).share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).map_err(|_| denied())?;
+        let meta = file.metadata().map_err(|_| denied())?;
+        if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || meta.len() > MAX_SOURCE as u64 || path.canonicalize().map_err(|_| denied())? != path
+        { return Err(denied()); }
+        let mut bytes = Vec::new();
+        (&mut file).take(MAX_SOURCE as u64 + 1).read_to_end(&mut bytes).map_err(|_| denied())?;
+        if bytes.len() > MAX_SOURCE || bytes.len() as u64 != meta.len() { return Err(denied()); }
+        let text = String::from_utf8(bytes).map_err(|_| denied())?;
+        Ok((file, text))
+    };
+    let manifest_path = root.path().join("wang.toml");
+    let (manifest_file, manifest_text) = read_held(&manifest_path)?;
+    let manifest = crate::manifest::Manifest::parse(&manifest_path, &manifest_text).map_err(&error)?;
+    if !manifest.dependencies.is_empty() || manifest.build.is_some() {
+        return Err(error("module partition admits no package dependencies or lifecycle hooks".into()));
+    }
+    let entry = Path::new(&manifest.package.entry);
+    if entry.parent() != Some(Path::new("")) || entry.file_name().is_none()
+        || entry.extension().is_none_or(|ext| ext != "wang")
+    { return Err(error("module partition requires one explicit direct-child .wang entry".into())); }
+    partition_no_lock(root.path()).map_err(&error)?;
+    let project = Project { root: root.path().to_owned(), entry: root.path().join(entry),
+        manifest, single_file: false };
+    let (entry_file, entry_text) = read_held(&project.entry)?;
+    let loaded = loader::load_native_partition_snapshot(&project, root)?;
+    let checked = seal_native_source(&project, None, loaded)?;
+    let program = &checked.build().program;
+    let [first, second] = program.modules.as_slice() else {
+        return Err(error("module partition requires exactly one direct file import".into()));
+    };
+    let (entry, provider) = if program.entry == first.id { (first, second) } else { (second, first) };
+    let (provider_file, provider_text) = read_held(&provider.source.path)?;
+    if entry.source.path != project.entry || checked.build().root != project.root
+        || entry.source.text != entry_text || provider.source.text != provider_text
+    { return Err(error("module partition source changed before input custody".into())); }
+    let source = NativePartitionSource { checked, _inputs: [manifest_file, entry_file, provider_file] };
+    source.verify_current().map_err(error)?;
+    Ok(source)
 }
 
 /// Uncached filesystem check for the local freestanding MSVC link route.

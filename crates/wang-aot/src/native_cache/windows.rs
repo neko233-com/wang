@@ -22,6 +22,14 @@ use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, FOLDERID_LocalAppData}
 use super::*;
 
 pub(super) fn open_current() -> Option<impl Store> {
+    open_namespace("Wang.NativeObjectCache.v2")
+}
+
+pub(super) fn open_current_partition() -> Option<impl Store> {
+    open_namespace("Wang.NativeModulePartitionCache.v1")
+}
+
+fn open_namespace(name: &str) -> Option<impl Store> {
     let image = current_image()?;
     let base = local_app_data()?;
     let root = base.ancestors().last()?;
@@ -32,7 +40,7 @@ pub(super) fn open_current() -> Option<impl Store> {
     for ancestor in base.ancestors().collect::<Vec<_>>().into_iter().rev() {
         guards.push(open_directory(ancestor)?);
     }
-    let directory = base.join("Wang.NativeObjectCache.v2");
+    let directory = base.join(name);
     match fs::create_dir(&directory) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}

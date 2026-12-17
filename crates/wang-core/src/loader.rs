@@ -155,6 +155,17 @@ pub(crate) fn load_refactor_snapshot(
         Some(&mut failed), Some(root), None, None)
 }
 
+/// Only one direct source import for the native partition producer. Use
+/// regular lexer/parser, path ownership and checked snapshot bookkeeping.
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn load_native_partition_snapshot(
+    project: &Project, root: &crate::project::LocalWorkspaceRoot,
+) -> Result<LoadedProject, Vec<Diagnostic>> {
+    let mut failed = FailedWatchLoad::default();
+    load_mode_with_workspace(project, None, None, None, LoadMode::LocalPartition,
+        Some(&mut failed), Some(root), None, None)
+}
+
 const EXPLICIT_MEMBER_SOURCE_BYTES: usize = 1024 * 1024;
 const EXPLICIT_MEMBER_INPUT_BYTES: usize = 4 * EXPLICIT_MEMBER_SOURCE_BYTES;
 const EXPLICIT_MEMBER_INPUT_FILES: usize = 64;
@@ -205,6 +216,7 @@ enum LoadMode {
     ConfigSnapshot,
     LocalSnapshot,
     LocalRefactor,
+    LocalPartition,
 }
 
 fn load_mode(
@@ -263,8 +275,13 @@ fn load_mode_with_workspace(
         by_path: HashMap::new(),
         manifests: HashMap::new(),
         application_root: root.clone(),
-        local_only: matches!(mode, LoadMode::LocalOnly | LoadMode::LocalSnapshot | LoadMode::LocalRefactor),
-        refactor_remaining: (mode == LoadMode::LocalRefactor).then_some(REFACTOR_INPUT_BYTES),
+        local_only: matches!(mode, LoadMode::LocalOnly | LoadMode::LocalSnapshot | LoadMode::LocalRefactor | LoadMode::LocalPartition),
+        refactor_remaining: match mode {
+            LoadMode::LocalRefactor => Some(REFACTOR_INPUT_BYTES),
+            LoadMode::LocalPartition => Some(128 * 1024),
+            _ => None,
+        },
+        two_file_partition: mode == LoadMode::LocalPartition,
         selections: manifest::Selections::for_application(&project.manifest),
         member_root,
         member_edges: HashMap::new(),
@@ -324,7 +341,7 @@ fn load_mode_with_workspace(
         manifests: std::mem::take(&mut loader.manifests),
         locked,
     });
-    let snapshot = matches!(mode, LoadMode::ConfigSnapshot | LoadMode::LocalSnapshot | LoadMode::LocalRefactor);
+    let snapshot = matches!(mode, LoadMode::ConfigSnapshot | LoadMode::LocalSnapshot | LoadMode::LocalRefactor | LoadMode::LocalPartition);
     let consumed_configs = snapshot.then(|| {
         let locks = &loader.native_locks;
         let mut configs: Vec<_> = std::mem::take(&mut loader.manifests).into_iter().map(|(root, manifest)| {
@@ -362,6 +379,7 @@ struct Loader<'a> {
     application_root: PathBuf,
     local_only: bool,
     refactor_remaining: Option<usize>,
+    two_file_partition: bool,
     selections: manifest::Selections,
     member_root: Option<crate::project::LocalWorkspaceRoot>,
     member_edges: HashMap<PathBuf, HashMap<String, PathBuf>>,
@@ -498,7 +516,8 @@ impl<'a> Loader<'a> {
             {
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "refactor source outside supported graph"));
             }
-            let text = read_refactor_text(canonical, (*remaining).min(REFACTOR_SOURCE_BYTES))?;
+            let per_source = if self.two_file_partition { 64 * 1024 } else { REFACTOR_SOURCE_BYTES };
+            let text = read_refactor_text(canonical, (*remaining).min(per_source))?;
             *remaining -= text.len();
             return Ok(text);
         }
@@ -545,6 +564,12 @@ impl<'a> Loader<'a> {
             Some(site) => Diagnostic::error(Some(Arc::clone(site.source)), site.span, message),
             None => Diagnostic::error_plain(message),
         };
+        if self.two_file_partition && (depth > 1 || self.modules.len() >= 2
+            || file.parent() != Some(package_root) || file.extension().is_none_or(|ext| ext != "wang"))
+        {
+            self.diagnostics.push(io_diagnostic("module partition only admits one direct-child .wang import".into()));
+            return None;
+        }
         let admitted;
         let file = if let Some(workspace) = self.workspace {
             admitted = match workspace.admit_file(file) {
@@ -920,7 +945,9 @@ impl<'a> Loader<'a> {
                 ImportPath::Package(name) => {
                     if self.refactor_remaining.is_some() {
                         self.diagnostics.push(Diagnostic::error_code(Some(source.clone()), import.span,
-                            "E_REFACTOR_DEPENDENCY", "rename plan allows only in-package file imports"));
+                            if self.two_file_partition { "E_NATIVE_PARTITION_SOURCE" } else { "E_REFACTOR_DEPENDENCY" },
+                            if self.two_file_partition { "module partition admits no package imports" }
+                            else { "rename plan allows only in-package file imports" }));
                         continue;
                     }
                     // Authorize the declared package, not its local alias or origin.
@@ -1113,6 +1140,15 @@ impl<'a> Loader<'a> {
             workspace.admit_file(&root.join("wang.lock"))?;
         }
         let path = root.join("wang.lock");
+        if self.two_file_partition {
+            match std::fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    self.native_locks.insert(root.to_owned(), None);
+                    return Ok(());
+                }
+                _ => return Err("module partition requires an absent wang.lock".into()),
+            }
+        }
         if self.refactor_remaining.is_some() {
             let input = match read_refactor_text(&path, REFACTOR_CONFIG_BYTES) {
                 Ok(text) => Some((manifest::parse_lock(&path, &text)?, Sha256::digest(text.as_bytes()).into())),

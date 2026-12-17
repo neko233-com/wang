@@ -1,5 +1,6 @@
-//! An in-memory ordinary Win64 root for exactly one fresh scalar owner.
-//! No cache input, stock routing, hosted linker, output path or fallback.
+//! An in-memory ordinary Win64 root for exactly one verified scalar owner.
+//! Only its small provider can come from the authenticated partition cache;
+//! the root and final link are fresh. No hosted linker or output fallback.
 use super::{module_emit::EmittedScalarOwner, module_plan::{DependencyKind, ModuleSnapshot}};
 use crate::{
     authored_function_linkage, is_win64_msvc, signature_for, symbol_for, AotCompiler,
@@ -31,12 +32,38 @@ impl VerifiedRoot<'_, '_> {
     pub(crate) fn owner(&self) -> &EmittedScalarOwner<'_> { self.owner }
 }
 
-pub(crate) fn prepare_plain_partition(
-    source: &CheckedNativeSource, owner: &EmittedScalarOwner<'_>,
-) -> Result<(Vec<u8>, MetadataEvidence), crate::AotError> {
-    let (root, metadata) = emit_root(source, owner).map_err(crate::AotError::unsupported)?;
+/// Exact objects and image from this one native link. File publication is
+/// separate from codegen; the two objects are not one interchangeable file.
+pub struct NativeScalarPartition {
+    pub root_object: Vec<u8>,
+    pub provider_object: Vec<u8>,
+    pub image: Vec<u8>,
+    pub provider_reused: bool,
+}
+
+pub fn build_native_scalar_partition(
+    source: &wang_core::driver::NativePartitionSource,
+) -> Result<NativeScalarPartition, crate::AotError> {
+    source.verify_current().map_err(crate::AotError::unsupported)?;
+    let checked = source.checked();
+    let build = checked.build();
+    let program = build.program.as_ref();
+    let snapshot = ModuleSnapshot::capture(checked).ok_or_else(|| crate::AotError::unsupported(UNSUPPORTED))?;
+    let mut sources = program.modules.iter().filter(|module| module.id != program.entry);
+    let other = sources.next().ok_or_else(|| crate::AotError::unsupported(UNSUPPORTED))?;
+    if sources.next().is_some() || other.source.path.parent() != Some(build.root.as_path()) {
+        return Err(crate::AotError::unsupported(UNSUPPORTED));
+    }
+    let owner = snapshot.records().keys().find(|key| key.identifies(&other.package_root, &other.source.path))
+        .ok_or_else(|| crate::AotError::unsupported(UNSUPPORTED))?;
+    let store = super::windows::open_current_partition().ok_or_else(|| crate::AotError::unsupported(
+        "E_NATIVE_PARTITION_CACHE: current-user native partition cache unavailable"))?;
+    let (provider, provider_reused) = super::module_emit::emit_or_reuse_plain_owner(checked, owner, Some(&store))
+        .map_err(crate::AotError::unsupported)?;
+    let (root, _) = emit_root(checked, &provider).map_err(crate::AotError::unsupported)?;
     let image = crate::linker::link_plain_scalar_partition(&root)?;
-    Ok((image, metadata))
+    Ok(NativeScalarPartition { root_object: root.object, provider_object: provider.object().to_vec(),
+        image, provider_reused })
 }
 
 fn emit_root<'a, 'source>(
@@ -46,8 +73,9 @@ fn emit_root<'a, 'source>(
     let program = build.program.as_ref();
     if !owner.belongs_to(source) || !is_win64_msvc(&Triple::host())
         || program.modules.len() != 2 || program.functions.len() != 2
-        || program.modules.iter().any(|module| module.is_dep || !module.package_imports.is_empty()
-            || module.source.text.len() > 64 * 1024)
+        || program.modules.iter().any(|module| module.is_dep == build.single_file
+            || module.package_root != build.root || module.source.path.parent() != Some(build.root.as_path())
+            || !module.package_imports.is_empty() || module.source.text.len() > 64 * 1024)
     { return Err(UNSUPPORTED.into()); }
     let snapshot = ModuleSnapshot::capture(source).ok_or(UNSUPPORTED)?;
     let record = snapshot.records().get(owner.owner()).ok_or(UNSUPPORTED)?;
