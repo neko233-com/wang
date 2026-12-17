@@ -307,7 +307,7 @@ fn main() {
 | `Json.FromBool` | `b: bool` | `json` | 布尔包装为 JSON 值 | |
 | `Json.FromString` | `s: string` | `json` | 字符串包装为 JSON 值 | |
 | `Json.AsI64` | `j: json` | `int64` | 取整数；浮点截断，字符串尝试解析 | 非数字报错 |
-| `Json.AsF64` | `j: json` | `float64` | 取浮点；字符串尝试解析 | 非数字报错 |
+| `Json.AsF64` | `j: json` | `float64` | 取普通 JSON 数字；字符串裁掉两端 Unicode 空白后解析 | 非数字或非法字符串报错。普通原生端只接受已证文本范围，不使用近似结果 |
 | `Json.AsBool` | `j: json` | `bool` | 取布尔；整数按非零转换 | 非布尔报错 |
 | `Json.AsString` | `j: json` | `string` | 取字符串；null 为空串，其他按文本形式 | |
 | `Json.Get` | `j: json`, `path: string` | `json` | 返回路径处的独立快照，修改不会写回原树 | 缺失返回 JSON null |
@@ -341,7 +341,7 @@ fn main() {
 | `type_name` | — | `string` | 同 `Json.Type` |
 | `as_string` | — | `string` | 同 `Json.AsString` |
 | `AsI64` | — | `int64` | 同 `Json.AsI64` |
-| `as_f64` | — | `float64` | 同 `Json.AsF64` |
+| `AsF64` | — | `float64` | 同 `Json.AsF64` |
 | `as_bool` | — | `bool` | 同 `Json.AsBool` |
 | `len` | — | `int64` | 同 `Json.Len` |
 | `keys` | — | `[string]` | 同 `Json.Keys` |

@@ -791,3 +791,92 @@ fn pinned_chunk_index_installs_reuses_and_reads_one_small_tail_without_fallback(
     drop(fixture);
     assert!(fs::read_dir(parent).unwrap().next().is_none(), "owned residue remains");
 }
+
+#[test]
+#[ignore = "requires a separately provisioned empty local Win64 runner directory"]
+fn pinned_chunk_partition_and_checkpoint_read_selected_asset_without_sibling() {
+    use crate::project_shards::pack::{encode_resource_partition_index, ResourcePartition,
+        chunks::{persisted::chunk_index_storage_bytes, ChunkReadLimits, CHUNK_BYTES}};
+
+    let fixture = Fixture::open_with("WANG_TEST_RESOURCE_CHUNK_PARTITION_DIR");
+    let parent = fixture.root.parent().unwrap().to_owned();
+    let mut input = vec![9; CHUNK_BYTES];
+    input.extend_from_slice(b"end");
+    let assets = [fp(A, &input)];
+    let mut writer = LocalPackStore::open(&fixture.root).unwrap();
+    let pack = writer.prepare(NS, &[PackGroup { id: LEFT, assets: &assets }], None, |group, id| {
+        assert_eq!((group, id), (LEFT, A));
+        Ok(Cursor::new(input.as_slice()))
+    }).unwrap();
+    fixture.remember_snapshot(&pack);
+    let receipt = writer.write_reuse_receipt(&pack.descriptor).unwrap();
+    fixture.remember_receipt(&receipt);
+    let shard = pack.descriptor.objects().next().unwrap();
+    let installed = writer.install_chunk_index(NS, receipt.sha256, shard, LocalChunkIndexBuildLimits {
+        shard_bytes: shard.len, index_bytes: chunk_index_storage_bytes(shard).unwrap(),
+    }).unwrap();
+    fixture.remember_verified(fixture.root.join(&installed.key), installed.sha256, installed.stored_bytes);
+
+    let selected = ResourcePartition { id: LEFT, first: A, last: A, receipt_sha256: receipt.sha256,
+        root_sha256: pack.descriptor.root().digest() };
+    let absent = ResourcePartition { id: RIGHT, first: B, last: B, receipt_sha256: [0x35; 32],
+        root_sha256: [0x36; 32] };
+    let encoded = encode_resource_partition_index(NS, &[selected, absent]).unwrap();
+    let index_pin = encoded.sha256();
+    let leaf = writer.files.metadata(encoded.bytes(), index_pin, "parts").unwrap();
+    fixture.remember_verified(fixture.root.join(CATALOG).join(leaf), index_pin, encoded.bytes().len() as u64);
+    drop(writer); // explicit checkpoint publication takes its own writer lease
+
+    let selected = LocalPartitionSelection::open(&fixture.root, NS, index_pin).unwrap();
+    let version = selected.version();
+    let checkpoint = selected.export_receipt().unwrap();
+    let persisted = selected.persist_checkpoint(version).unwrap();
+    assert_eq!(persisted, checkpoint.sha256());
+    fixture.remember_verified(fixture.root.join(CATALOG).join(format!("{}.selection", hex::encode(persisted))),
+        persisted, checkpoint.bytes().len() as u64);
+    let missing = fixture.root.join(CATALOG).join(format!("{}.receipt", hex::encode(absent.receipt_sha256)));
+    assert!(!missing.exists(), "test requires an absent sibling receipt");
+    let writer = LocalPackStore::open(&fixture.root).unwrap();
+    let before = fixture.inventory();
+    let index_pin = hex::encode(index_pin);
+    let checkpoint_pin = hex::encode(persisted);
+    let asset = hex::encode(A);
+    let offset = CHUNK_BYTES.to_string();
+    let chunk = format!("{}:{}:{}", hex::encode(shard.digest), shard.len, hex::encode(installed.pin.root));
+    let wrong_root = format!("{}:{}:{}", hex::encode(shard.digest), shard.len, hex::encode([0xff; 32]));
+    let missing_pin = hex::encode([0xfe; 32]);
+    let read = |source, request_asset: &str, pin: &str, payload: &str, proof: &str| {
+        read_local_resource_partition_range_with_chunk_index(&fixture.root, NS, source, request_asset,
+            &offset, "3", payload, pin, proof)
+    };
+    for source in [
+        LocalChunkPartitionReadPin::Index(&index_pin), LocalChunkPartitionReadPin::Checkpoint(&checkpoint_pin),
+    ] {
+        let range = read(source, &asset, &chunk, "3", "32").unwrap();
+        assert_eq!((range.bytes.as_slice(), range.verified_payload_bytes, range.verified_proof_bytes),
+            (b"end".as_slice(), 3, 32));
+        for (pin, payload, proof) in [
+            ("bad", "3", "32"), (wrong_root.as_str(), "65539", "32"),
+            (chunk.as_str(), "2", "32"), (chunk.as_str(), "3", "31"),
+            (chunk.as_str(), "3", "032"),
+        ] {
+            assert!(read(source, &asset, pin, payload, proof).is_err(), "bad input yielded data");
+        }
+        assert!(read(source, &hex::encode(B), &chunk, "65539", "32").is_err());
+    }
+    for source in [
+        LocalChunkPartitionReadPin::Index(&missing_pin), LocalChunkPartitionReadPin::Checkpoint(&missing_pin),
+    ] {
+        assert!(read(source, &asset, &chunk, "3", "32").is_err());
+    }
+    let stale = LocalPartitionSelectionVersion { generation: version.generation + 1, ..version };
+    assert!(selected.read_asset_range_with_chunk_index(stale, A, CHUNK_BYTES as u64, 3, installed.pin,
+        ChunkReadLimits { payload_bytes: 3, proof_bytes: 32 }).is_err());
+    assert_eq!(selected.version(), version);
+    assert!(!missing.exists());
+    assert_eq!(fixture.inventory(), before);
+    drop(selected);
+    drop(writer);
+    drop(fixture);
+    assert!(fs::read_dir(parent).unwrap().next().is_none(), "owned residue remains");
+}

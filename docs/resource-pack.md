@@ -362,7 +362,22 @@ unsupported multi-shard pages yield no asset bytes and never fall back.
 Without both flags, the existing whole-shard read is unchanged and no
 sidecar is consulted.
 
-No V2 format, partition-selection/reader commands, config or global
-activation changes. Exposing independently pinned chunk reads on a
-partition selection is a separate attachment. No actual large-disk
-throughput, crash durability or production qualification is claimed.
+### Chunk ranges from one pinned partition index or checkpoint (Windows x64 MSVC)
+
+    wang resource-partition-read --store C:\Game\ResourceStore --namespace studio.game --index-sha256 <independent-parts-pin> --asset <asset-ID> --offset 65536 --length 3 --max-verify-bytes 3 --chunk-pin <independently-approved-chunk-pin> --max-proof-bytes 32
+
+Alternatively use `--selection-sha256 <independent-selection-pin>` instead
+of `--index-sha256` to reopen an exact persisted checkpoint. The pair of
+chunk flags, 1 MiB nonempty output bound, and separate payload/proof budgets
+are the same as for `resource-read`. The reopened pinned index supplies
+only the selected child's V2 receipt; the separate chunk pin still must
+identify that child's exact selected shard. No sibling, activation, or
+whole-shard fallback is used. Chunk mode cannot be combined with
+`--next-index-sha256` or `--revision-partition`; the existing revision
+witness is a different route and is unchanged.
+
+Existing V2 packing emits one shard per catalog page and never splits an
+asset across physical shards. This opt-in does not implement cross-shard
+assets, read a selection implicitly, or change V2, config or a current
+pointer. No actual large-disk throughput, crash durability or production
+qualification is claimed.

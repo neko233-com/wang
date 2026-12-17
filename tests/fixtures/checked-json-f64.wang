@@ -1,0 +1,51 @@
+import os;
+
+fn observe(value: json, bits: uint64) {
+    AssertEq(Math.Float64ToBits(Json.AsF64(value)), bits);
+    AssertEq(Math.Float64ToBits(value.AsF64()), bits);
+}
+
+fn once() -> json {
+    Io.Println("json-f64-input");
+    return Json.FromString("\u{3000}-0.0\u{2009}");
+}
+
+fn main() {
+    let args = os.args();
+    if (args.Len() == 0) {
+        let sign: uint64 = 0x8000000000000000;
+        AssertEq(Math.Float64ToBits(Json.AsF64(once())), sign);
+        observe(Json.FromString("\u{3000}-0.0\u{2009}"), sign);
+        observe(Json.FromString(" +1.25e2 "), 0x405f400000000000);
+        observe(Json.FromString("-1e309"), 0xfff0000000000000);
+        observe(Json.FromString("-1e-325"), sign);
+        observe(Json.FromString("NaN"), 0x7ff8000000000000);
+        observe(Json.FromI64(9007199254740993), 0x4340000000000000);
+        observe(Json.FromF64(Math.Float64FromBits(1)), 1);
+        Io.Println("json-f64: ok");
+        return;
+    }
+    AssertEq(args.Len(), 1);
+    let key = args.Get(0);
+    if (key == "outside") {
+        AssertEq(Json.FromString("1e100").AsF64(), 1e100);
+        Io.Println("json-f64: vm-wide");
+        return;
+    }
+    if (key == "bool") {
+        Json.AsF64(Json.FromBool(true));
+    } else if (key == "null") {
+        Json.Null().AsF64();
+    } else if (key == "array") {
+        Json.AsF64(Json.Array());
+    } else if (key == "object") {
+        Json.Object().AsF64();
+    } else if (key == "nonfinite") {
+        Json.FromF64(Math.Float64FromBits(0x7ff0000000000000)).AsF64();
+    } else if (key == "suffix") {
+        Json.AsF64(Json.FromString(" 12.5e-1x "));
+    } else {
+        Panic("unknown json float fixture selector");
+    }
+    Panic("json float refusal allowed the suffix");
+}

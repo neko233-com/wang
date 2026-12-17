@@ -390,7 +390,8 @@ mod read;
 pub use read::{
     open_local_resource_partition_revision_range, read_local_resource_partition_checkpoint_range,
     read_local_resource_partition_range,
-    read_local_resource_range, read_local_resource_range_with_chunk_index, LocalResourceReader,
+    read_local_resource_range, read_local_resource_range_with_chunk_index,
+    read_local_resource_partition_range_with_chunk_index, LocalChunkPartitionReadPin, LocalResourceReader,
     PartitionedLocalResourceReader,
     VerifiedResourceRange, MAX_LOCAL_RESOURCE_RANGE_BYTES,
 };

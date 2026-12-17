@@ -12,8 +12,9 @@ use crate::project_shards::{
 };
 use std::{io::{self, Read, Seek, SeekFrom}, marker::PhantomData, path::{Path, PathBuf}};
 
-mod chunks;
-pub use chunks::read_local_resource_range_with_chunk_index;
+pub(super) mod chunks;
+pub use chunks::{read_local_resource_range_with_chunk_index,
+    read_local_resource_partition_range_with_chunk_index, LocalChunkPartitionReadPin};
 mod session;
 pub(super) mod stream;
 pub use session::{LocalResourceReadKind, LocalResourceReadSession, LocalResourceSessionRange};
@@ -110,7 +111,7 @@ pub(super) fn read_held_partition_range(
         .read_asset_range(asset, offset, length, max_verify_bytes)
 }
 
-fn open_held_partition_child(
+pub(super) fn open_held_partition_child(
     root: HeldDir, catalog: HeldDir, index: &ResourcePartitionIndex, asset: AssetId,
 ) -> io::Result<LocalResourceReader> {
     index.with_selected(asset, |row| {

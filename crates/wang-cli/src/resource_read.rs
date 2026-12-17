@@ -25,6 +25,12 @@ pub struct Options {
     /// Verification budget: whole shard by default, touched payload chunks with --chunk-pin.
     #[arg(long)]
     max_verify_bytes: String,
+    #[command(flatten)]
+    chunk: ChunkReadOptions,
+}
+
+#[derive(Args)]
+pub(super) struct ChunkReadOptions {
     /// Independently approved shard-SHA256:shard-length:index-root-SHA256, for one selected shard.
     #[arg(long, requires = "max_proof_bytes")]
     chunk_pin: Option<String>,
@@ -33,18 +39,27 @@ pub struct Options {
     max_proof_bytes: Option<String>,
 }
 
+impl ChunkReadOptions {
+    pub(super) fn explicit_pair(&self) -> Result<Option<(&str, &str)>, &'static str> {
+        match (self.chunk_pin.as_deref(), self.max_proof_bytes.as_deref()) {
+            (Some(pin), Some(budget)) => Ok(Some((pin, budget))),
+            (None, None) => Ok(None),
+            _ => Err("--chunk-pin and --max-proof-bytes must be used together"),
+        }
+    }
+}
+
 pub fn run(options: Options) -> Result<(), String> {
     let read_error = |error: std::io::Error| format!("E_RESOURCE_READ: {error}");
-    let bytes = match (&options.chunk_pin, &options.max_proof_bytes) {
-        (Some(pin), Some(proof_budget)) => read_local_resource_range_with_chunk_index(
+    let bytes = match options.chunk.explicit_pair().map_err(|message| format!("E_RESOURCE_READ: {message}"))? {
+        Some((pin, proof_budget)) => read_local_resource_range_with_chunk_index(
             &options.store, &options.namespace, &options.receipt_sha256, &options.asset,
             &options.offset, &options.length, &options.max_verify_bytes, pin, proof_budget,
         ).map_err(read_error)?.bytes,
-        (None, None) => read_local_resource_range(
+        None => read_local_resource_range(
             &options.store, &options.namespace, &options.receipt_sha256, &options.asset,
             &options.offset, &options.length, &options.max_verify_bytes,
         ).map_err(read_error)?.bytes,
-        _ => return Err("E_RESOURCE_READ: --chunk-pin and --max-proof-bytes must be used together".into()),
     };
     let mut stdout = std::io::stdout().lock();
     stdout.write_all(&bytes).and_then(|()| stdout.flush()).map_err(read_error)
@@ -70,11 +85,10 @@ mod tests {
         ];
         let parse = |tail: &[&str]| Arguments::try_parse_from(fixed.into_iter().chain(tail.iter().copied()));
         let ordinary = parse(&[]).unwrap().options;
-        assert!(ordinary.chunk_pin.is_none() && ordinary.max_proof_bytes.is_none());
+        assert_eq!(ordinary.chunk.explicit_pair(), Ok(None));
         assert!(parse(&["--chunk-pin", "pin"]).is_err());
         assert!(parse(&["--max-proof-bytes", "0"]).is_err());
         let opted_in = parse(&["--chunk-pin", "pin", "--max-proof-bytes", "0"]).unwrap().options;
-        assert_eq!(opted_in.chunk_pin.as_deref(), Some("pin"));
-        assert_eq!(opted_in.max_proof_bytes.as_deref(), Some("0"));
+        assert_eq!(opted_in.chunk.explicit_pair(), Ok(Some(("pin", "0"))));
     }
 }

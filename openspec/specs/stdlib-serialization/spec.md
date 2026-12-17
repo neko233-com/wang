@@ -96,7 +96,7 @@ JSON 标量转换 MUST 按下表区分允许的输入与拒绝行为。
 | 函数 | 接受 | 拒绝行为 |
 |---|---|---|
 | `Json.AsI64` | 整数；浮点截断为 i64；字符串去空白后解析 i64 | 非数字 → `json value is not a number`；字符串解析失败 → `cannot parse \`{s}\` as i64` |
-| `Json.AsF64` | 浮点；整数；字符串去空白后解析 f64 | 非数字 → `json value is not a number` |
+| `Json.AsF64` | 浮点；整数；字符串去空白后解析 f64。原生只接受已证明可精确求值的文本子集、特殊值和可判定的极端指数；VM 保留完整文本解析 | 非数字 → `json value is not a number`；非法字符串 → ``cannot parse `{s}` as f64``；原生未覆盖的合法文本明确拒绝而非返回近似值 |
 | `Json.AsBool` | 布尔；整数按非零转换 | 其它 → `json value is not a bool` |
 | `Json.AsString` | 字符串原样；`null` → 空串；布尔/数字按文本；对象/数组回退紧凑 JSON 文本 | 不报错 |
 

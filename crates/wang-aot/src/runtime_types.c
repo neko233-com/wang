@@ -2607,10 +2607,10 @@ int64_t wang_str_split(int64_t h, int64_t sep) {
 /* Normal process failure; existing native test reporting may return.
  * Keep the original untrimmed input in the diagnostic, as on the VM.
  * A small failure message fits on the stack; success never allocates. */
-static int64_t t_decimal_fail(const TWangStr *s, int narrow) {
+static void t_fail_number_text(const TWangStr *s, const char *suffix, const char *fallback) {
     const char prefix[] = "cannot parse `";
-    const char *suffix = narrow ? "` as i32" : "` as i64";
     const t_u64 prefix_len = sizeof(prefix) - 1;
+    /* All three diagnostic suffixes have this fixed length. */
     const t_u64 suffix_len = sizeof("` as i32") - 1;
     if (s && s->data && s->len <= 0x7fffffffffffffffULL - prefix_len - suffix_len) {
         const t_u64 len = prefix_len + (t_u64)s->len + suffix_len;
@@ -2622,11 +2622,15 @@ static int64_t t_decimal_fail(const TWangStr *s, int narrow) {
             t_copy(message + prefix_len + s->len, suffix, suffix_len);
             wang_fail(message, (int64_t)len);
             if (message != storage) t_free(message);
-            return 0;
+            return;
         }
     }
-    wang_fail(narrow ? "cannot parse text as i32" : "cannot parse text as i64",
-              sizeof("cannot parse text as i32") - 1);
+    wang_fail(fallback, sizeof("cannot parse text as i32") - 1);
+}
+
+static int64_t t_decimal_fail(const TWangStr *s, int narrow) {
+    t_fail_number_text(s, narrow ? "` as i32" : "` as i64",
+                       narrow ? "cannot parse text as i32" : "cannot parse text as i64");
     return 0;
 }
 
@@ -2788,12 +2792,12 @@ static int t_f64_extreme_order(uint64_t position, int position_negative,
     return 0;
 }
 
-double wang_str_to_f64(int64_t h) {
-    TWangStr *s = (TWangStr *)(intptr_t)h;
-    if (s == 0 || s->data == 0) {
-        return 0.0;
-    }
-    if (s->len > 0x7fffffffffffffffULL) return t_f64_text_failure();
+enum TF64TextResult { T_F64_INVALID, T_F64_VALUE, T_F64_UNVERIFIED };
+
+/* One scanner decides complete syntax and verified numeric forms. The
+ * pre-existing approximation belongs only to the legacy string caller. */
+static enum TF64TextResult t_f64_text(const TWangStr *s, int allow_legacy, double *value) {
+    if (!s || !s->data || s->len > 0x7fffffffffffffffULL) return T_F64_INVALID;
     int64_t i, len;
     t_trim_bounds(s->data, (int64_t)s->len, &i, &len);
     int neg = 0;
@@ -2812,14 +2816,15 @@ double wang_str_to_f64(int64_t h) {
     if (special) {
         union { uint64_t bits; double value; } decoded;
         decoded.bits = special | ((uint64_t)neg << 63);
-        return decoded.value;
+        *value = decoded.value;
+        return T_F64_VALUE;
     }
 
     double whole = 0.0;
     int64_t first_whole = -1;
     while (i < len && s->data[i] >= '0' && s->data[i] <= '9') {
         if (first_whole < 0 && s->data[i] != '0') first_whole = i;
-        whole = whole * 10.0 + (s->data[i] - '0');
+        if (allow_legacy) whole = whole * 10.0 + (s->data[i] - '0');
         ++i;
     }
     int saw_digit = i != begin;
@@ -2834,17 +2839,19 @@ double wang_str_to_f64(int64_t h) {
                 first_fractional = i;
                 position = (uint64_t)(i - fractional_begin) + 1;
             }
-            frac += (s->data[i] - '0') / scale;
-            scale *= 10.0;
+            if (allow_legacy) {
+                frac += (s->data[i] - '0') / scale;
+                scale *= 10.0;
+            }
             ++i;
         }
         saw_digit |= i != fractional_begin;
     }
-    if (!saw_digit) return t_f64_text_failure();
+    if (!saw_digit) return T_F64_INVALID;
 
     double v;
     if (i < len) {
-        if (s->data[i] != 'e' && s->data[i] != 'E') return t_f64_text_failure();
+        if (s->data[i] != 'e' && s->data[i] != 'E') return T_F64_INVALID;
         int64_t j = i + 1;
         int exponent_negative = 0;
         if (j < len && (s->data[j] == '-' || s->data[j] == '+')) {
@@ -2865,7 +2872,7 @@ double wang_str_to_f64(int64_t h) {
                 exponent = exponent * 10 + digit;
             ++j;
         }
-        if (j == digits_begin || j != len) return t_f64_text_failure();
+        if (j == digits_begin || j != len) return T_F64_INVALID;
 
         int extreme = first_whole < 0 && first_fractional < 0 ? -1 :
             t_f64_extreme_order(position, first_whole < 0, exponent, exponent_negative);
@@ -2876,17 +2883,25 @@ double wang_str_to_f64(int64_t h) {
             union { uint64_t bits; double value; } decoded;
             decoded.bits = ((uint64_t)neg << 63) |
                 (extreme > 0 ? 0x7ff0000000000000ULL : 0ULL);
-            return decoded.value;
+            *value = decoded.value;
+            return T_F64_VALUE;
         }
     }
 
-    // Only after the entire token is known valid. Outside the numeric
-    // envelope, retain the old decimal fallback instead of refusing syntax.
-    if (t_f64_decimal_exact(s->data, begin, i, len, &v)) {
-        return neg ? -v : v;
+    if (!t_f64_decimal_exact(s->data, begin, i, len, &v)) {
+        if (!allow_legacy) return T_F64_UNVERIFIED;
+        v = whole + frac;
     }
-    v = whole + frac;
-    return neg ? -v : v;
+    *value = neg ? -v : v;
+    return T_F64_VALUE;
+}
+
+double wang_str_to_f64(int64_t h) {
+    const TWangStr *s = (const TWangStr *)(intptr_t)h;
+    if (!s || !s->data) return 0.0;
+    double value = 0.0;
+    if (t_f64_text(s, 1, &value) != T_F64_VALUE) return t_f64_text_failure();
+    return value;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2963,6 +2978,39 @@ int64_t wang_json_checked_i64(slot_t value) {
     }
     wang_fail("json value is not a number", sizeof("json value is not a number") - 1);
     return 0;
+}
+
+double wang_json_checked_f64(slot_t value) {
+    switch (t_json_kind(value)) {
+        case T_JSON_NUM:
+            return (double)wang_json_as_i64(value);
+        case T_JSON_FLOAT: {
+            const double number = ((const TJsonFloat *)(intptr_t)value)->value;
+            const uint64_t exponent = 0x7ff0000000000000ULL;
+            // The VM represents a nonfinite JSON constructor input as null.
+            if (((uint64_t)wang_f64_bits(number) & exponent) == exponent) break;
+            return number;
+        }
+        case T_JSON_STR: {
+            const TWangStr *text = (const TWangStr *)(intptr_t)value;
+            double parsed = 0.0;
+            switch (t_f64_text(text, 0, &parsed)) {
+                case T_F64_VALUE:
+                    return parsed;
+                case T_F64_UNVERIFIED: {
+                    const char message[] = "JSON float text is outside the verified native decimal range";
+                    wang_fail(message, sizeof(message) - 1);
+                    return 0.0;
+                }
+                case T_F64_INVALID:
+                    t_fail_number_text(text, "` as f64", "cannot parse text as f64");
+                    return 0.0;
+            }
+            break;
+        }
+    }
+    wang_fail("json value is not a number", sizeof("json value is not a number") - 1);
+    return 0.0;
 }
 
 /* ------------------------------------------------------------------ */

@@ -11,6 +11,7 @@ use crate::project_shards::pack::{
     encode_resource_partition_index, AssetId, EncodedResourcePartitionIndex, ResourcePartition,
     ResourcePartitionId, ResourcePartitionIndex, MAX_PARTITION_INDEX_BYTES, MAX_RESOURCE_PARTITIONS,
 };
+use crate::project_shards::pack::chunks::{AuthenticatedRange, ChunkIndexPin, ChunkReadLimits};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{fs::File, io::{self, Read}, os::windows::fs::MetadataExt, path::Path};
@@ -488,6 +489,28 @@ impl LocalPartitionSelection {
         )?;
         self.check_custody()?;
         Ok(stream)
+    }
+
+
+    /// Read one nonempty resource range from this generation's selected child
+    /// using the caller's independent ordinary chunk pin. The held index and
+    /// child's V2 authorize the asset and shard, not the sidecar. No fallback
+    /// and no generation movement occur on success or refusal.
+    pub fn read_asset_range_with_chunk_index(
+        &self, expected: LocalPartitionSelectionVersion, asset: AssetId, offset: u64,
+        length: u64, independent_pin: ChunkIndexPin, limits: ChunkReadLimits,
+    ) -> io::Result<AuthenticatedRange> {
+        if self.version() != expected {
+            return Err(invalid("stale local partition selection generation or pin"));
+        }
+        super::read::chunks::validate_chunk_range(offset, length)?;
+        self.check_custody()?;
+        let child = super::read::open_held_partition_child(
+            self.root.try_clone()?, self.catalog.try_clone()?, self.active.index.index(), asset,
+        )?;
+        let verified = child.read_asset_range_with_chunk_index(asset, offset, length, independent_pin, limits)?;
+        self.check_custody()?;
+        Ok(verified)
     }
 
     /// Read using this selection only. The ordinary bounded read still

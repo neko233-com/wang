@@ -16,9 +16,7 @@ impl LocalResourceReader {
         &self, asset: AssetId, offset: u64, length: u64,
         independent_pin: ChunkIndexPin, limits: ChunkReadLimits,
     ) -> io::Result<AuthenticatedRange> {
-        if length == 0 || length > MAX_LOCAL_RESOURCE_RANGE_BYTES as u64 || offset.checked_add(length).is_none() {
-            return Err(invalid("chunk-index read requires a bounded nonempty resource range"));
-        }
+        validate_chunk_range(offset, length)?;
         self.root.check()?;
         self.catalog.check()?;
         self.shards.check()?;
@@ -51,6 +49,45 @@ impl LocalResourceReader {
     }
 }
 
+/// A caller must choose one independently retained parent pin. A checkpoint
+/// reopens its exact installed index with fresh handles; it is not a current
+/// selection, a revision witness, or authority for the separate chunk pin.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LocalChunkPartitionReadPin<'a> {
+    Index(&'a str),
+    Checkpoint(&'a str),
+}
+
+struct CheckedChunkRange {
+    asset: AssetId,
+    offset: u64,
+    length: u64,
+    pin: ChunkIndexPin,
+    limits: ChunkReadLimits,
+}
+
+fn parse_chunk_range(
+    namespace: &str, asset: &str, offset: &str, length: &str,
+    max_verify_bytes: &str, chunk_pin: &str, max_proof_bytes: &str,
+) -> io::Result<CheckedChunkRange> {
+    use super::super::product::exact_len;
+    let (asset, offset, length, payload_bytes) = super::parse_range_arguments(asset, offset, length, max_verify_bytes)?;
+    let limits = ChunkReadLimits { payload_bytes, proof_bytes: exact_len(max_proof_bytes)? };
+    let pin = parse_chunk_pin(chunk_pin)?;
+    validate_chunk_range(offset, length as u64)?;
+    if !crate::hot_schema::valid_id(namespace) || namespace.len() > u8::MAX as usize {
+        return Err(invalid("invalid resource chunk index namespace"));
+    }
+    Ok(CheckedChunkRange { asset, offset, length: length as u64, pin, limits })
+}
+
+pub(in crate::project_shards::pack::local) fn validate_chunk_range(offset: u64, length: u64) -> io::Result<()> {
+    if length == 0 || length > MAX_LOCAL_RESOURCE_RANGE_BYTES as u64 || offset.checked_add(length).is_none() {
+        return Err(invalid("chunk-index read requires a bounded nonempty resource range"));
+    }
+    Ok(())
+}
+
 /// One string-facing, explicitly chunk-pinned range. Malformed input is
 /// refused before the V2 reader opens the store. No legacy route is called.
 pub fn read_local_resource_range_with_chunk_index(
@@ -58,19 +95,32 @@ pub fn read_local_resource_range_with_chunk_index(
     offset: &str, length: &str, max_verify_bytes: &str, chunk_pin: &str,
     max_proof_bytes: &str,
 ) -> io::Result<AuthenticatedRange> {
-    use super::super::product::{exact_hex, exact_len};
-    let (asset, offset, length, payload_bytes) = super::parse_range_arguments(asset, offset, length, max_verify_bytes)?;
-    let limits = ChunkReadLimits { payload_bytes, proof_bytes: exact_len(max_proof_bytes)? };
+    use super::super::product::exact_hex;
     let receipt = exact_hex(receipt_sha256)?;
-    let pin = parse_chunk_pin(chunk_pin)?;
-    if length == 0 {
-        return Err(invalid("chunk-index read requires a bounded nonempty resource range"));
-    }
-    if !crate::hot_schema::valid_id(namespace) || namespace.len() > u8::MAX as usize {
-        return Err(invalid("invalid resource chunk index namespace"));
-    }
+    let request = parse_chunk_range(namespace, asset, offset, length, max_verify_bytes, chunk_pin, max_proof_bytes)?;
     LocalResourceReader::open(store, namespace, receipt)?
-        .read_asset_range_with_chunk_index(asset, offset, length as u64, pin, limits)
+        .read_asset_range_with_chunk_index(request.asset, request.offset, request.length, request.pin, request.limits)
+}
+
+/// Read from exactly one pinned index or persisted checkpoint. Both retain
+/// the resolved .parts index over the selected child range read. The caller
+/// separately pins that child's precise shard and proof root; no activation,
+/// fallback, sibling read, or writer lease.
+pub fn read_local_resource_partition_range_with_chunk_index(
+    store: &std::path::Path, namespace: &str, source: LocalChunkPartitionReadPin<'_>, asset: &str,
+    offset: &str, length: &str, max_verify_bytes: &str, chunk_pin: &str,
+    max_proof_bytes: &str,
+) -> io::Result<AuthenticatedRange> {
+    use super::super::{product::exact_hex, LocalPartitionSelection};
+    let request = parse_chunk_range(namespace, asset, offset, length, max_verify_bytes, chunk_pin, max_proof_bytes)?;
+    let selection = match source {
+        LocalChunkPartitionReadPin::Index(pin) =>
+            LocalPartitionSelection::open(store, namespace, exact_hex(pin)?)?,
+        LocalChunkPartitionReadPin::Checkpoint(pin) =>
+            LocalPartitionSelection::reopen_persisted_checkpoint(store, namespace, exact_hex(pin)?)?,
+    };
+    selection.read_asset_range_with_chunk_index(selection.version(), request.asset, request.offset,
+        request.length, request.pin, request.limits)
 }
 
 fn parse_chunk_pin(input: &str) -> io::Result<ChunkIndexPin> {

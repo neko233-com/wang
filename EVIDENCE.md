@@ -13,8 +13,11 @@
 | [`bd20b96b`](https://github.com/neko233-com/wang/commit/bd20b96bc5a4c2eb81a6c4bbcce4ab1b0533812e) / `19f245ab88a95850367ea0e86269020b597015c7` | Windows x64 本机跨修复轮次累计 116 个不同的定向用例通过，并保留修复前的失败记录；两个行为样本各在 VM 与真实独立 Win64 PE 对拍。Windows 长路径 Git 缓存的完整定向组通过。不是在最终提交上重跑全部 116 项。 |
 | [`cb8b113f`](https://github.com/neko233-com/wang/commit/cb8b113f48c7f7e740f6b86c7413bce496451ffc) / `dbd5389098c9bbdd39e4643a9a640fedc4a6de61` | 该精确树的 18 项受影响范围检查通过：1 项真实 stock 执行、7 项 Core、6 项解析器、4 项 AOT。核对了测试进程退出与临时产物清理。 |
 | [`28cef9bc`](https://github.com/neko233-com/wang/commit/28cef9bc8c1ab5387696ededa9d79bbec8107618) / `3215f9c9196a51f54b8cdc2ee4d84e000c6ad6e9` | 本机 Win64 独立重建宏关闭（OFF）的 FS 对象，合并后的 191,964 字节与版本库 stock 对象逐字节相同（SHA-256 `D5FD83F6D16115CF9E89855F6D8BBEF1FC731A76BC0C47DC0169B4C82F67B1FB`）。编译器退出 0、双 EOF 后，仅回收一个已核准的同作业 `vctip.exe` 辅助进程，编译作业不记为自然退役；合并自然退出 0、双 EOF，最终均无残留进程，本轮对象及临时目录已清理。 |
+| [`ebe09a18`](https://github.com/neko233-com/wang/commit/ebe09a18d4d1db62125c618ec398f99ce80f86f7) / `fbdc524ff9b27fae57973f884afdf5095dad910d` | 五项 Windows 定向用例通过：stock C02 选中分支、D08 可移植块证明，以及普通 ABI 2 在途请求跨不兼容候选拒绝、兼容版本保状态提交与旧代退出。不是通用任务控制流或原生插件卸载验收。 |
+| [`fe77114`](https://github.com/neko233-com/wang/commit/fe77114f1ca474145719a4f47cbe74b260b23df1) / `f1d9b1176cf18692eb6505c98f71f26be6475c56` | 十项 Windows 定向用例通过，覆盖显式类 `Option` 存储、非法字符精确 UTF-8 区间与恢复后的磁盘导入阻断、有界的持久块索引。普通独立 Win64 PE 实跑输出 `class-option:42`，所用生产源码与 `46c1bea2` 相同；该后续提交只修订测试。8 TiB 仅为内存中的虚拟偏移，不是磁盘体量或吞吐实测。 |
+| [`37a47612`](https://github.com/neko233-com/wang/commit/37a47612c0e6db3654205387c363295b9c9cc078) / `3e3d85e33546e6a47b33479759e34f7d0e066344` | 十二项 Windows 定向用例通过。验证普通双槽 FIFO 取消后同组另一任务仍可等待；Win64 受检 DLL 的 0/1 参数 `float32`／`float64` 在源码 VM、ABI 2、独立 PE 均输出 `win64 scalar float ffi: ok`。六次小样本真实资源 CLI 进程覆盖打包、索引登记与复用、读取与拒绝，以 65,539 字节分片验证边界。 |
 
-前两批覆盖可能重叠，不合计为新的去重用例总数，也不推定后续候选通过。本节不构成 Windows 整仓、MSI 实装、长稳或跨平台签收；没有启用私有 typed-frame `ROLE`，没有执行 D07 C 归档宿主路径，也没有运行 GitHub Actions。按 [PLAN.md](PLAN.md) 的同一口径，总进度估算仍为 **79.30%**，完整基础契约仍为 **7/25**。
+各批覆盖可能重叠，不合计去重总数，也不推定后续候选通过。普通 D07 C 宿主的独立小样本实证见[夹具运行记录](crates/wang-embed/tests/fixtures/ordinary_app_rollback.md#observed-windows-x64-receipt-2026-12-17)，不算受保护发行。本节不是 Windows 整仓、MSI 实装、长稳或跨平台签收；没有启用私有 typed-frame `ROLE`，没有运行 GitHub Actions。按 [PLAN.md](PLAN.md)，总进度估算仍为 **79.30%**，完整基础契约仍为 **7/25**。
 
 上述 OFF 对拍只核对默认对象字节，没有构建 ON、启用 `ROLE`、改动跟踪资产或运行生成的程序。该次作业没有记录实际载入模块的完整清单；从启动前到退出、能核对遗漏的受控映像载入观测仍须另行验证。OFF 结果不替代完整生产收据。
 
