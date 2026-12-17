@@ -2173,7 +2173,7 @@ impl Checker {
             self.check_block(body, true);
             if f.ret != Type::Void
                 && !block_returns(body)
-                && !(plain_free && definite_return::proven(body))
+                && !(plain_free && definite_return::proven(body, &self.types, &self.resolutions))
                 && !self.specialized_literal_returns(f, body)
             {
                 self.error(

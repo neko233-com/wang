@@ -522,7 +522,7 @@ impl<'a, 'm> Scan<'a, 'm> {
                         self.shadow(binding);
                         self.body(body);
                         self.shadows.truncate(outer);
-                        if enters_literal_range(self.project, bounds) && first_iteration_returns(self.project, body) {
+                        if enters_literal_range(&self.project.types, &self.project.resolutions, bounds) && first_iteration_returns(self.project, body) {
                             return false;
                         }
                     }
@@ -1064,7 +1064,7 @@ fn first_iteration_returns(project: &CheckedProject, body: &Body) -> bool {
     prove(project, body, 12, &mut 64) == Exit::Return
 }
 
-fn enters_literal_range(project: &CheckedProject, bounds: &crate::ir::RangeBounds) -> bool {
+pub(super) fn enters_literal_range(types: &[Type], resolutions: &[Res], bounds: &crate::ir::RangeBounds) -> bool {
     use crate::{ir::Integer, types::IntTy};
 
     let width = bounds.integer;
@@ -1072,8 +1072,8 @@ fn enters_literal_range(project: &CheckedProject, bounds: &crate::ir::RangeBound
         return false;
     }
     let literal = |expr: &Expr| {
-        if project.types.get(expr.id as usize) != Some(&width.ty())
-            || !matches!(project.resolutions.get(expr.id as usize), Some(Res::None))
+        if types.get(expr.id as usize) != Some(&width.ty())
+            || !matches!(resolutions.get(expr.id as usize), Some(Res::None))
         {
             return None;
         }

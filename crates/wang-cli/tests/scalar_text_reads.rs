@@ -34,6 +34,10 @@ impl Drop for Scratch {
 }
 
 fn run(dir: &Path, exe: &Path, args: &str, stats: bool) -> Capture {
+    run_expected(dir, exe, args, stats, 0)
+}
+
+fn run_expected(dir: &Path, exe: &Path, args: &str, stats: bool, exit: i32) -> Capture {
     let mut vars: BTreeMap<&str, OsString> = BTreeMap::new();
     for key in ["SYSTEMROOT", "WINDIR", "PATH", "USERPROFILE", "LOCALAPPDATA"] {
         if let Some(value) = env::var_os(key) {
@@ -61,7 +65,7 @@ fn run(dir: &Path, exe: &Path, args: &str, stats: bool) -> Capture {
     let output = image.capture(Some(Duration::from_secs(20))).unwrap();
     let err = String::from_utf8_lossy(&output.stderr);
     assert!(output.issues.is_empty(), "{args}: {:?} {err}", output.issues);
-    assert_eq!(output.status.unwrap().code(), Some(0), "{args}: {err}");
+    assert_eq!(output.status.unwrap().code(), Some(exit), "{args}: {err}");
     output
 }
 
@@ -230,4 +234,43 @@ fn while_result_try_ownership_matches_vm_abi2_and_native() {
     let pe = run(dir, &exe, "", false);
     assert_eq!(pe.stdout, expected);
     assert!(pe.stderr.is_empty(), "{:?}", pe.stderr);
+}
+
+#[test]
+fn nonempty_signed_literal_range_proves_first_value_return_vm_and_native() {
+    let scratch = Scratch(support::exclusive_temp_dir("literal-range-return"));
+    let dir = &scratch.0;
+    let cli = Path::new(CLI);
+    fs::write(dir.join("main.wang"), r#"
+fn narrow() -> int32 { for i in 0..1 { return i + 7; } }
+fn wide() -> int64 { for i in 4294967296..4294967297 { return i; } }
+fn main() { Io.Println(narrow()); Io.Println(wide()); }
+"#).unwrap();
+    fs::write(dir.join("negative.wang"), r#"
+fn empty() -> int32 { for i in 0..0 { return i; } }
+fn inverted() -> int32 { for i in 2..1 { return i; } }
+fn dynamic(limit: int32) -> int32 { for i in 0..limit { return i; } }
+fn maybe_break(flag: bool) -> int32 { for i in 0..1 { if (flag) { break; } return i; } }
+fn maybe_missing(flag: bool) -> int32 { for i in 0..1 { if (flag) { return i; } } }
+fn main() {}
+"#).unwrap();
+    let denied = run_expected(dir, cli, "check negative.wang --json", false, 1);
+    let parsed: serde_json::Value = serde_json::from_slice(&denied.stdout).unwrap();
+    let rows = parsed["diagnostics"].as_array().unwrap();
+    assert_eq!(rows.len(), 5, "{parsed}");
+    for name in ["empty", "inverted", "dynamic", "maybe_break", "maybe_missing"] {
+        let wanted = format!("function \x60{name}\x60 may reach the end without returning");
+        assert!(rows.iter().any(|row| row["message"].as_str().is_some_and(|m| m.contains(&wanted))), "{parsed}");
+    }
+    let denied = run_expected(dir, cli, "build-bin negative.wang --no-plugins -o denied", false, 1);
+    assert!(std::str::from_utf8(&denied.stderr).unwrap().contains("may reach the end"));
+    assert!(!dir.join("denied").try_exists().unwrap());
+    let expected = b"7\n4294967296\n";
+    let vm = run(dir, cli, "run main.wang", false);
+    assert_eq!(vm.stdout, expected);
+    assert!(vm.stderr.is_empty(), "{:?}", vm.stderr);
+    let exe = build(dir);
+    let aot = run(dir, &exe, "", false);
+    assert_eq!(aot.stdout, expected);
+    assert!(aot.stderr.is_empty(), "{:?}", aot.stderr);
 }
