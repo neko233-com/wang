@@ -10,6 +10,7 @@ const MAX_FIELDS: usize = 32;
 const MAX_MESSAGES: usize = 8;
 const MAX_ENUMS: usize = 8;
 const MAX_ENUM_VALUES: usize = 32;
+const MAX_LIST_ITEMS: u16 = 256;
 const MAX_TOTAL_FIELDS: usize = 128;
 const MAX_TAG: u64 = (1 << 29) - 1;
 const RUNTIME: &str = include_str!("../../wang-core/stdlib/bytemsg233.wang");
@@ -60,10 +61,29 @@ impl<'de> Deserialize<'de> for Json {
 }
 
 #[derive(Clone, Copy)]
-enum Kind { Bool, Signed, Unsigned, Signed64, Unsigned64, Float32, Float64, Text, Bytes }
+enum Repeated { Bool, Signed, Unsigned }
+
+impl Repeated {
+    fn parse(name: &str) -> Result<Self, &'static str> {
+        match name.trim() {
+            "bool" => Ok(Self::Bool), "int32" => Ok(Self::Signed), "uint32" => Ok(Self::Unsigned),
+            _ => Err("ByteMsg233 lists currently support only bool, int32, and uint32 items"),
+        }
+    }
+
+    fn ty(self) -> &'static str {
+        match self { Self::Bool => "List<bool>", Self::Signed => "List<int32>", Self::Unsigned => "List<uint32>" }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Kind { Bool, Signed, Unsigned, Signed64, Unsigned64, Float32, Float64, Text, Bytes, List(Repeated) }
 
 impl Kind {
     fn parse(name: String, enums: &BTreeSet<String>) -> Result<Self, &'static str> {
+        if let Some(inner) = name.strip_prefix("list<").and_then(|rest| rest.strip_suffix('>')) {
+            return Repeated::parse(inner).map(Self::List);
+        }
         match name.as_str() {
             "bool" => Ok(Self::Bool), "int32" => Ok(Self::Signed), "uint32" => Ok(Self::Unsigned),
             "int64" => Ok(Self::Signed64), "uint64" => Ok(Self::Unsigned64),
@@ -79,14 +99,15 @@ impl Kind {
             Self::Bool => "bool", Self::Signed => "int32", Self::Unsigned => "uint32",
             Self::Signed64 => "int64", Self::Unsigned64 => "uint64",
             Self::Float32 => "float32", Self::Float64 => "float64",
-            Self::Text => "string", Self::Bytes => "bytes",
+            Self::Text => "string", Self::Bytes => "bytes", Self::List(item) => item.ty(),
         }
     }
 
     fn zero(self) -> &'static str {
         match self {
             Self::Bool => "false", Self::Text => "\"\"",
-            Self::Bytes => "Bytes.New(0)", Self::Float32 | Self::Float64 => "0.0", _ => "0",
+            Self::Bytes => "Bytes.New(0)", Self::Float32 | Self::Float64 => "0.0",
+            Self::List(_) => unreachable!("typed default prepared separately"), _ => "0",
         }
     }
 
@@ -124,7 +145,12 @@ fn field(name: String, value: Json, enums: &BTreeSet<String>) -> Result<Field, &
             let mut kind = None;
             for (key, value) in members {
                 match key.as_str() {
-                    "type" => kind = Some(Kind::parse(name_value(value)?, enums)?),
+                    "type" | "list" => {
+                        if kind.is_some() { return Err("field cannot specify both type and list"); }
+                        let name = name_value(value)?;
+                        kind = Some(if key == "list" { Kind::List(Repeated::parse(&name)?) }
+                            else { Kind::parse(name, enums)? });
+                    }
                     "tag" => {
                         tag = number(value)?;
                         if tag == 0 || tag > MAX_TAG { return Err("invalid explicit field tag"); }
@@ -293,7 +319,7 @@ fn scalar_write(kind: Kind, field: &str) -> (String, String) {
         Kind::Bool => ("1 as uint64".to_owned(), field.to_owned()),
         Kind::Signed => (format!("bmsg_zigzag({field})"), format!("{field} != 0")),
         Kind::Unsigned | Kind::Unsigned64 => (format!("{field} as uint64"), format!("{field} != 0")),
-        Kind::Signed64 | Kind::Float32 | Kind::Float64 | Kind::Text | Kind::Bytes =>
+        Kind::Signed64 | Kind::Float32 | Kind::Float64 | Kind::Text | Kind::Bytes | Kind::List(_) =>
             unreachable!("separately lowered field"),
     }
 }
@@ -301,9 +327,22 @@ fn scalar_write(kind: Kind, field: &str) -> (String, String) {
 fn generate_append(out: &mut String, append: &str, name: &str, fields: &[Field]) {
     writeln!(out, "\npub fn {append}(data: bytes, offset: int32, value: {name}) -> int32 {{").unwrap();
     out.push_str("    if (offset < 0 || offset > data.Len()) { return -1; }\n    var size: int32 = 0;\n");
+    if fields.iter().any(|field| matches!(field.kind, Kind::List(_))) {
+        out.push_str("    var bmsg_total_items: int32 = 0;\n");
+    }
     for (i, f) in fields.iter().enumerate() {
         let field = format!("value.v_{}", f.name);
-        if f.kind.is_delimited() {
+        if let Kind::List(item) = f.kind {
+            writeln!(out, "    let bmsg_list_{i} = {field};\n    let bmsg_n_{i} = bmsg_list_{i}.Len();\n    if (bmsg_n_{i} > {MAX_LIST_ITEMS} - bmsg_total_items) {{ return -1; }}\n    bmsg_total_items += bmsg_n_{i};\n    var bmsg_body_{i} = bmsg_width(bmsg_n_{i} as uint64);").unwrap();
+            if matches!(item, Repeated::Bool) {
+                writeln!(out, "    bmsg_body_{i} += bmsg_n_{i};").unwrap();
+            } else {
+                let raw = if matches!(item, Repeated::Signed) { format!("bmsg_zigzag(bmsg_list_{i}.Get(j))") }
+                    else { format!("bmsg_list_{i}.Get(j) as uint64") };
+                writeln!(out, "    var j_{i}: int32 = 0;\n    while (j_{i} < bmsg_n_{i}) {{\n        let j = j_{i};\n        bmsg_body_{i} += bmsg_width({raw});\n        j_{i} += 1;\n    }}").unwrap();
+            }
+            writeln!(out, "    if (bmsg_n_{i} != 0) {{ size += bmsg_width({} as uint64) + bmsg_width(bmsg_body_{i} as uint64) + bmsg_body_{i}; }}", f.tag * 8 + 2).unwrap();
+        } else if f.kind.is_delimited() {
             if matches!(f.kind, Kind::Text) {
                 // Wang string.Len() counts Unicode scalars. This first guard
                 // bounds any .AsBytes() allocation to at most 4 * 16384.
@@ -333,7 +372,15 @@ fn generate_append(out: &mut String, append: &str, name: &str, fields: &[Field])
     }
     out.push_str("    var pos = offset;\n");
     for (i, f) in fields.iter().enumerate() {
-        if f.kind.is_delimited() {
+        if let Kind::List(item) = f.kind {
+            let value = format!("bmsg_list_{i}.Get(j)");
+            let raw = match item {
+                Repeated::Bool => format!("bmsg_bool_word({value})"),
+                Repeated::Signed => format!("bmsg_zigzag({value})"),
+                Repeated::Unsigned => format!("{value} as uint64"),
+            };
+            writeln!(out, "    if (bmsg_n_{i} != 0) {{\n        pos += binary.put_uvarint(data, pos, {} as uint64);\n        pos += binary.put_uvarint(data, pos, bmsg_body_{i} as uint64);\n        pos += binary.put_uvarint(data, pos, bmsg_n_{i} as uint64);\n        var j: int32 = 0;\n        while (j < bmsg_n_{i}) {{\n            pos += binary.put_uvarint(data, pos, {raw});\n            j += 1;\n        }}\n    }}", f.tag * 8 + 2).unwrap();
+        } else if f.kind.is_delimited() {
             let storage = if matches!(f.kind, Kind::Bytes) { "owned" } else { "input" };
             writeln!(out, "    if (bmsg_len_{i} != 0) {{\n        pos += binary.put_uvarint(data, pos, {} as uint64);\n        pos += binary.put_uvarint(data, pos, bmsg_len_{i} as uint64);\n        bmsg_store_payload(data, pos, bmsg_{storage}_{i});\n        pos += bmsg_len_{i};\n    }}", f.tag * 8 + 2).unwrap();
         } else if let Some((wire, width)) = f.kind.fixed() {
@@ -378,14 +425,39 @@ fn generate_message(out: &mut String, message: &Message, named: bool) {
     writeln!(out, "pub class {name} {{").unwrap();
     for f in &message.fields { writeln!(out, "    v_{}: {};", f.name, f.kind.ty()).unwrap(); }
     writeln!(out, "}}\npub class {decoded} {{\n    ok: bool;\n    value: {name};\n}}").unwrap();
-    writeln!(out, "\nfn {empty}() -> {name} {{\n    return new {name} {{").unwrap();
-    for f in &message.fields { writeln!(out, "        v_{}: {},", f.name, f.kind.zero()).unwrap(); }
+    writeln!(out, "\nfn {empty}() -> {name} {{").unwrap();
+    for (i, f) in message.fields.iter().enumerate() {
+        if let Kind::List(item) = f.kind {
+            writeln!(out, "    let bmsg_default_{i}: {} = List.New();", item.ty()).unwrap();
+        }
+    }
+    writeln!(out, "    return new {name} {{").unwrap();
+    for (i, f) in message.fields.iter().enumerate() {
+        let default = if matches!(f.kind, Kind::List(_)) { format!("bmsg_default_{i}") }
+            else { f.kind.zero().to_owned() };
+        writeln!(out, "        v_{}: {default},", f.name).unwrap();
+    }
     writeln!(out, "    }};\n}}\n\nfn {bad}() -> {decoded} {{ return new {decoded} {{ ok: false, value: {empty}() }}; }}").unwrap();
     generate_append(out, &format!("Append{suffix}"), &name, &message.fields);
     writeln!(out, "\npub fn Decode{suffix}(data: bytes, offset: int32, count: int32) -> {decoded} {{").unwrap();
+    if message.fields.iter().any(|field| matches!(field.kind, Kind::List(_))) {
+        out.push_str("    var bmsg_total_items: int32 = 0;\n");
+    }
     writeln!(out, "    if (offset < 0 || count < 0 || count > 16384 || offset > data.Len() || count > data.Len() - offset) {{ return {bad}(); }}\n    let stop = offset + count;\n    var pos = offset;\n    let value = {empty}();\n    while (pos < stop) {{\n        let header = binary.read_uvarint_window(data, pos, stop - pos);\n        if (!header.ok || header.value < 8 || header.value > 4294967295) {{ return {bad}(); }}\n        pos += header.size;\n        let key = header.value as int64;\n        let tag = key / 8;\n        let wire = key % 8;").unwrap();
     for (i, f) in message.fields.iter().enumerate() {
         let lead = if i == 0 { "if" } else { "} else if" };
+        if let Kind::List(item) = f.kind {
+            let (reader, limit, value) = match item {
+                Repeated::Bool => ("read_uvarint_window", "", "item.value != 0"),
+                Repeated::Signed => ("read_varint_window", " || item.value < -2147483648 || item.value > 2147483647", "item.value as int32"),
+                Repeated::Unsigned => ("read_uvarint_window", " || item.value > 4294967295", "item.value as uint32"),
+            };
+            // Count and every item stay inside the proved child window. A
+            // repeated occurrence replaces the previous list, as pinned Go
+            // does; all occurrences share the same aggregate item budget.
+            writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != 2) {{ return {bad}(); }}\n            let span = binary.read_uvarint_window(data, pos, stop - pos);\n            if (!span.ok || span.value > ((stop - pos - span.size) as uint64)) {{ return {bad}(); }}\n            pos += span.size;\n            let sub_end = pos + (span.value as int32);\n            let items = binary.read_uvarint_window(data, pos, sub_end - pos);\n            if (!items.ok || items.value > (({MAX_LIST_ITEMS} - bmsg_total_items) as uint64) || items.value > ((sub_end - pos - items.size) as uint64)) {{ return {bad}(); }}\n            pos += items.size;\n            let count = items.value as int32;\n            bmsg_total_items += count;\n            let list: {} = List.New();\n            var j: int32 = 0;\n            while (j < count) {{\n                let item = binary.{reader}(data, pos, sub_end - pos);\n                if (!item.ok{limit}) {{ return {bad}(); }}\n                pos += item.size;\n                list.Push({value});\n                j += 1;\n            }}\n            if (pos != sub_end) {{ return {bad}(); }}\n            value.v_{} = list;", f.tag, item.ty(), f.name).unwrap();
+            continue;
+        }
         if f.kind.is_delimited() {
             writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != 2) {{ return {bad}(); }}\n            let item = binary.read_uvarint_window(data, pos, stop - pos);\n            if (!item.ok || item.value > ((stop - pos - item.size) as uint64)) {{ return {bad}(); }}\n            pos += item.size;\n            let count = item.value as int32;\n            let payload = bmsg_copy_payload(data, pos, count);\n            pos += count;", f.tag).unwrap();
             if matches!(f.kind, Kind::Text) {
@@ -407,7 +479,8 @@ fn generate_message(out: &mut String, message: &Message, named: bool) {
             Kind::Unsigned => ("read_uvarint_window", " || item.value > 4294967295", "item.value as uint32"),
             Kind::Signed64 => ("read_varint_window", "", "item.value"),
             Kind::Unsigned64 => ("read_uvarint_window", "", "item.value"),
-            Kind::Float32 | Kind::Float64 | Kind::Text | Kind::Bytes => unreachable!("separately lowered field"),
+            Kind::Float32 | Kind::Float64 | Kind::Text | Kind::Bytes | Kind::List(_) =>
+                unreachable!("separately lowered field"),
         };
         writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != 0) {{ return {bad}(); }}\n            let item = binary.{reader}(data, pos, stop - pos);\n            if (!item.ok{limit}) {{ return {bad}(); }}\n            pos += item.size;\n            value.v_{} = {result};", f.tag, f.name).unwrap();
     }

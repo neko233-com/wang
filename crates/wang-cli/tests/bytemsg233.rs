@@ -55,7 +55,9 @@ fn run_vectors(native: bool) {
     fs::write(&schema, r#"{
       "schema":"bymsg/v1","package":"demo","protocolVersion":7,
       "PlayerMove":{"packetId":9,"Delta":"int32","Moving":{"type":"bool","tag":1},"Tick":"uint32","Name":"string","Blob":"bytes","Wide":"int64","Serial":"uint64","Single":"float32","Double":"float64"},
-      "Ping":{"packetId":5,"Sequence":"uint32","Phase":"Phase","Result":"Result"},
+      "Ping":{"packetId":5,"Sequence":"uint32","Phase":"Phase","Result":"Result",
+          "Flags":"list<bool>","Samples":{"list":"uint32"},"Deltas":{"type":"list<int32>"}
+      },
       "enums":{
           "Phase":["START","MOVING"],
           "Result":{"DENIED":-7,"OK":0},
@@ -77,7 +79,12 @@ import "codec.wang" as codec;
 
 fn main() {
     if (codec.ProtocolVersion() != 7 || codec.PacketId_PlayerMove() != 9 || codec.PacketId_Ping() != 5) { Panic("metadata"); }
-    let ping = new codec.ByteMsg_Ping { v_Sequence: 300, v_Phase: 0, v_Result: 0 };
+    let flags: List<bool> = List.New();
+    let samples: List<uint32> = List.New();
+    let deltas: List<int32> = List.New();
+    let ping = new codec.ByteMsg_Ping {
+        v_Sequence: 300, v_Phase: 0, v_Result: 0, v_Flags: flags, v_Samples: samples, v_Deltas: deltas
+    };
     let tiny = Bytes.New(3);
     if (codec.Append_Ping(tiny, 0, ping) != 3 || Crypto.HexEncode(tiny) != "08ac02") { Panic("second message vector"); }
     let pong = codec.Decode_Ping(tiny, 0, tiny.Len());
@@ -98,6 +105,49 @@ fn main() {
     if (!unknownRead.ok || unknownRead.value.v_Phase != -41
         || codec.Append_Ping(retained, 0, unknownRead.value) != 2
         || Crypto.HexEncode(retained) != "1051") { Panic("unknown enum lost"); }
+
+    // The Go generated list form is wire 2 around [count, varint items],
+    // not the low-level optimized block grammar or protobuf packed data.
+    flags.Push(true);
+    flags.Push(false);
+    flags.Push(true);
+    samples.Push(0);
+    samples.Push(300);
+    samples.Push(4294967295);
+    deltas.Push(-65);
+    deltas.Push(0);
+    deltas.Push(1);
+    ping.v_Sequence = 0;
+    ping.v_Phase = 0;
+    ping.v_Result = 0;
+    let lists = Bytes.New(24);
+    if (codec.Append_Ping(lists, 0, ping) != 24
+        || Crypto.HexEncode(lists) != "2204030100012a090300ac02ffffffff0f32050381010002") { Panic("counted lists wire"); }
+    let reread = codec.Decode_Ping(lists, 0, lists.Len());
+    if (!reread.ok || reread.value.v_Flags.Len() != 3 || !reread.value.v_Flags.Get(0) || reread.value.v_Flags.Get(1)
+        || reread.value.v_Samples.Len() != 3 || reread.value.v_Samples.Get(2) != 4294967295
+        || reread.value.v_Deltas.Len() != 3 || reread.value.v_Deltas.Get(0) != -65) { Panic("counted list values"); }
+    let duplicate = Crypto.HexDecodeBytes("22040301000122020100");
+    let replace = codec.Decode_Ping(duplicate, 0, duplicate.Len());
+    if (!replace.ok || replace.value.v_Flags.Len() != 1 || replace.value.v_Flags.Get(0)) { Panic("last list occurrence wins"); }
+    let trailing = Crypto.HexDecodeBytes("2203010100");
+    let truncated = Crypto.HexDecodeBytes("320502810100");
+    let unpacked = Crypto.HexDecodeBytes("2001");
+    if (codec.Decode_Ping(trailing, 0, trailing.Len()).ok || codec.Decode_Ping(truncated, 0, truncated.Len()).ok
+        || codec.Decode_Ping(unpacked, 0, unpacked.Len()).ok) { Panic("malformed list window"); }
+
+    // A complete 257-item payload, not just a count exceeding its bytes.
+    let tooMany = Bytes.New(262);
+    tooMany[0] = 34;
+    tooMany[1] = 131;
+    tooMany[2] = 2;
+    tooMany[3] = 129;
+    tooMany[4] = 2;
+    if (codec.Decode_Ping(tooMany, 0, tooMany.Len()).ok) { Panic("list count bound"); }
+    while (flags.Len() < 256) { flags.Push(false); }
+    let plenty = Bytes.New(1024);
+    plenty[0] = 99;
+    if (codec.Append_Ping(plenty, 0, ping) != -1 || plenty[0] != 99) { Panic("aggregate list preflight output"); }
     let movement = new codec.ByteMsg_PlayerMove { v_Delta: -65, v_Moving: true, v_Tick: 300, v_Name: "", v_Blob: Bytes.New(0), v_Wide: 0, v_Serial: 0, v_Single: 0.0, v_Double: 0.0 };
     let output = Crypto.HexDecodeBytes("ee0000000000000000ff");
     if (codec.Append_PlayerMove(output, 1, movement) != 9) { Panic("append size"); }
@@ -208,6 +258,8 @@ fn main() {
         r#"{"schema":"bymsg/v1","enums":{"State":["A","A"]},"Reply":{"State":"State"}}"#,
         r#"{"schema":"bymsg/v1","enums":{"State":{"A":0,"B":0}},"Reply":{"State":"State"}}"#,
         r#"{"schema":"bymsg/v1","enums":{"A_B":{"C":1},"A":{"B_C":2}},"Reply":{"State":"A"}}"#,
+        r#"{"schema":"bymsg/v1","Reply":{"Items":"list<list<uint32>>"}}"#,
+        r#"{"schema":"bymsg/v1","Reply":{"Items":{"list":"uint32","type":"int32"}}}"#,
     ] {
         fs::write(&schema, invalid).unwrap();
         let refused = fixture.call("bytemsg233 move.bmsg.json");
