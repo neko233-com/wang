@@ -7,6 +7,8 @@
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub mod local;
 
+pub mod chunks;
+
 mod change;
 pub use change::{ResourceAssetChange, ResourceAssetChanges, ResourceAssetState};
 

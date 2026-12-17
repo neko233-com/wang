@@ -102,7 +102,15 @@ The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.Join
 - **WHEN** a root await or a helper call returns its retired scalar receipt
 - **THEN** later original actions may use that exact prior binding on the same root scheduler
 - **AND** a helper suspends only the next unopened root actions, restores the exact continuation once on complete custody, and cannot resume it after cancellation, a hard failure or an unmatched observation
-- **AND** mixed caller branches or loops, root Result transformations, ticket aliases, and live overlapping ownership remain unsupported
+- **AND** mixed caller loops, root Result transformations, ticket aliases, and live overlapping ownership remain unsupported
+
+#### Scenario: Select only an idle caller arm and merge closed scopes
+
+- **GIVEN** an exact Int32 entry receipt is retired and bounds a lexical caller branch whose checked scalar condition reads only dominating retired bindings
+- **WHEN** the original branch selects a helper-call sequence
+- **THEN** only that arm's original actions may borrow the entry owner on its original scheduler
+- **AND** branch-local receipts may feed later calls in the same arm but are not visible at the merge; the unopened suffix may use dominating receipts only
+- **AND** an unselected call, live caller ticket, mutable or aliased input, impure condition, caller loop, or hard failure cannot acquire the selected continuation
 
 #### Scenario: Do not mint authority from another route
 

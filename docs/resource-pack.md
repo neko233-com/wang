@@ -293,3 +293,22 @@ never probes a sibling or falls back, and writes no verified asset bytes.
 On success stdout is exactly the requested raw bytes; pipe/output errors
 remain separate from archive verification. No writer lock, store mutation,
 activation or other-platform guarantee is implied.
+
+## Optional chunk authentication primitives (Rust source)
+
+The ordinary resource module exposes
+`project_shards::pack::chunks::{produce_chunk_index, read_authenticated_range}`
+as opt-in building blocks. A producer reads an exact ordinary shard once,
+checks its pinned length, digest and EOF, and emits V1 hash tree nodes with a
+bounded working buffer. Stage those nodes privately, discard them on error,
+and admit the returned pin independently before use. The verifier reads
+only the 64 KiB chunks touched by a range (or the shorter final chunk) and
+requires the complete leaf-to-root sibling proof for each. It checks separate
+payload and proof digest budgets before input access and returns no bytes
+unless the whole requested range verifies, with a 1 MiB output cap.
+
+The existing V2 receipt, persisted partition indexes, CLI packer/reader,
+active selection and full-shard verification are unchanged. This source does
+not yet define a persisted chunk-index codec, publish its pin in a receipt,
+or wire chunk proofs into the Win64 store or active reader. It does not
+establish real large-disk performance or production qualification.

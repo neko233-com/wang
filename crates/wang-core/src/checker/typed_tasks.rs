@@ -127,13 +127,26 @@ impl Checker {
             if prefix.is_empty() {
                 calls.push(result);
             } else {
-                // The lowered plan independently bounds complete root pairs
-                // and calls. Nomination just scans that plausible prefix.
-                if prefix.len() > 2 * MAX_STOCK_TYPED_PAIRS + MAX_STOCK_HELPER_CALLS { return; }
-                for stmt in prefix {
-                    let Stmt::Let { init, mutable: false, .. } = stmt else { return; };
-                    calls.push(init);
+                // Nomination follows plausible lexical branches without
+                // assigning custody. The lowered/source lockstep proof checks
+                // their exact actions and admissible dependencies below.
+                fn collect<'a>(rows: &'a [Stmt], calls: &mut Vec<&'a Expr>, depth: usize) -> Option<()> {
+                    if depth > 32 { return None; }
+                    for row in rows {
+                        match row {
+                            Stmt::Let { init, mutable: false, .. } => calls.push(init),
+                            Stmt::If { then_block, else_block, .. } => {
+                                collect(&then_block.stmts, calls, depth + 1)?;
+                                if let Some(other) = else_block { collect(&other.stmts, calls, depth + 1)?; }
+                            }
+                            Stmt::Block(block) => collect(&block.stmts, calls, depth + 1)?,
+                            _ => return None,
+                        }
+                        if calls.len() > 2 * MAX_STOCK_TYPED_PAIRS + MAX_STOCK_HELPER_CALLS { return None; }
+                    }
+                    Some(())
                 }
+                if collect(prefix, &mut calls, 0).is_none() { return; }
             }
             let mut nominated = std::collections::BTreeSet::new();
             for call in calls {
@@ -1470,6 +1483,58 @@ mod tests {
             src.replace("decorate(seed)", "decorate(seed + 1)"),
             src.replace("let middle = decorate(seed);", "if (true) { Assert(true); } let middle = decorate(seed);"),
         ] { assert!(checked(bad.clone(), profile).is_err(), "unexpectedly accepted: {bad}"); }
+        for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
+            ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
+        { assert!(checked(src.into(), profile).is_err()); }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_mixed_choice_keeps_receipts_lexical_and_selects_exact_calls() {
+        let src = r#"
+            async fn inc(n: int32) -> int32 { return n + 1; }
+            fn step(n: int32) -> int32 {
+                let t: Task<int32> = Task.Launch(inc, n);
+                let r = Task.JoinResult(t);
+                return match (r) { Result.Ok(v) => v, Result.Err(e) => e };
+            }
+            fn main() -> int32 {
+                let t: Task<int32> = Task.Launch(inc, 7);
+                let seed = await t;
+                if (seed > 5) {
+                    let local = step(seed);
+                    let more = step(local);
+                } else {
+                    let local = step(3);
+                }
+                let finish = step(seed);
+                return finish;
+            }
+        "#;
+        let profile = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(src.into(), profile).unwrap();
+        let plan = crate::ir::CheckedTypedHelperCall::checked(&project).unwrap();
+        use crate::ir::CheckedOwnerAction::{Call, Choose, Pair};
+        let [Pair(first), Choose { yes, no, .. }, Call(3)] = plan.entry.as_slice()
+            else { panic!("original selected mixed action plan"); };
+        assert!(matches!(yes.as_slice(), [Call(0), Call(1)]));
+        assert!(matches!(no.as_slice(), [Call(2)]));
+        assert_eq!(plan.calls[0].input, crate::ir::CheckedHelperInput::RootRetired(first.wait().site));
+        assert_eq!(plan.calls[1].input, crate::ir::CheckedHelperInput::Retired(0));
+        assert_eq!(plan.calls[3].input, crate::ir::CheckedHelperInput::RootRetired(first.wait().site));
+        for bad in [
+            src.replace("let finish = step(seed);", "let finish = step(local);"),
+            src.replace("let more = step(local);", "let alias = local; let more = step(alias);"),
+            src.replace("if (seed > 5)", "if (step(seed) > 5)"),
+            src.replace("let seed = await t;", "").replace("seed", "8"),
+            src.replace("let more = step(local);", "return local;"),
+        ] { assert!(checked(bad.clone(), profile).is_err(), "unexpectedly accepted: {bad}"); }
+        // The caller loop is valid Wang (no while/else); checked() first
+        // asserts a clean parse, so only a semantic owner refusal satisfies it.
+        let looped = src.replace("let finish = step(seed);",
+            "while (seed > 5) { let one = step(seed); break; } let finish = step(seed);");
+        let errors = checked(looped, profile).unwrap_err();
+        assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_TYPED_TASK_CONTEXT")), "{errors:?}");
         for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
             ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
         { assert!(checked(src.into(), profile).is_err()); }

@@ -461,6 +461,9 @@ mod tests {
             ("helper_mixed_root", "let", "", "", 0, Ok(10), old),
             ("helper_mixed_root_hard", "let", "Assert(n != 7);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("helper_mixed_helper_hard", "let", "", "", 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("helper_mixed_choice_yes", "let", "Assert(n > 5);", "", 0, Ok(9), old),
+            ("helper_mixed_choice_no", "let", "Assert(n > 5);", "", 0, Ok(4), old),
+            ("helper_mixed_choice_hard", "let", "Assert(n <= 5);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("text_same", "let", "", "", 0, Ok(7), ("string", "森林", "int32", "")),
             ("text_distinct", "let", "", "", 0, Ok(9), ("string", "森琳", "int32", "")),
             ("text_over_limit", "let", "", "", 0, Err("E_TYPED_TASK_CAPTURE_LENGTH"), ("string", "森林", "int32", "")),
@@ -658,6 +661,36 @@ mod tests {
                         return a - b;
                     }}
                 "#)
+            } else if name.starts_with("helper_mixed_choice_") {
+                let start = if name == "helper_mixed_choice_no" { 2 } else { 7 };
+                format!(r#"
+                    async fn inc(n: int32) -> int32 {{ return n + 1; }}
+                    async fn left(n: int32) -> int32 {{ {check} return n + 1; }}
+                    async fn right(n: int32) -> int32 {{ Assert(n <= 5); return n - 1; }}
+                    fn up(n: int32) -> int32 {{
+                        let t: Task<int32> = Task.Launch(left, n);
+                        let r = Task.JoinResult(t);
+                        return match (r) {{ Result.Ok(v) => v, Result.Err(e) => e }};
+                    }}
+                    fn down(n: int32) -> int32 {{
+                        let t: Task<int32> = Task.Launch(right, n);
+                        let r = Task.JoinResult(t);
+                        return match (r) {{ Result.Ok(v) => v, Result.Err(e) => e }};
+                    }}
+                    fn main() -> int32 {{
+                        let first: Task<int32> = Task.Launch(inc, {start});
+                        let seed = await first;
+                        if (seed > 5) {{
+                            let local = up(seed);
+                            let more = up(local);
+                        }} else {{
+                            let local = down(seed);
+                        }}
+                        let last: Task<int32> = Task.Launch(inc, seed);
+                        let value = await last;
+                        return value;
+                    }}
+                "#).lines().map(str::trim).collect::<Vec<_>>().join("\n")
             } else if name.starts_with("helper_mixed_") {
                 let rejection = if name == "helper_mixed_helper_hard" { "Assert(n != 8);" } else { "Assert(false);" };
                 format!(r#"
@@ -913,6 +946,9 @@ mod tests {
                 "helper_mixed_root" => 3,
                 "helper_mixed_root_hard" => 1,
                 "helper_mixed_helper_hard" => 2,
+                "helper_mixed_choice_yes" => 4,
+                "helper_mixed_choice_no" => 3,
+                "helper_mixed_choice_hard" => 2,
                 "helper_recoverable_hard" | "helper_recoverable_unselected" => 1,
                 "serial_chain" => 3,
                 "serial_ok" | "serial_failed_middle" => 2,

@@ -428,54 +428,136 @@ impl<'p> CheckedTypedHelperCall<'p> {
         }
         // Lowering removes mutability. Pair with the original checked lexical
         // declaration as well. Only closed root pairs and exact calls write
-        // these results; no user assignments, aliases or caller branches.
+        // these results; no user assignments or aliases. A chosen branch
+        // has its own lexical receipts and exports no local result.
         let (_, source_prefix) = main.body.as_ref()?.stmts.split_last()?;
         if prefix.len() != source_prefix.len() { return None; }
-        let mut calls = Vec::new();
-        let mut actions = Vec::new();
-        let mut prior: Vec<(&str, CheckedHelperInput)> = Vec::new();
-        let mut names = std::collections::BTreeSet::new();
-        let mut ids = std::collections::BTreeSet::new();
-        let mut pending = None;
-        let mut proved_root = 0;
-        for (stmt, source) in prefix.iter().zip(source_prefix) {
-            let Statement::Bind { name, init } = &stmt.op else { return None; };
-            let Stmt::Let { name: written, init: original, mutable: false, .. } = source else { return None; };
-            if written != name || original.id != init.id
-                || !names.insert(name.as_str()) || !ids.insert(init.id)
-            { return None; }
-            if let Some(row) = project.typed_task_launch(init) {
-                let (_, capture) = launch_operands(init)?;
-                if row.result != TypedTaskKind::Int32
-                    || !TypedResultShape::I32.capture_ready(project, capture)
-                    || matches!(&capture.kind, ExprKind::Ident(name)
-                        if !prior.iter().any(|(local, _)| *local == name.as_str()))
-                    || pending.replace((name.as_str(), init)).is_some()
-                { return None; }
-                continue;
-            }
-            if project.typed_task_await(init).is_some() {
-                let site = CheckedTypedHandoff::recoverable_pair(project, main,
-                    pending.take()?, (name, init), false)?;
-                if site.wait().mode != TypedObservation::Await || site.wait().result != TypedTaskKind::Int32
-                    || !leaf(project, site.worker(), site.launch().result)
-                { return None; }
-                prior.push((name.as_str(), CheckedHelperInput::RootRetired(site.wait().site)));
-                actions.push(CheckedOwnerAction::Pair(site));
-                proved_root += 1;
-                continue;
-            }
-            if pending.is_some() || calls.len() == crate::checker::MAX_STOCK_HELPER_CALLS { return None; }
-            let call = recognize(init, &prior)?;
-            prior.push((name.as_str(), CheckedHelperInput::Retired(calls.len())));
-            actions.push(CheckedOwnerAction::Call(calls.len()));
-            calls.push(call);
-        }
-        if pending.is_some() || proved_root != root_rows || calls.is_empty()
-            || (root_rows == 0 && calls.len() < 2) || !checked_local(returned)
-            || !matches!(&returned.kind, ExprKind::Ident(name) if Some(name.as_str()) == prior.last().map(|row| row.0))
+        let mut walk = EntryWindow {
+            project, main, recognize: &recognize, calls: Vec::new(), proved_root: 0,
+            ids: Default::default(),
+        };
+        let mut scope = EntryReceipts::default();
+        let actions = walk.block(prefix, source_prefix, &mut scope, 0)?;
+        if walk.proved_root != root_rows || walk.calls.is_empty()
+            || (root_rows == 0 && walk.calls.len() < 2)
+            || CheckedOwnerAction::min_pairs(&actions) == 0 || !checked_local(returned)
+            || !matches!(&returned.kind, ExprKind::Ident(name)
+                if Some(name.as_str()) == scope.prior.last().map(|row| row.0))
         { return None; }
-        Some((calls, actions))
+        Some((walk.calls, actions))
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn checked_local_scalar(project: &CheckedProject, expr: &Expr, depth: usize, local: &impl Fn(&str) -> bool) -> bool {
+    if depth == 0 { return false; }
+    let Some(ty) = project.types.get(expr.id as usize) else { return false; };
+    if !matches!(ty, Type::Int(_) | Type::Bool)
+        && ![TypedResultShape::I32, TypedResultShape::I64].iter().any(|shape| ty == &shape.layout().ty())
+    {
+        return false;
+    }
+    let inner = |e: &Expr| checked_local_scalar(project, e, depth - 1, local);
+    match &expr.kind {
+        ExprKind::Int(_) | ExprKind::Bool(_) =>
+            matches!(project.resolutions.get(expr.id as usize), Some(Res::None)),
+        ExprKind::Ident(name) => local(name) && matches!(project.resolutions.get(expr.id as usize), Some(Res::None)),
+        ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => inner(expr),
+        ExprKind::Binary { left, right, .. } => inner(left) && inner(right),
+        ExprKind::Match { subject, arms } => inner(subject) && arms.iter().all(|arm|
+            matches!(&arm.pattern, crate::ast::MatchPattern::InlineSum { .. })
+                && arm.guard.as_ref().is_none_or(inner) && inner(&arm.result)),
+        _ => false,
+    }
+}
+
+/// Only original immutable bindings can supply a retired scalar. Clone the
+/// incoming scope for each arm and discard its additions at the merge.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Clone, Default)]
+struct EntryReceipts<'p> {
+    prior: Vec<(&'p str, CheckedHelperInput)>,
+    names: std::collections::BTreeSet<&'p str>,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+struct EntryWindow<'p, 'r, F> {
+    project: &'p CheckedProject,
+    main: &'p FnDef,
+    recognize: &'r F,
+    calls: Vec<CheckedHelperInvocation<'p>>,
+    proved_root: usize,
+    ids: std::collections::BTreeSet<ExprId>,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl<'p, 'r, F> EntryWindow<'p, 'r, F>
+where F: Fn(&'p Expr, &[(&'p str, CheckedHelperInput)]) -> Option<CheckedHelperInvocation<'p>>
+{
+    fn block(
+        &mut self, rows: &'p [super::Instruction], source_rows: &'p [Stmt],
+        scope: &mut EntryReceipts<'p>, depth: usize,
+    ) -> Option<Vec<CheckedOwnerAction<'p>>> {
+        if depth > 32 || rows.len() != source_rows.len() { return None; }
+        let mut actions = Vec::new();
+        let mut pending = None;
+        for (row, source) in rows.iter().zip(source_rows) {
+            match (&row.op, source) {
+                (Statement::Bind { name, init }, Stmt::Let { name: written, init: original, mutable: false, .. }) => {
+                    if written != name || original.id != init.id
+                        || !scope.names.insert(name.as_str()) || !self.ids.insert(init.id)
+                    { return None; }
+                    if let Some(launch) = self.project.typed_task_launch(init) {
+                        let (_, capture) = launch_operands(init)?;
+                        if depth != 0 || launch.result != TypedTaskKind::Int32
+                            || !TypedResultShape::I32.capture_ready(self.project, capture)
+                            || matches!(&capture.kind, ExprKind::Ident(name)
+                                if !scope.prior.iter().any(|(local, _)| *local == name.as_str()))
+                            || pending.replace((name.as_str(), init)).is_some()
+                        { return None; }
+                        continue;
+                    }
+                    if self.project.typed_task_await(init).is_some() {
+                        let site = CheckedTypedHandoff::recoverable_pair(self.project, self.main,
+                            pending.take()?, (name, init), false)?;
+                        if depth != 0 || site.wait().mode != TypedObservation::Await
+                            || site.wait().result != TypedTaskKind::Int32
+                            || !leaf(self.project, site.worker(), site.launch().result)
+                        { return None; }
+                        scope.prior.push((name.as_str(), CheckedHelperInput::RootRetired(site.wait().site)));
+                        actions.push(CheckedOwnerAction::Pair(site));
+                        self.proved_root += 1;
+                        continue;
+                    }
+                    if pending.is_some() || self.calls.len() == crate::checker::MAX_STOCK_HELPER_CALLS { return None; }
+                    let call = (self.recognize)(init, &scope.prior)?;
+                    scope.prior.push((name.as_str(), CheckedHelperInput::Retired(self.calls.len())));
+                    actions.push(CheckedOwnerAction::Call(self.calls.len()));
+                    self.calls.push(call);
+                }
+                (Statement::Branch { condition, if_true, if_false }, Stmt::If { cond, then_block, else_block, .. }) => {
+                    if pending.is_some() || condition.id != cond.id || !self.ids.insert(condition.id)
+                        || self.project.types.get(condition.id as usize) != Some(&Type::Bool)
+                        || !checked_local_scalar(self.project, condition, 32,
+                            &|name| scope.prior.iter().any(|(local, _)| *local == name))
+                    { return None; }
+                    let yes = self.block(&if_true.instructions, &then_block.stmts, &mut scope.clone(), depth + 1)?;
+                    let no = match (if_false, else_block) {
+                        (None, None) => Vec::new(),
+                        (Some(body), Some(source)) =>
+                            self.block(&body.instructions, &source.stmts, &mut scope.clone(), depth + 1)?,
+                        _ => return None,
+                    };
+                    actions.push(CheckedOwnerAction::Choose { condition, yes, no });
+                }
+                (Statement::Scope(body), Stmt::Block(source)) => {
+                    if pending.is_some() { return None; }
+                    actions.extend(self.block(&body.instructions, &source.stmts, &mut scope.clone(), depth + 1)?);
+                }
+                _ => return None,
+            }
+        }
+        pending.is_none().then_some(actions)
     }
 }
 
@@ -649,27 +731,6 @@ impl<'p> CheckedRootTasks<'p> {
         // Repeatable bodies may do only checked scalar/inline Result local
         // work between offers. No arbitrary calls or heap writes may hide
         // runaway work or effects behind the bounded root backedge.
-        fn repeat_local(project: &CheckedProject, expr: &Expr, depth: usize) -> bool {
-            if depth == 0 { return false; }
-            let Some(ty) = project.types.get(expr.id as usize) else { return false; };
-            if !matches!(ty, Type::Int(_) | Type::Bool)
-                && ![TypedResultShape::I32, TypedResultShape::I64].iter().any(|shape| ty == &shape.layout().ty())
-            {
-                return false;
-            }
-            let inner = |e: &Expr| repeat_local(project, e, depth - 1);
-            match &expr.kind {
-                ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Ident(_) =>
-                    matches!(project.resolutions.get(expr.id as usize), Some(Res::None)),
-                ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => inner(expr),
-                ExprKind::Binary { left, right, .. } => inner(left) && inner(right),
-                ExprKind::Match { subject, arms } => inner(subject) && arms.iter().all(|arm|
-                    matches!(&arm.pattern, crate::ast::MatchPattern::InlineSum { .. })
-                        && arm.guard.as_ref().is_none_or(inner) && inner(&arm.result)),
-                _ => false,
-            }
-        }
-
         struct OwnerRegions<'a> {
             project: &'a CheckedProject,
             owner: &'a FnDef,
@@ -711,7 +772,7 @@ impl<'p> CheckedRootTasks<'p> {
                         Statement::Branch { condition, if_true, if_false } => {
                             if pending.is_some()
                                 || self.project.types.get(condition.id as usize) != Some(&Type::Bool)
-                                || (repeating && !repeat_local(self.project, condition, 32))
+                                || (repeating && !checked_local_scalar(self.project, condition, 32, &|_| true))
                             { return None; }
                             // Preserve ordinary terminal conditional returns
                             // only if no path-local or later task row remains.
@@ -732,7 +793,7 @@ impl<'p> CheckedRootTasks<'p> {
                                 return None;
                             }
                             let mut turn = Vec::new();
-                            if !repeat_local(self.project, &bounds.start, 32) || !repeat_local(self.project, &bounds.end, 32) {
+                            if !checked_local_scalar(self.project, &bounds.start, 32, &|_| true) || !checked_local_scalar(self.project, &bounds.end, 32, &|_| true) {
                                 return None;
                             }
                             self.block(body, depth + 1, false, true, &mut turn)?;
@@ -745,10 +806,10 @@ impl<'p> CheckedRootTasks<'p> {
                     if pending.is_some() { return None; }
                     match &instruction.op {
                         Statement::Bind { init, .. } | Statement::Evaluate(init)
-                            if !repeating || repeat_local(self.project, init, 32) => {}
+                            if !repeating || checked_local_scalar(self.project, init, 32, &|_| true) => {}
                         Statement::Assign(store) if !repeating ||
                             (matches!(store.destination(), super::Place::Local(_))
-                                && store.operands().all(|e| repeat_local(self.project, e, 32))) => {}
+                                && store.operands().all(|e| checked_local_scalar(self.project, e, 32, &|_| true))) => {}
                         Statement::Return(Some(_)) if can_return && self.seen.len() == self.rows => {}
                         _ => return None,
                     }

@@ -7,6 +7,7 @@ use wang_core::driver::{self, Build};
 use wang_core::wanglib;
 
 mod archive_ceiling;
+mod archive_overlap;
 mod archive_supersession;
 
 const ONCE: &str = include_str!("../tests/fixtures/owned_archive_once.wang.txt");
