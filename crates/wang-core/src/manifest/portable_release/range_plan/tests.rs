@@ -108,3 +108,77 @@ fn authenticated_ranges_backtrack_and_explain_diamond_without_moving_a_pin() {
     assert!(!"^0.2.3".parse::<solver::Requirement>().unwrap().matches("0.3.0".parse().unwrap()));
     assert!("1.2.3-rc.1".parse::<solver::Requirement>().is_err());
 }
+
+fn capsule_row(out: &mut String, candidate: &Candidate) {
+    use std::fmt::Write;
+    let release = &candidate.release;
+    let route = release.route();
+    write!(out, "\n[[candidates]]\norigin='{}'\nsubdir='{}'\nmodule='{}'\nversion='{}'\n\
+        raw_tag='{}'\npeeled_commit='{}'\ncontent_id='{}'\nrelease_sha256='{}'\n",
+        route.origin().as_str(), route.subdir(), route.module(), route.version(),
+        release.raw_tag(), release.commit(), hex::encode(release.content_digest()),
+        hex::encode(release.release_sha256())).unwrap();
+}
+
+#[test]
+fn capsule_and_response_bind_all_candidates_without_issuing_authority() {
+    use super::preview::{PreviewIntent, MAX_RESOLVE_CAPSULE_BYTES};
+    let (key, low) = row("lib/common", "common", "1.0.0", '1', EMPTY_EDGES);
+    let (_, high) = row("lib/common", "common", "1.2.0", '2', EMPTY_EDGES);
+    let mut root = "version = 1\n".to_string();
+    edge(&mut root, "primary", "lib/common", "common", "^1.0.0");
+    edge(&mut root, "shared", "lib/common", "common", ">=1.0.0, <2.0.0");
+    let caps = |root: &str, rows: &[&Candidate]| {
+        let mut text = root.to_owned();
+        for candidate in rows { capsule_row(&mut text, candidate); }
+        text
+    };
+    let a = caps(&root, &[&low, &high]);
+    let mut reordered = "version = 1\n".to_string();
+    edge(&mut reordered, "shared", "lib/common", "common", ">=1.0.0,<2.0.0");
+    edge(&mut reordered, "primary", "lib/common", "common", "^1.0.0");
+    let b = caps(&reordered, &[&high, &low]);
+    let (scope_a, proposed) = PreviewIntent::parse(a.as_bytes()).unwrap().into_parts();
+    let (scope_b, reversed) = PreviewIntent::parse(b.as_bytes()).unwrap().into_parts();
+    assert_eq!(proposed.iter().map(|i| i.route.version()).collect::<Vec<_>>(), ["1.0.0", "1.2.0"]);
+    for (left, right) in proposed.iter().zip(&reversed) {
+        assert_eq!(left.route, right.route);
+        assert_eq!(left.content_id, right.content_id);
+        assert_eq!(left.claims.transcript_sha256(), right.claims.transcript_sha256());
+    }
+
+    // Actual pure solve uses the separately fixture-approved candidate
+    // pins, never either parsed untrusted CapsuleIntent's claims.
+    let approved = CandidateCatalog::from([(key.clone(), vec![low.clone(), high.clone()])]);
+    let solved = solve_parsed(root.as_bytes(), &scope_a.roots, &approved, None, false).unwrap();
+    let first = scope_a.encode_response(&solved).unwrap();
+    let same = scope_b.encode_response(&solved).unwrap();
+    assert_eq!(first, same);
+    assert!(first.ends_with(b"\n"));
+    let receipt: serde_json::Value = serde_json::from_slice(&first).unwrap();
+    assert_eq!(receipt["format"], "wang-offline-range-preview/1");
+    assert_eq!(receipt["scope"], "explicit-approved-installed-snapshot");
+    assert_eq!(receipt["applied"], false);
+    assert_eq!(receipt["writes"], false);
+    assert_eq!(receipt["admitted_candidates"], 2);
+    assert!(receipt.get("lock").is_none() && receipt.get("receipt").is_none());
+    let chosen = receipt["selections"].as_array().unwrap();
+    assert_eq!(chosen.len(), 1);
+    assert_eq!(chosen[0]["version"], "1.2.0");
+    assert_eq!(chosen[0]["release_sha256"], hex::encode(high.release.release_sha256()));
+
+    let wrong_catalog = CandidateCatalog::from([(key, vec![high.clone()])]);
+    let smaller = solve_parsed(root.as_bytes(), &scope_a.roots, &wrong_catalog, None, false).unwrap();
+    assert_eq!(smaller.selected, solved.selected); // Same winner still isn't the same vetted snapshot.
+    assert!(scope_a.encode_response(&smaller).is_err());
+    let altered_root = root.replace("^1.0.0", ">=1.1.0");
+    let (changed, _) = PreviewIntent::parse(caps(&altered_root, &[&low, &high]).as_bytes()).unwrap().into_parts();
+    assert!(changed.encode_response(&solved).is_err());
+
+    assert!(PreviewIntent::parse(caps(&root, &[&low, &low]).as_bytes()).is_err());
+    assert!(PreviewIntent::parse(caps(&root, &[&low; 9]).as_bytes()).is_err());
+    assert!(PreviewIntent::parse(&vec![b'x'; MAX_RESOLVE_CAPSULE_BYTES + 1]).is_err());
+    assert!(PreviewIntent::parse(a.replacen("version = 1\n", "version = 1\nupdate=true\n", 1).as_bytes()).is_err());
+    assert!(PreviewIntent::parse(a.replace("^1.0.0", "1.0.0-rc.1").as_bytes()).is_err());
+    assert!(PreviewIntent::parse(a.replacen(&"1".repeat(40), &"3".repeat(40), 1).as_bytes()).is_err());
+}

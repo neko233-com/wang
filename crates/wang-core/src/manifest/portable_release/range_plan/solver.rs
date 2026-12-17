@@ -125,6 +125,10 @@ impl ModuleKey {
     pub(super) fn from_route(route: &GitModuleRoute) -> Self {
         Self { origin: route.origin().clone(), subdir: route.subdir().into(), module: route.module().into() }
     }
+
+    pub(super) fn coordinates(&self) -> (&str, &str, &str) {
+        (self.origin.as_str(), &self.subdir, &self.module)
+    }
 }
 
 #[derive(Clone, Debug)]

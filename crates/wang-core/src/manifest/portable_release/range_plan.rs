@@ -7,6 +7,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+pub(crate) mod preview;
 mod solver;
 pub(crate) use solver::{ModuleKey, Pin};
 use solver::{Candidate, CandidateCatalog, Edge, ExistingPins, Version};
@@ -22,6 +23,8 @@ const MAX_DOCUMENT_EDGES: usize = 64;
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct OfflineRangePlan {
     request_sha256: [u8; 32],
+    requirements_sha256: [u8; 32],
+    admitted_snapshot_sha256: [u8; 32],
     selected: ExistingPins,
 }
 
@@ -175,7 +178,10 @@ fn solve_parsed(
     let empty = ExistingPins::new();
     let previous = previous.map_or(&empty, |prior| &prior.selected);
     let selected = solver::resolve(root, inputs, previous, update)?;
-    Ok(OfflineRangePlan { request_sha256: Sha256::digest(request).into(), selected })
+    let admitted_snapshot_sha256 = preview::snapshot_digest(inputs.values().flatten()
+        .map(|candidate| *candidate.release.release_sha256()).collect());
+    Ok(OfflineRangePlan { request_sha256: Sha256::digest(request).into(),
+        requirements_sha256: preview::requirements_digest(root), admitted_snapshot_sha256, selected })
 }
 
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
