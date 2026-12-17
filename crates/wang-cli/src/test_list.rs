@@ -3,7 +3,7 @@ use super::{build_project, validate_profile, Project};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use wang_core::driver::{Build, SourceWatchSession};
 use wang_core::{testing::{self, SelectedTestFile}, Diagnostic};
 
