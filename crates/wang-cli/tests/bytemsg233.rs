@@ -43,7 +43,7 @@ fn win64_native_bytemsg233_generated_wire_vectors() {
 fn run_vectors(native: bool) {
     let fixture = Fixture(support::exclusive_temp_dir("bytemsg233"));
     let schema = fixture.0.join("move.bmsg.json");
-    fs::write(&schema, r#"{"schema":"bymsg/v1","Legacy":{"Tick":"uint32","MapA":{"map":{"key":"uint32","value":"int32"}},"MapB":"map<uint32,int32>"}}"#).unwrap();
+    fs::write(&schema, r#"{"schema":"bymsg/v1","Legacy":{"Tick":"uint32","MapA":{"map":{"key":"string","value":"int32"}},"MapB":"map<string,int32>"}}"#).unwrap();
     let legacy = fixture.call("bytemsg233 move.bmsg.json");
     assert_eq!(legacy.status.and_then(|status| status.code()), Some(0));
     let legacy = String::from_utf8(legacy.stdout).unwrap();
@@ -59,6 +59,7 @@ fn run_vectors(native: bool) {
           "Flags":"list<bool>","Samples":{"list":"uint32"},"Deltas":{"type":"list<int32>"},
           "Stage":"PositiveOnly","Stats":{"map":["uint32","int32"]}
       },
+      "Labels":{"packetId":14,"Values":{"map":["string","int32"]}},
       "Stamp":{"packetId":12,"Tick":"uint32","Rate":"float32"},
       "Wrapped":{"packetId":13,"Child":"Stamp","Nonce":"uint32"},
       "enums":{
@@ -325,6 +326,57 @@ fn main() {
     invalidChildDest[0] = 99;
     if (codec.Append_Wrapped(invalidChildDest, 0, wrapped) != -1
         || invalidChildDest[0] != 99) { Panic("nested NaN staged before writes"); }
+
+    let strMap: Map<string, int32> = Map.New();
+    let nulKey = Crypto.HexDecodeBytes("6100").AsString();
+    strMap.Set("王", 300);
+    strMap.Set("é", -3);
+    strMap.Set(nulKey, 2);
+    strMap.Set("a", -1);
+    strMap.Set("", 0);
+    let labels = new codec.ByteMsg_Labels { v_Values: strMap };
+    let labelOut = Bytes.New(22);
+    // Go source-derived raw byte order: empty, 61, 6100, c3a9, e78e8b,
+    // with a prefixed byte length for every string and zigzag int32 values.
+    if (codec.Append_Labels(labelOut, 0, labels) != 22
+        || Crypto.HexEncode(labelOut) != "0a140500000161010261000402c3a90503e78e8bd804") { Panic("bytewise string map wire"); }
+    let labelRead = codec.Decode_Labels(labelOut, 0, labelOut.Len());
+    if (!labelRead.ok || labelRead.value.v_Values.Len() != 5 || !labelRead.value.v_Values.Has("")
+        || labelRead.value.v_Values.Get("") != 0 || labelRead.value.v_Values.Get("a") != -1
+        || labelRead.value.v_Values.Get(nulKey) != 2 || labelRead.value.v_Values.Get("é") != -3
+        || labelRead.value.v_Values.Get("王") != 300 || labelRead.value.v_Values.Has("missing")) { Panic("UTF-8 map keys and presence"); }
+
+    let duplicateLabel = Crypto.HexDecodeBytes("0a07020161020161040a03010000");
+    let firstLabel = codec.Decode_Labels(duplicateLabel, 0, 9);
+    let secondLabel = codec.Decode_Labels(duplicateLabel, 0, duplicateLabel.Len());
+    if (!firstLabel.ok || firstLabel.value.v_Values.Len() != 1 || firstLabel.value.v_Values.Get("a") != 2
+        || !secondLabel.ok || secondLabel.value.v_Values.Has("a") || !secondLabel.value.v_Values.Has("")
+        || secondLabel.value.v_Values.Get("") != 0) { Panic("string map duplicate and replacement"); }
+    let badKey = Crypto.HexDecodeBytes("0a050102c0af00");
+    let shortKey = Crypto.HexDecodeBytes("0a0401036100");
+    if (codec.Decode_Labels(badKey, 0, badKey.Len()).ok
+        || codec.Decode_Labels(shortKey, 0, shortKey.Len()).ok) { Panic("invalid or truncated map key"); }
+    let keyAtLimit = Bytes.New(2048).AsString();
+    let keyTooBig = Bytes.New(2049).AsString();
+    strMap.Clear();
+    strMap.Set(keyAtLimit, 0);
+    let keyBounded = Bytes.New(2056);
+    if (codec.Append_Labels(keyBounded, 0, labels) != 2055
+        || !codec.Decode_Labels(keyBounded, 0, 2055).ok) { Panic("exact map key limit"); }
+    strMap.Set(keyTooBig, 0);
+    let guard = Bytes.New(8192);
+    guard[0] = 99;
+    if (codec.Append_Labels(guard, 0, labels) != -1 || guard[0] != 99) { Panic("map key cap before writes"); }
+    // Complete excessive packet (1 + 2 outer prefix; count 1 + key length
+    // prefix 2 + 2049 key bytes + one zero value = 2053 child bytes).
+    let overKey = Bytes.New(2056);
+    overKey[0] = 10;
+    overKey[1] = 133;
+    overKey[2] = 16;
+    overKey[3] = 1;
+    overKey[4] = 129;
+    overKey[5] = 16;
+    if (codec.Decode_Labels(overKey, 0, overKey.Len()).ok) { Panic("oversize string key decoded"); }
     Io.Println("bytemsg233-ok");
 }
 "#).unwrap();
@@ -357,7 +409,7 @@ fn main() {
         r#"{"schema":"bymsg/v1","enums":{"A_B":{"C":1},"A":{"B_C":2}},"Reply":{"State":"A"}}"#,
         r#"{"schema":"bymsg/v1","Reply":{"Items":"list<list<uint32>>"}}"#,
         r#"{"schema":"bymsg/v1","Reply":{"Items":{"list":"uint32","type":"int32"}}}"#,
-        r#"{"schema":"bymsg/v1","Reply":{"Stats":"map<string,int32>"}}"#,
+        r#"{"schema":"bymsg/v1","Reply":{"Stats":"map<string,uint32>"}}"#,
         r#"{"schema":"bymsg/v1","Reply":{"Stats":{"map":{"key":"uint32","value":"int32","extra":"bool"}}}}"#,
     ] {
         fs::write(&schema, invalid).unwrap();

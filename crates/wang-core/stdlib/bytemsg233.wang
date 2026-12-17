@@ -65,6 +65,63 @@ fn bmsg_store_prefix(data: bytes, offset: int32, payload: bytes, count: int32) {
     }
 }
 
+// Go orders string keys by unsigned raw UTF-8 bytes, not collation.
+// Compare snapshotted keys before any packet output.
+fn bmsg_bytes_before(left: bytes, right: bytes) -> bool {
+    var i: int32 = 0;
+    while (i < left.Len() && i < right.Len()) {
+        let a = left[i] as int32;
+        let b = right[i] as int32;
+        if (a != b) { return a < b; }
+        i += 1;
+    }
+    return left.Len() < right.Len();
+}
+
+// Stable, iterative merge sort over bounded indices: at most 256 keys and
+// O(n log n) lexical comparisons. Keys and values are never recopied.
+fn bmsg_sorted_key_indices(keys: List<bytes>) -> List<int32> {
+    var order: List<int32> = List.New();
+    var scratch: List<int32> = List.New();
+    let count = keys.Len();
+    var initialize: int32 = 0;
+    while (initialize < count) {
+        order.Push(initialize);
+        scratch.Push(0);
+        initialize += 1;
+    }
+    var width: int32 = 1;
+    while (width < count) {
+        var begin: int32 = 0;
+        while (begin < count) {
+            var middle = begin + width;
+            if (middle > count) { middle = count; }
+            var end = middle + width;
+            if (end > count) { end = count; }
+            var left = begin;
+            var right = middle;
+            var dest = begin;
+            while (dest < end) {
+                if (right == end || (left < middle
+                    && !bmsg_bytes_before(keys.Get(order.Get(right)), keys.Get(order.Get(left))))) {
+                    scratch.Set(dest, order.Get(left));
+                    left += 1;
+                } else {
+                    scratch.Set(dest, order.Get(right));
+                    right += 1;
+                }
+                dest += 1;
+            }
+            begin = end;
+        }
+        let previous = order;
+        order = scratch;
+        scratch = previous;
+        width *= 2;
+    }
+    return order;
+}
+
 // Called only with a checked half-open packet window. Never narrows an
 // unknown length before proving it is inside that window.
 fn bmsg_skip(data: bytes, pos: int32, stop: int32, wire: int64) -> int32 {
