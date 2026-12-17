@@ -3269,7 +3269,7 @@ impl Checker {
                 );
                 Type::Error
             }
-            ExprKind::Float(v) => Type::LitFloat(v.to_bits()),
+            ExprKind::Float(literal) => Type::LitFloat(literal.binary64().to_bits()),
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(segs) => {
                 for seg in segs {

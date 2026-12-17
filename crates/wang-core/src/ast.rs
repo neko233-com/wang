@@ -422,12 +422,34 @@ impl MatchPattern {
     }
 }
 
+/// Both values come independently from the same decimal token. Preserve
+/// the narrow rounding before a checked float32 value enters an f64 carrier.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FloatLiteral {
+    binary64: f64,
+    binary32: f32,
+}
+
+impl FloatLiteral {
+    pub(crate) const fn new(binary64: f64, binary32: f32) -> Self {
+        Self { binary64, binary32 }
+    }
+
+    pub const fn binary64(self) -> f64 {
+        self.binary64
+    }
+
+    pub fn widened_binary32(self) -> f64 {
+        f64::from(self.binary32)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Int(i64),
     /// A positive source magnitude that needs a checked uint64 context.
     WideInt(u64),
-    Float(f64),
+    Float(FloatLiteral),
     Bool(bool),
     Str(Vec<StrSeg>),
     /// `b"..."` byte literal: owned buffer of raw bytes.

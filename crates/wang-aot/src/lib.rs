@@ -3430,7 +3430,13 @@ impl<'a> AotCompiler<'a> {
             ExprKind::EnumVariant { value, .. } => {
                 Ok(builder.ins().iconst(types::I64, *value))
             }
-            ExprKind::Float(value) => Ok(builder.ins().f64const(*value)),
+            ExprKind::Float(literal) => {
+                let value = match ty {
+                    Type::Float(wang_core::types::FloatTy::F32) => literal.widened_binary32(),
+                    _ => literal.binary64(),
+                };
+                Ok(builder.ins().f64const(value))
+            }
             ExprKind::Bool(value) => Ok(builder.ins().iconst(types::I8, i64::from(*value))),
             ExprKind::Str(parts) => {
                 let plan = TextPlan::lower(expr).expect("checked text expression");

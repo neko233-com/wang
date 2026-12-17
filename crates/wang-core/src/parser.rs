@@ -398,7 +398,10 @@ impl Parser {
                 self.signed_magnitude_error(token.span);
                 AnnoValue::Int(0)
             }
-            TokenKind::Float(v) => AnnoValue::Float(if negative { -v } else { v }),
+            TokenKind::Float(literal) => {
+                let wide = literal.binary64();
+                AnnoValue::Float(if negative { -wide } else { wide })
+            }
             TokenKind::Str(parts) => {
                 let mut text = String::new();
                 for part in parts {

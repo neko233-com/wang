@@ -3295,7 +3295,10 @@ impl<H: Host> Vm<H> {
                 Type::Float(width) => Value::Float(crate::ir::integer_literal_as_float(*v, width)),
                 _ => int_value(*v, &ty),
             }),
-            ExprKind::Float(v) => Ok(float_value(*v, &ty)),
+            ExprKind::Float(literal) => Ok(Value::Float(match ty {
+                Type::Float(FloatTy::F32) => literal.widened_binary32(),
+                _ => literal.binary64(),
+            })),
             ExprKind::Bool(v) => Ok(Value::Bool(*v)),
             ExprKind::Str(_) => {
                 let plan = TextPlan::lower(expr).expect("checked text expression");

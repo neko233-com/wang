@@ -315,3 +315,87 @@ fn stock_release_fence_keeps_three_file_publish_and_refuses_unqualified_routes()
     }));
     assert!(fs::read_dir(root.join("home-first")).unwrap().next().is_none());
 }
+
+#[test]
+fn contextual_decimal_literals_round_once_in_vm_and_win64() {
+    const SOURCE: &str = r#"
+fn main() {
+    let above: float32 = 1.0000000596046448;
+    let below: float32 = 1.0000000596046447;
+    let tie: float32 = 1.000000059604644775390625;
+    let negative: float32 = -1.0000000596046448;
+    let wide: float64 = 1.0000000596046448;
+    let staged = wide as float32;
+    let zero: float32 = -0.0;
+    let last_finite: float32 = 3.4028235677973366e38;
+    let overflow: float32 = 1e39;
+    let negative_overflow: float32 = -1e39;
+    Io.Println(Math.Float32ToBits(above));
+    Io.Println(Math.Float32ToBits(below));
+    Io.Println(Math.Float32ToBits(tie));
+    Io.Println(Math.Float32ToBits(negative));
+    Io.Println(Math.Float64ToBits(wide));
+    Io.Println(Math.Float32ToBits(staged));
+    Io.Println(Math.Float32ToBits(zero));
+    Io.Println(Math.Float32ToBits(last_finite));
+    Io.Println(Math.Float32ToBits(overflow));
+    Io.Println(Math.Float32ToBits(negative_overflow));
+    Io.Println("decimal float32 passed");
+}
+"#;
+    const EXPECTED: &[u8] = concat!(
+        "1065353217\n1065353216\n1065353216\n3212836865\n",
+        "4607182419068452864\n1065353216\n2147483648\n",
+        "2139095039\n2139095040\n4286578688\ndecimal float32 passed\n",
+    ).as_bytes();
+    const BAD: &str = "fn main() { let out: float32 = 1e309; }\n";
+    let fixture = Fixture(support::exclusive_temp_dir("decimal-float32-literals"));
+    let root = &fixture.0;
+    let env = fixture.environment("first");
+    let cli = Path::new(env!("CARGO_BIN_EXE_wang"));
+    let invoke = |executable: &Path, cwd: &Path, tail: &str, code: i32| {
+        let mut image = windows_job::Image::new(executable);
+        image.cwd = Some(cwd);
+        image.tail = tail;
+        image.environment = Some(&env);
+        let out = image.capture_native_test(Duration::from_secs(20)).expect("own every stock process");
+        assert!(out.issues.is_empty(), "{tail}: {:?}", out.issues);
+        assert_eq!(out.status.as_ref().and_then(|s| s.code()), Some(code),
+            "{tail}: {}", String::from_utf8_lossy(&out.stderr));
+        out
+    };
+    let source = root.join("main.wang");
+    fs::write(root.join("wang.toml"), MANIFEST).unwrap();
+    fs::write(&source, SOURCE).unwrap();
+    let vm = invoke(cli, root, "run main.wang", 0);
+    assert_eq!(vm.stdout, EXPECTED);
+    assert!(vm.stderr.is_empty());
+
+    let built = invoke(cli, root, "build-bin . --no-plugins --publish-new -o release-v1", 0);
+    assert!(built.stderr.is_empty());
+    let release = root.join("release-v1");
+    let original = Generation::read(&release);
+    original.validate("server", b"decimal float32 passed", b"not the decimal fixture");
+    let native = invoke(&release.join(PRODUCT[0]), &release, "", 0);
+    assert_eq!(native.stdout, EXPECTED);
+    assert!(native.stderr.is_empty());
+
+    fs::write(&source, BAD).unwrap();
+    let checked = invoke(cli, root, "check main.wang --json", 1);
+    assert!(checked.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(report["format"], "wang-check/1");
+    assert_eq!(report["ok"], false);
+    let at = BAD.find("1e309").unwrap();
+    assert!(report["diagnostics"].as_array().unwrap().iter().any(|row|
+        row["code"] == "E_FLOAT_RANGE" && row["span"]["start"] == at && row["span"]["end"] == at + 5
+    ));
+    let refused = invoke(cli, root, "build-bin . --no-plugins --publish-new -o release-v2", 1);
+    assert!(refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("E_FLOAT_RANGE"));
+    assert!(!root.join("release-v2").exists());
+    assert_eq!(Generation::read(&release), original);
+    assert!(!fs::read_dir(root).unwrap().any(|entry| {
+        entry.unwrap().file_name().to_string_lossy().starts_with(".wang-release-stage-")
+    }));
+}

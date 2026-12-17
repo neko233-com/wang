@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::source::{Diagnostic, SourceFile, Span};
+use crate::{ast::FloatLiteral, source::{Diagnostic, SourceFile, Span}};
 
 pub(crate) const UNEXPECTED_CHARACTER_CODE: &str = "E_LEX_CHARACTER";
 
@@ -9,7 +9,7 @@ pub enum TokenKind {
     Ident(String),
     Int(i64),
     WideInt(u64),
-    Float(f64),
+    Float(FloatLiteral),
     Str(Vec<StrPart>),
     /// `b"..."` byte literal; payload is the decoded UTF-8 text whose bytes
     /// form the buffer (no interpolation).
@@ -84,7 +84,7 @@ impl TokenKind {
             TokenKind::Ident(s) => format!("identifier `{}`", s),
             TokenKind::Int(v) => format!("integer `{}`", v),
             TokenKind::WideInt(v) => format!("integer `{}`", v),
-            TokenKind::Float(v) => format!("float `{}`", v),
+            TokenKind::Float(v) => format!("float `{}`", v.binary64()),
             TokenKind::Str(_) => "string literal".to_string(),
             TokenKind::BytesLit(_) => "byte literal".to_string(),
             TokenKind::Eof => "end of file".to_string(),
@@ -456,20 +456,30 @@ impl Lexer {
             return;
         }
         if is_float {
-            match raw.parse::<f64>() {
-                Ok(v) if v.is_finite() => self.push(TokenKind::Float(v), start),
+            let literal = match raw.parse::<f64>() {
+                Ok(wide) if wide.is_finite() => match raw.parse::<f32>() {
+                    // A finite binary64 source may become infinity at the
+                    // checked binary32 width, as before. Never first round
+                    // this decimal to the binary64 carrier.
+                    Ok(narrow) => FloatLiteral::new(wide, narrow),
+                    Err(_) => {
+                        self.error(self.span(start), "invalid float literal");
+                        FloatLiteral::new(0.0, 0.0)
+                    }
+                },
                 Ok(_) => {
                     self.diagnostics.push(Diagnostic::error_code(
                         Some(self.file.clone()), self.span(start), "E_FLOAT_RANGE",
                         "float literal exceeds the finite float64 range",
                     ));
-                    self.push(TokenKind::Float(0.0), start);
+                    FloatLiteral::new(0.0, 0.0)
                 }
                 Err(_) => {
                     self.error(self.span(start), "invalid float literal");
-                    self.push(TokenKind::Float(0.0), start);
+                    FloatLiteral::new(0.0, 0.0)
                 }
-            }
+            };
+            self.push(TokenKind::Float(literal), start);
         } else {
             self.integer_magnitude(&raw, radix, start);
         }
