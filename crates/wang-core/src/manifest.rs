@@ -15,6 +15,30 @@ pub use portable_release::account_policy::{
 pub use portable_release::offline_input::{import_local_module, ModuleImportError, ModuleImportOutcome};
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 pub use portable_release::offline_store::{plan_local_module_enable, ModuleEnablePlan, ModuleEnablePlanError};
+
+/// Exact source-only WANGTR01 preview bytes; neither publication nor a
+/// release approval, project lock or permission to activate a module.
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub struct ModuleRangeExport(store::RangeBundleFrame);
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+impl ModuleRangeExport {
+    pub fn bytes(&self) -> &[u8] { self.0.bytes() }
+    pub fn content_id(&self) -> String { self.0.content_id().to_string() }
+}
+
+/// Frame one explicit held local leaf for range planning without opening
+/// an account policy, shared store, project lock, repository or output file.
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub fn export_local_range_bundle(path: &Path) -> Result<ModuleRangeExport, Vec<crate::source::Diagnostic>> {
+    use crate::source::{Diagnostic, Span};
+    let root = crate::project::LocalWorkspaceRoot::open(path).map_err(|_| {
+        vec![Diagnostic::error_code(None, Span::default(), "E_STORE_BUNDLE_SOURCE",
+            "expected one explicit ordinary local module directory")]
+    })?;
+    store::RangeBundleFrame::from_local_range_leaf(&root).map(ModuleRangeExport)
+}
+
 mod graph;
 pub(crate) use graph::{installed_application_root, installed_source_graph, SelectedPin, Selections};
 pub(crate) mod identity_lock;

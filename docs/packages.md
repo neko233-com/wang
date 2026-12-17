@@ -345,6 +345,30 @@ wang clean
 
 > 仓库根目录当前不是包（无 `wang.toml`、无 `src/main.wang`），对根目录跑 `wang check .` 会失败；检查请直接给文件路径。
 
+### 7.6 导出离线选版输入（Windows x64 MSVC）
+
+在模块根的 `wang.toml` 写明包名、精确稳定版本和入口，再声明规划元数据：
+
+```toml
+[package]
+name = "my-module"
+version = "1.2.3"
+entry = "Main.wang"
+
+[package.metadata.wang_resolve]
+version = 1
+```
+
+`wang module export-range ROOT` 检查一个无 import 的同步标量源码入口，把原始清单和源码封装成仅供规划的 `WANGTR01`。二进制只写入非终端 stdout，内容 ID 写入 stderr。例如在 `cmd.exe` 中：
+
+```bat
+wang module export-range .\MyModule > .\MyModule-preview.wangtr
+```
+
+**重定向请用新文件名。** `>` 由 shell 处理，即使命令失败也可能先清空已有文件。用保留原始字节的重定向方式，并检查退出码；失败留下的空包或不完整输出不能用。
+
+导出不读取账户审批或共享库，不联网、不安装、不启用、不写锁。规划元数据不等于普通运行时依赖，现有普通离线叶子激活会拒绝这种包。此命令也不自动选版或证明发布来源。
+
 ## 8. 构建与交付形态
 
 > 原生构建见 [Cranelift](aot-cranelift.md)，源码归档见 [wanglib-packaging](../openspec/specs/wanglib-packaging/spec.md)。旧源码导出调用方请先读[迁移说明](aot.md#consumers)。

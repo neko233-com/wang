@@ -1,7 +1,7 @@
 use clap::{Args, Subcommand};
-use std::{io::{self, Write}, path::PathBuf};
+use std::{io::{self, IsTerminal, Write}, path::{Path, PathBuf}};
 use wang_core::manifest::{
-    approve_module_from_attached_console, import_local_module, plan_local_module_enable,
+    approve_module_from_attached_console, export_local_range_bundle, import_local_module, plan_local_module_enable,
     setup_module_policy_from_attached_console, ModuleEnablePlan, ModuleEnablePlanError,
     ModuleImportError, ModuleImportOutcome, ModuleSetupError, ModuleTrustError, ModuleTrustOutcome,
 };
@@ -12,6 +12,8 @@ pub(crate) enum Command {
     Setup,
     /// Verify and preseed one previously approved local offline bundle without enabling it.
     Import(Import),
+    /// Write one checked planning-only WANGTR01 frame to non-terminal stdout.
+    ExportRange(ExportRange),
     /// Check one already imported module and preview its portable lock; writes and enables nothing.
     PlanEnable(PlanEnable),
     /// Explicit account-local offline release trust.
@@ -30,6 +32,7 @@ pub(crate) enum Trust {
 pub(crate) fn run(command: Command) -> i32 {
     match command {
         Command::Import(request) => import(request),
+        Command::ExportRange(request) => export_range(&request.root),
         Command::PlanEnable(request) => plan_enable(request),
         Command::Setup => match setup_module_policy_from_attached_console() {
             Ok(()) => {
@@ -100,6 +103,35 @@ pub(crate) struct Import {
     /// Exact peeled commit.
     #[arg(long)]
     commit: String,
+}
+
+#[derive(Args)]
+pub(crate) struct ExportRange {
+    /// Explicit local leaf with package.metadata.wang_resolve v1 in its wang.toml.
+    root: PathBuf,
+}
+
+fn export_range(root: &Path) -> i32 {
+    let stdout = io::stdout();
+    if stdout.is_terminal() {
+        eprintln!("[wang] E_STORE_BUNDLE_OUTPUT: redirect binary WANGTR01 stdout to a file or pipe.");
+        return 1;
+    }
+    let frame = match export_local_range_bundle(root) {
+        Ok(frame) => frame,
+        Err(diagnostics) => {
+            eprintln!("{}", wang_core::source::render_diagnostics(&diagnostics));
+            return 1;
+        }
+    };
+    let mut stdout = stdout.lock();
+    if stdout.write_all(frame.bytes()).and_then(|()| stdout.flush()).is_err() {
+        eprintln!("[wang] E_STORE_BUNDLE_OUTPUT: could not write the complete range frame.");
+        return 1;
+    }
+    // Content-only identity: no origin approval, install or project binding.
+    let _ = writeln!(io::stderr().lock(), "[wang] range-frame content_id={}", frame.content_id());
+    0
 }
 
 #[derive(Args)]
