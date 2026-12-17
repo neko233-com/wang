@@ -1,8 +1,8 @@
 # Ordinary App restart through the Win64 Embed C SDK
 
-This is a focused Windows x64/MSVC acceptance fixture, not evidence until it
-has actually run. It deliberately does not use or exercise the protected
-App publisher, activation owner, native role, or trust store.
+This is a focused, verified Windows x64/MSVC acceptance fixture for an ordinary
+unsigned App. It does not use the protected App publisher, activation owner,
+native role, or trust store. The exact observed run is recorded below.
 
 ## Exact authored flow
 
@@ -83,3 +83,43 @@ automatic VM recovery, transactionality across files, or power-loss proof.
    original receipt and retire verified owned artifacts afterwards; on an
    ownership mismatch stop instead of sweeping. No formal Windows or
    protected-client acceptance follows from this receipt.
+
+## Observed Windows restart receipt
+
+On Foshan / Windows x64 MSVC, the runtime-tested commit was `35270a9751758ecdd1206da26fa27e6bca5f1a26`, tree
+`39bf93bffe6dd83a34e3a4ed7daa90b29cc32656`. The independently prepared x64 C host was
+linked against the matching, held Windows Embed import library and used the
+matching sibling DLL and public header. The two ordinary ABI 2 archives
+were produced from their exact held Wang sources.
+
+Two distinct C-host processes each entered their own Job before execution,
+closed stdin, exited naturally with code 0, reached physical EOF on both
+streams, and left zero active Job members. Stderr was empty. Each stdout
+line ended with one LF:
+
+```text
+ordinary-app-restart-write/1 A=42 B=47
+ordinary-app-restart-read/1 cold=900 restored=47 main=52 frame=57
+```
+
+A really ran before hot reload; B retained A's 42 and advanced it to 47.
+The second process cold-loaded B alone and first saw 900. WNGR1 import
+rejected the truncated record without publishing a handle or changing state;
+the valid A record's application epoch was refused by the explicit Wang
+restore function, not by archive or record authentication. B's detached
+record was explicitly applied and its handle released. B's actual Wang
+main and frame then returned 52 and 57. Both held 52-byte records kept
+their file identity and exact bytes through the reader. The adapter retired
+those records and its original, now-empty run-state directory.
+
+The outer adapter took 2.416 seconds for this run; this is not a benchmark.
+The separate MSVC compiler root returned 0. Its sole independently identified,
+owned `vctip` helper needed forced retirement after an evidence-receipt
+collision, so the toolchain preparation was not an entirely natural tree
+exit. This does not affect the separate natural App receipts.
+
+The evidence covers explicit restore of one scalar with the ordinary
+unsigned Embed C API. It neither changes product behavior nor proves
+automatic VM restore, trusted or protected App activation/storage,
+authorization to roll back, power-loss recovery, formal Windows acceptance,
+or Linux execution.
