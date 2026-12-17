@@ -149,7 +149,7 @@ fn explicit_git_update_uses_the_selected_remote_commit_only() {
     let tag = f.project("tag", ",tag='gameplay',branch='main'");
     let branch_a = f.get(&branch, "warm", true, &a, 11);
     let head_a = f.get(&default, "default-home", true, &a, 11);
-    let tag_a = f.get(&tag, "tag-home", true, &a, 11);
+    let tag_a = f.get(&tag, "warm", true, &a, 11);
 
     // A stale local branch, an annotated tag with the same short name,
     // and the remote default now point at three different commits.
@@ -163,7 +163,7 @@ fn explicit_git_update_uses_the_selected_remote_commit_only() {
     assert_eq!(f.get(&branch, "cold", true, &b, 22), branch_b);
     assert_eq!(f.get(&branch, "warm", false, &b, 22), branch_b);
     f.get(&default, "default-home", true, &c, 33);
-    assert_eq!(f.get(&tag, "tag-home", true, &a, 11), tag_a);
+    assert_eq!(f.get(&tag, "warm", true, &a, 11), tag_a);
     assert_eq!(f.get(&tag, "tag-cold", true, &a, 11), tag_a);
 
     // Deleting the branch leaves a valid same-name tag and prior FETCH_HEAD.
@@ -174,9 +174,9 @@ fn explicit_git_update_uses_the_selected_remote_commit_only() {
     // A newly cloned cache must not authorize silently retargeting a locked tag.
     f.git(&f.origin, &["tag", "-d", "gameplay"]);
     f.git(&f.origin, &["tag", "-a", "gameplay", "-m", "moved"]);
-    f.reject(&tag, "tag-home", "locked Git tag changed");
+    f.reject(&tag, "warm", "locked Git tag changed");
     f.reject(&tag, "tag-fresh", "locked Git tag changed");
-    assert_eq!(f.get(&tag, "tag-home", false, &a, 11), tag_a);
+    assert_eq!(f.get(&tag, "warm", false, &a, 11), tag_a);
 
     f.git(&f.origin, &["tag", "next"]);
     let next = f.project("new-tag", ",tag='next'");
@@ -236,6 +236,7 @@ impl Fixture {
         let names: Vec<_> = rows.iter().filter(|r| r.get("git").is_some()).map(|row| {
             assert_eq!(row["git"].as_str(), Some(self.url.as_str()));
             assert_eq!(row["tag"].as_str(), Some("main"));
+            assert_eq!(row["selector"].as_str(), Some("branch"));
             assert_eq!(row["commit"].as_str(), Some(commit));
             row["name"].as_str().unwrap()
         }).collect();
@@ -363,10 +364,10 @@ fn transitive_pins_bind_the_checkout_and_the_published_graph() {
 
     // An otherwise ordinary future package version has a newer lock
     // format. Reject before publication; ordinary reuse still selects B.
-    fs::write(f.origin.join("wang.lock"), b"version = 2\n").unwrap();
+    fs::write(f.origin.join("wang.lock"), b"version = 3\n").unwrap();
     f.git(&f.origin, &["add", "wang.lock"]);
     let c = f.commit(33);
-    f.reject(&aliases, "shared", "unsupported dependency lock version 2");
+    f.reject(&aliases, "shared", "unsupported dependency lock version 3");
     assert!(!third.join("wang.lock").exists() && !fourth.join("wang.lock").exists());
     f.run_graph(&aliases, b"44\n");
     assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), b);

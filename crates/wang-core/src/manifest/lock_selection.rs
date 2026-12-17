@@ -1,9 +1,10 @@
-use super::{LockFile, LockPackage, LOCK_VERSION};
+use super::{LockFile, LockPackage, LockSelector, LOCK_VERSION};
 
 fn row(name: &str, git: Option<&str>, tag: &str) -> LockPackage {
     LockPackage {
         name: name.to_owned(),
         git: git.map(str::to_owned),
+        selector: git.map(|_| LockSelector::Tag),
         tag: git.map(|_| tag.to_owned()),
         commit: git.map(|_| "a".repeat(40)),
     }
