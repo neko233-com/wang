@@ -2,7 +2,7 @@
 //! independently maintained declaring package lock are distinct inputs.
 use super::{
     ambiguous_git_pin, ensure_commit, git_head, load_lock, ref_tip, resolve_dependency, update,
-    Dependency, LockFile, LockPackage, Manifest, Project, LOCK_VERSION,
+    Dependency, LockFile, LockPackage, LockSelector, Manifest, Project, LOCK_VERSION,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -48,16 +48,33 @@ pub(super) fn select<'a>(
     Ok(row)
 }
 
-/// Lock v1 stores the selector spelling for both tags and branches. A
-/// different spelling (or pinned default HEAD vs named ref) is stale, even
-/// if the origin, dependency alias or commit happens to be unchanged.
+fn declared_selector(name: &str, dep: &Dependency) -> Result<LockSelector, String> {
+    if dep.tag.as_deref().or(dep.branch.as_deref())
+        .is_some_and(|reference| !super::valid_lock_ref_name(reference)) {
+        return Err(format!("invalid Git reference for dependency {name}"));
+    }
+    Ok(match (&dep.tag, &dep.branch) {
+        (Some(_), _) => LockSelector::Tag,
+        (None, Some(_)) => LockSelector::Branch,
+        (None, None) => LockSelector::Head,
+    })
+}
+
+/// Legacy default HEAD is unambiguous; a named v1 pin cannot prove its kind.
 pub(super) fn check_reference(
     name: &str, selected: Option<&LockPackage>, dependency: &Dependency,
 ) -> Result<(), String> {
     let reference = dependency.tag.as_deref().or(dependency.branch.as_deref());
-    if selected.is_some_and(|pin| pin.tag.as_deref() != reference) {
+    let kind = declared_selector(name, dependency)?;
+    if selected.is_some_and(|pin| pin.tag.as_deref() != reference
+        || pin.selector.is_some_and(|selector| selector != kind)) {
         return Err(format!(
             "wang.lock reference does not match dependency {name}; align its declaring lock or explicitly update the application lock"
+        ));
+    }
+    if selected.is_some_and(|pin| pin.selector.is_none() && pin.tag.is_some()) {
+        return Err(format!(
+            "legacy named Git pin for dependency {name} has no selector kind; run wang get --update in the lock-owning package"
         ));
     }
     Ok(())
@@ -107,10 +124,22 @@ impl Selections {
         } else {
             old.or(owner)
         };
+        let selector = declared_selector(name, dep)?;
+        let named = selector != LockSelector::Head;
+        let cache = super::package_cache_dir_under(&super::wang_home(), origin,
+            dep.tag.as_deref(), dep.branch.as_deref());
+
         let source = (mode == Mode::Update)
             .then(|| update::remote_ref(name, dep))
             .transpose()?;
-        let path = resolve_dependency(root, dep)?;
+        let path = if named && mode != Mode::Update {
+            // No acquiring resolver here: a vanished or unsafe slot is an
+            // offline refusal, not a reason to clone or use an ancestor Git dir.
+            update::installed_named_slot(&cache, name)?
+        } else {
+            let acquired = resolve_dependency(root, dep)?;
+            if named { update::installed_named_slot(&acquired, name)? } else { acquired }
+        };
         let location = path.canonicalize().map_err(|e| {
             format!("cannot identify Git checkout for dependency {name}: {e}")
         })?;
@@ -143,7 +172,11 @@ impl Selections {
                 let tip = update::refresh_to_tip(&path, name, dep, project, &source, owner)?;
                 Some(tip)
             } else if let Some(pin) = required {
-                ensure_commit(&path, pin)?;
+                if named {
+                    update::ensure_named_pin(&path, name, origin, pin)?;
+                } else {
+                    ensure_commit(&path, pin)?;
+                }
                 if let Some(reference) = reference {
                     if ref_tip(&path, reference).is_some_and(|tip| tip != pin) {
                         eprintln!(
@@ -152,6 +185,8 @@ impl Selections {
                     }
                 }
                 Some(pin.to_owned())
+            } else if named {
+                Some(update::admitted_named_tip(&path, name, origin)?)
             } else if mode == Mode::Get {
                 Some(git_head(&path)?)
             } else {
@@ -166,7 +201,8 @@ impl Selections {
             commit
         };
         let consumed_pin = if mode == Mode::Load {
-            required.map(|pin| (location.clone(), pin.to_owned()))
+            required.map(str::to_owned).or_else(|| if named { commit.clone() } else { None })
+                .map(|pin| (location.clone(), pin))
         } else {
             None
         };
@@ -176,6 +212,7 @@ impl Selections {
             Some(LockPackage {
                 name: name.to_owned(),
                 git: Some(origin.to_owned()),
+                selector: Some(selector),
                 tag: reference.cloned(),
                 commit: Some(commit),
             })
@@ -236,6 +273,7 @@ impl Walk<'_> {
                 self.rows.push(LockPackage {
                     name: name.clone(),
                     git: None,
+                    selector: None,
                     tag: None,
                     commit: None,
                 });

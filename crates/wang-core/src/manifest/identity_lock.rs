@@ -1,7 +1,7 @@
 //! Read-only Git provenance for durable queries and pinned source inputs.
 //! Ordinary acquisition still belongs to the package resolver.
 
-use super::{graph, is_commit_id, package_cache_dir, resolve_dependency, Dependency, LockFile};
+use super::{graph, is_commit_id, package_cache_dir_under, resolve_dependency, Dependency, LockFile};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,7 +38,7 @@ fn origin(url: &str) -> Option<String> {
     Some(format!("https://{host}/{path}"))
 }
 
-fn offline_git_command(root: &Path, args: &[&str]) -> Command {
+pub(super) fn offline_git_command(root: &Path, args: &[&str]) -> Command {
     let mut git = Command::new("git");
     // Identity queries must name the original locked object, not a local
     // replacement ref, and must never acquire missing objects from a remote.
@@ -60,7 +60,7 @@ fn offline_git_command(root: &Path, args: &[&str]) -> Command {
     git
 }
 
-fn git_read(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+pub(super) fn git_read(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = offline_git_command(root, args).output()
         .map_err(|_| "cannot run Git for checked identity".to_string())?;
     if !output.status.success() {
@@ -113,12 +113,8 @@ fn resolve_with_mode(
         .ok_or_else(|| format!("dependency {name} requires an existing wang.lock pin"))?;
     let pin = lock.git_entry(name, declared)?
         .ok_or_else(|| format!("dependency {name} is not pinned by this wang.lock"))?;
-    let reference = dependency.tag.as_deref().or(dependency.branch.as_deref());
-    if pin.tag.as_deref() != reference {
-        return Err(format!(
-            "wang.lock reference does not match dependency {name}"
-        ));
-    }
+
+    graph::check_reference(name, Some(pin), dependency)?;
     let commit = pin
         .commit
         .as_ref()
@@ -135,7 +131,8 @@ fn resolve_with_mode(
 
     // Do not clone, fetch, update refs, replace the worktree, or fall back to
     // the declared tag. The normal package resolver is not a query primitive.
-    let cache = package_cache_dir(declared, reference)
+    let cache = package_cache_dir_under(&super::wang_home(), declared,
+        dependency.tag.as_deref(), dependency.branch.as_deref())
         .canonicalize()
         .map_err(|_| format!("locked dependency {name} is not installed in the package cache"))?;
     let cache_root = super::wang_home()

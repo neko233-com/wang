@@ -231,8 +231,7 @@ fn git(repo: &Path, args: &[&str]) -> String {
 }
 
 fn cache(home: &Path, tag: &str) -> PathBuf {
-    home.join("pkg")
-        .join(format!("identity.invalid-team-shared-{tag}"))
+    wang_core::manifest::package_cache_dir_under(home, REMOTE, Some(tag), None)
 }
 
 fn install(home: &Path, tag: &str, version: &str, value: i64) -> (PathBuf, String) {
@@ -280,6 +279,7 @@ fn lock_entry(alias: &str, tag: &str, hash: &str) -> String {
 [[packages]]
 name = "{alias}"
 git = "{REMOTE}"
+selector = "tag"
 tag = "{tag}"
 commit = "{hash}"
 "#
@@ -305,7 +305,7 @@ other = {{ git = "{REMOTE}", tag = "alt" }}
     let a = lock_entry("alpha", "v1", &old_commit);
     let b = lock_entry("beta", "v2", &new_commit);
     let c = lock_entry("other", "alt", &alternate_commit);
-    let all = format!("version = 1\n{a}{b}{c}");
+    let all = format!("version = 2\n{a}{b}{c}");
     write(&workspace.join("wang.lock"), &all);
     let main = workspace.join("src/main.wang");
     write(
@@ -357,7 +357,7 @@ other = {{ git = "{REMOTE}", tag = "alt" }}
     write(
         &workspace.join("wang.lock"),
         &format!(
-            "version = 1\n{}{b}{c}",
+            "version = 2\n{}{b}{c}",
             lock_entry("alpha", "v1", &new_commit)
         ),
     );
@@ -540,7 +540,7 @@ before = "hook.wang"
     write(
         &root.join("wang.lock"),
         &format!(
-            "version = 1\n{}{}",
+            "version = 2\n{}{}",
             lock_entry("alpha", alpha_tag, alpha_commit),
             lock_entry("beta", "v2", beta_commit),
         ),
