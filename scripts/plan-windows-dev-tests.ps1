@@ -273,11 +273,38 @@ $status = if ($review.Count) { 'requires-review' }
     elseif ($rows.Count) { 'metadata-only' }
     else { 'no-change' }
 
+# Advisory only: same Cargo role and custody share one suggested no-run build.
+# The current exact table uses the default test profile and default features.
+$buildTargets = [Collections.Generic.SortedDictionary[string,object]]::new([StringComparer]::Ordinal)
+foreach ($group in $tests) {
+    foreach ($test in $group.tests) {
+        if ($test.target -cnotmatch '\A(test|bin):([A-Za-z0-9_-]+)\z') {
+            throw 'The reviewed test table has an unexpected Cargo target.'
+        }
+        $kind, $name = $Matches[1], $Matches[2]
+        $profile = 'cargo-test-default'
+        $defaultFeatures = $true
+        $features = @()
+        $key = ($test.package, $kind, $name, $profile, $defaultFeatures, ($features -join ','), $test.runner) -join '|'
+        if (!$buildTargets.ContainsKey($key)) {
+            $buildTargets.Add($key, [ordered]@{
+                package=$test.package; kind=$kind; name=$name; profile=$profile
+                default_features=$defaultFeatures; features=$features; custody=$test.runner
+                selectors=[Collections.Generic.List[object]]::new()
+            })
+        }
+        $buildTargets[$key].selectors.Add([ordered]@{
+            group=$group.id; mode=$test.mode; selector=$test.selector; ignored=$test.ignored
+        })
+    }
+}
+
 [ordered]@{
     format='wang-windows-dev-plan/1'; status=$status; source=if ($advisory) { 'asserted-paths' } else { 'committed-delta' }
     baseline=$Baseline; candidate=$Candidate; tree=$tree; local_origin_main=$official
     worktree_head=$head; worktree_dirty=$dirty
     changed=@($rows.Values); groups=$tests; openspec=@($spec.Values); review=$review.ToArray()
+    build_targets=@($buildTargets.Values)
     execution='not-run'; release_evidence=$false
 } | ConvertTo-Json -Depth 9
 if ($review.Count) { exit 2 }

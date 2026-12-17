@@ -1,5 +1,26 @@
 # Focused Windows matrix (not the Windows sign-off)
 
+## Group the affected build before running cases
+
+Use [the read-only Windows development planner](../scripts/plan-windows-dev-tests.ps1)
+with exact baseline and candidate commits, or `-ChangedPath` for an advisory
+draft. The existing `groups` still list the exact test intents. The
+`build_targets` rollup lists each compatible Cargo package, target kind/name,
+test profile, default/additional features and custody class once, with its exact
+selectors underneath. For example, the two provisioned `git_update_ref` selectors
+can share a single admitted no-run build of that integration target, but each
+still needs its own case evidence. Provisioned and stock-linked cases do not
+become ordinary matrix cases.
+
+Keep one writer for the warm target, and reuse the same approved, held artifacts
+only while their pins, runtime inputs and exact case commands and oracles still
+match. This plan never authorizes a build, a launch, reuse of prior results or
+skipping tests; `requires-review` still blocks automatic decisions. Preserve
+the warm cache and receipts. Use owned scratch retirement below after each run;
+do not make `clean-cache.ps1` a post-test step.
+
+## Run the admitted focused matrix
+
 After one approved Cargo no-run build, freeze its receipt, job and raw Cargo
 streams, and the selected libtest executables, direct dependency files and
 actual artifact events. Keep one Cargo writer for the actual target directory.
