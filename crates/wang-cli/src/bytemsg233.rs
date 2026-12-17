@@ -13,6 +13,7 @@ const MAX_ENUM_VALUES: usize = 32;
 const MAX_COLLECTION_ITEMS: u16 = 256;
 const MAX_MAP_KEY_BYTES: u16 = 2048;
 const MAX_CHILD_FIELDS: usize = 4;
+const MAX_LIST_LEAF_FIELDS: usize = 4;
 // A leaf has only scalar fields: at most five header bytes and ten payload
 // bytes per field, strictly bounded by the already validated schema cap.
 const MAX_CHILD_BYTES: usize = MAX_FIELDS * 15;
@@ -66,17 +67,19 @@ impl<'de> Deserialize<'de> for Json {
 }
 
 #[derive(Clone, Copy)]
-enum Repeated { Bool, Signed, Unsigned, Signed64, Unsigned64, Text, Bytes, Float32, Float64, OpenEnum }
+enum Repeated { Bool, Signed, Unsigned, Signed64, Unsigned64, Text, Bytes, Float32, Float64, OpenEnum, Child(usize) }
 
 impl Repeated {
-    fn parse(name: &str, enums: &BTreeMap<String, i32>) -> Result<Self, &'static str> {
+    fn parse(name: &str, enums: &BTreeMap<String, i32>, messages: &[String]) -> Result<Self, &'static str> {
         match name.trim() {
             "bool" => Ok(Self::Bool), "int32" => Ok(Self::Signed), "uint32" => Ok(Self::Unsigned),
             "int64" => Ok(Self::Signed64), "uint64" => Ok(Self::Unsigned64),
             "string" => Ok(Self::Text), "bytes" => Ok(Self::Bytes),
             "float32" => Ok(Self::Float32), "float64" => Ok(Self::Float64),
             other if enums.contains_key(other) => Ok(Self::OpenEnum),
-            _ => Err("unsupported ByteMsg233 list item; expected bool, integer, float, string, bytes, or a declared open enum"),
+            other => messages.binary_search_by(|name| name.as_str().cmp(other))
+                .map(Self::Child)
+                .map_err(|_| "unsupported ByteMsg233 list item; expected a covered scalar, declared open enum or checked scalar child"),
         }
     }
 
@@ -86,6 +89,7 @@ impl Repeated {
             Self::Signed64 => "List<int64>", Self::Unsigned64 => "List<uint64>",
             Self::Text => "List<string>", Self::Bytes => "List<bytes>",
             Self::Float32 => "List<float32>", Self::Float64 => "List<float64>",
+            Self::Child(_) => unreachable!("nominal list uses list_type"),
         }
     }
 
@@ -102,7 +106,7 @@ enum Kind { Bool, Signed, OpenEnum(i32), Unsigned, Signed64, Unsigned64, Float32
 impl Kind {
     fn parse(name: String, enums: &BTreeMap<String, i32>, messages: &[String]) -> Result<Self, &'static str> {
         if let Some(inner) = name.strip_prefix("list<").and_then(|rest| rest.strip_suffix('>')) {
-            return Repeated::parse(inner, enums).map(Self::List);
+            return Repeated::parse(inner, enums, messages).map(Self::List);
         }
         if let Some(inner) = name.strip_prefix("map<").and_then(|rest| rest.strip_suffix('>')) {
             let (key, value) = inner.split_once(',').ok_or("expected ByteMsg233 map key and value types")?;
@@ -146,6 +150,17 @@ impl Kind {
 
     fn fixed(self) -> Option<(u64, u8)> {
         match self { Self::Float32 => Some((5, 4)), Self::Float64 => Some((1, 8)), _ => None }
+    }
+
+    fn child(self) -> Option<usize> {
+        match self { Self::Nested(child) | Self::List(Repeated::Child(child)) => Some(child), _ => None }
+    }
+}
+
+fn list_type(item: Repeated, all: &[Message]) -> String {
+    match item {
+        Repeated::Child(child) => format!("List<ByteMsg_{}>", all[child].name),
+        primitive => primitive.ty().to_owned(),
     }
 }
 
@@ -214,7 +229,7 @@ fn field(name: String, value: Json, enums: &BTreeMap<String, i32>, messages: &[S
                         if kind.is_some() { return Err("field cannot combine type, list, or map declarations"); }
                         kind = Some(match key.as_str() {
                             "map" => structured_map(value)?,
-                            "list" => Kind::List(Repeated::parse(&name_value(value)?, enums)?),
+                            "list" => Kind::List(Repeated::parse(&name_value(value)?, enums, messages)?),
                             _ => Kind::parse(name_value(value)?, enums, messages)?,
                         });
                     }
@@ -395,20 +410,21 @@ fn schema(value: Json) -> Result<Schema, &'static str> {
         messages.sort_unstable_by(|left, right| left.name.cmp(&right.name));
     }
     for (owner, message) in messages.iter().enumerate() {
-        let children: Vec<_> = message.fields.iter().filter_map(|field| match field.kind {
-            Kind::Nested(child) => Some(child),
-            _ => None,
-        }).collect();
+        let children: Vec<_> = message.fields.iter()
+            .filter_map(|field| field.kind.child().map(|child| (field.kind, child))).collect();
         if children.len() > MAX_CHILD_FIELDS { return Err("too many nested ByteMsg233 fields"); }
-        for child in children {
+        for (kind, child) in children {
             if child == owner { return Err("cyclic ByteMsg233 child"); }
             // An edge into any node with an outgoing edge exceeds depth 1.
             // This also rejects every non-self directed cycle.
-            if messages[child].fields.iter().any(|field| matches!(field.kind, Kind::Nested(_))) {
+            if messages[child].fields.iter().any(|field| field.kind.child().is_some()) {
                 return Err("cyclic or deeper-than-one ByteMsg233 child");
             }
             if messages[child].fields.iter().any(|field| matches!(field.kind, Kind::Text | Kind::Bytes | Kind::List(_) | Kind::MapU32I32 | Kind::MapTextI32)) {
                 return Err("nested ByteMsg233 child must be a scalar-only leaf");
+            }
+            if matches!(kind, Kind::List(Repeated::Child(_))) && messages[child].fields.len() > MAX_LIST_LEAF_FIELDS {
+                return Err("repeated ByteMsg233 leaf has too many scalar fields");
             }
         }
     }
@@ -449,7 +465,13 @@ fn generate_append(out: &mut String, append: &str, name: &str, fields: &[Field],
             writeln!(out, "    let bmsg_n_{i} = {field}.Len();\n    if (bmsg_n_{i} > {MAX_COLLECTION_ITEMS} - bmsg_total_items) {{ return -1; }}\n    bmsg_total_items += bmsg_n_{i};\n    let bmsg_keys_{i} = {field}.Keys();\n    if (bmsg_keys_{i}.Len() != bmsg_n_{i}) {{ return -1; }}\n    var bmsg_j_{i}: int32 = 1;\n    while (bmsg_j_{i} < bmsg_n_{i}) {{\n        let key = bmsg_keys_{i}.Get(bmsg_j_{i});\n        var rank = bmsg_j_{i};\n        while (rank > 0 && (bmsg_keys_{i}.Get(rank - 1) as int64) > (key as int64)) {{\n            bmsg_keys_{i}.Set(rank, bmsg_keys_{i}.Get(rank - 1));\n            rank -= 1;\n        }}\n        bmsg_keys_{i}.Set(rank, key);\n        bmsg_j_{i} += 1;\n    }}\n    let bmsg_values_{i}: List<int32> = List.New();\n    var bmsg_body_{i} = bmsg_width(bmsg_n_{i} as uint64);\n    var bmsg_m_{i}: int32 = 0;\n    while (bmsg_m_{i} < bmsg_n_{i}) {{\n        let key = bmsg_keys_{i}.Get(bmsg_m_{i});\n        let item = {field}.Get(key);\n        bmsg_values_{i}.Push(item);\n        bmsg_body_{i} += bmsg_width(key as uint64) + bmsg_width(bmsg_zigzag(item));\n        bmsg_m_{i} += 1;\n    }}\n    if (bmsg_n_{i} != 0) {{ size += bmsg_width({} as uint64) + bmsg_width(bmsg_body_{i} as uint64) + bmsg_body_{i}; }}", f.tag * 8 + 2).unwrap();
         } else if let Kind::List(item) = f.kind {
             writeln!(out, "    let bmsg_list_{i} = {field};\n    let bmsg_n_{i} = bmsg_list_{i}.Len();\n    if (bmsg_n_{i} > {MAX_COLLECTION_ITEMS} - bmsg_total_items) {{ return -1; }}\n    bmsg_total_items += bmsg_n_{i};\n    var bmsg_body_{i} = bmsg_width(bmsg_n_{i} as uint64);").unwrap();
-            if matches!(item, Repeated::Bool) {
+            if let Repeated::Child(child) = item {
+                let leaf = &all[child].name;
+                let header = f.tag * 8 + 2;
+                // Copy each exact scalar-child result before reusing the
+                // bounded scratch; never stage a nominal pointer for output.
+                writeln!(out, "    let bmsg_payloads_{i}: List<bytes> = List.New();\n    if (bmsg_n_{i} != 0) {{\n        let scratch = Bytes.New({MAX_CHILD_BYTES});\n        var j: int32 = 0;\n        while (j < bmsg_n_{i}) {{\n            let len = Append_{leaf}(scratch, 0, bmsg_list_{i}.Get(j));\n            if (len < 0 || len > {MAX_CHILD_BYTES}) {{ return -1; }}\n            let new_body = bmsg_body_{i} + bmsg_width(len as uint64) + len;\n            if (new_body + bmsg_width({header} as uint64) + bmsg_width(new_body as uint64) > 16384 - size) {{ return -1; }}\n            bmsg_body_{i} = new_body;\n            bmsg_payloads_{i}.Push(bmsg_copy_payload(scratch, 0, len));\n            j += 1;\n        }}\n    }}").unwrap();
+            } else if matches!(item, Repeated::Bool) {
                 writeln!(out, "    bmsg_body_{i} += bmsg_n_{i};").unwrap();
             } else if let Some((bits, width)) = item.fixed() {
                 // Every list entry is present. Preserve signed zero and
@@ -521,7 +543,7 @@ fn generate_append(out: &mut String, append: &str, name: &str, fields: &[Field],
                 Repeated::Unsigned => format!("            pos += binary.put_uvarint(data, pos, {value} as uint64);\n"),
                 Repeated::Signed64 => format!("            pos += binary.put_varint(data, pos, {value});\n"),
                 Repeated::Unsigned64 => format!("            pos += binary.put_uvarint(data, pos, {value});\n"),
-                Repeated::Text | Repeated::Bytes => format!(
+                Repeated::Text | Repeated::Bytes | Repeated::Child(_) => format!(
                     "            let payload = bmsg_payloads_{i}.Get(j);\n            pos += binary.put_uvarint(data, pos, payload.Len() as uint64);\n            bmsg_store_payload(data, pos, payload);\n            pos += payload.Len();\n"
                 ),
             };
@@ -559,7 +581,7 @@ fn generate(schema: Schema) -> String {
     // declaration order of the input JSON. Field/tag order stays intact.
     for nested in [false, true] {
         for message in &schema.messages {
-            if message.fields.iter().any(|field| matches!(field.kind, Kind::Nested(_))) == nested {
+            if message.fields.iter().any(|field| field.kind.child().is_some()) == nested {
                 generate_message(&mut out, message, named, &schema.messages);
             }
         }
@@ -578,6 +600,8 @@ fn generate_message(out: &mut String, message: &Message, named: bool, all: &[Mes
     for f in &message.fields {
         if let Kind::Nested(child) = f.kind {
             writeln!(out, "    Has_{0}: bool;\n    v_{0}: ByteMsg_{1};", f.name, all[child].name).unwrap();
+        } else if let Kind::List(item) = f.kind {
+            writeln!(out, "    v_{}: {};", f.name, list_type(item, all)).unwrap();
         } else {
             writeln!(out, "    v_{}: {};", f.name, f.kind.ty()).unwrap();
         }
@@ -586,7 +610,7 @@ fn generate_message(out: &mut String, message: &Message, named: bool, all: &[Mes
     writeln!(out, "\nfn {empty}() -> {name} {{").unwrap();
     for (i, f) in message.fields.iter().enumerate() {
         if let Kind::List(item) = f.kind {
-            writeln!(out, "    let bmsg_default_{i}: {} = List.New();", item.ty()).unwrap();
+            writeln!(out, "    let bmsg_default_{i}: {} = List.New();", list_type(item, all)).unwrap();
         } else if matches!(f.kind, Kind::MapU32I32 | Kind::MapTextI32) {
             writeln!(out, "    let bmsg_default_{i}: {} = Map.New();", f.kind.ty()).unwrap();
         }
@@ -632,6 +656,11 @@ fn generate_message(out: &mut String, message: &Message, named: bool, all: &[Mes
             writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != 2) {{ return {bad}(); }}\n            let span = binary.read_uvarint_window(data, pos, stop - pos);\n            if (!span.ok || span.value > ((stop - pos - span.size) as uint64)) {{ return {bad}(); }}\n            pos += span.size;\n            let sub_end = pos + (span.value as int32);\n            let pairs = binary.read_uvarint_window(data, pos, sub_end - pos);\n            if (!pairs.ok || pairs.value > (({MAX_COLLECTION_ITEMS} - bmsg_total_items) as uint64) || pairs.value > (((sub_end - pos - pairs.size) / 2) as uint64)) {{ return {bad}(); }}\n            pos += pairs.size;\n            let count = pairs.value as int32;\n            bmsg_total_items += count;\n            let map: Map<uint32, int32> = Map.New();\n            var j: int32 = 0;\n            while (j < count) {{\n                let key = binary.read_uvarint_window(data, pos, sub_end - pos);\n                if (!key.ok || key.value > 4294967295) {{ return {bad}(); }}\n                pos += key.size;\n                let item = binary.read_varint_window(data, pos, sub_end - pos);\n                if (!item.ok || item.value < -2147483648 || item.value > 2147483647) {{ return {bad}(); }}\n                pos += item.size;\n                map.Set(key.value as uint32, item.value as int32);\n                j += 1;\n            }}\n            if (pos != sub_end) {{ return {bad}(); }}\n            value.v_{} = map;", f.tag, f.name).unwrap();
             continue;
         }
+        if let Kind::List(Repeated::Child(child)) = f.kind {
+            let leaf = &all[child].name;
+            writeln!(out, "        {lead} (tag == {}) {{\n            if (wire != 2) {{ return {bad}(); }}\n            let span = binary.read_uvarint_window(data, pos, stop - pos);\n            if (!span.ok || span.value > ((stop - pos - span.size) as uint64)) {{ return {bad}(); }}\n            pos += span.size;\n            let sub_end = pos + (span.value as int32);\n            let items = binary.read_uvarint_window(data, pos, sub_end - pos);\n            if (!items.ok || items.value > (({MAX_COLLECTION_ITEMS} - bmsg_total_items) as uint64) || items.value > ((sub_end - pos - items.size) as uint64)) {{ return {bad}(); }}\n            pos += items.size;\n            let count = items.value as int32;\n            bmsg_total_items += count;\n            let list: List<ByteMsg_{leaf}> = List.New();\n            var j: int32 = 0;\n            while (j < count) {{\n                let span = binary.read_uvarint_window(data, pos, sub_end - pos);\n                if (!span.ok || span.value > {MAX_CHILD_BYTES} || span.value > ((sub_end - pos - span.size) as uint64)) {{ return {bad}(); }}\n                pos += span.size;\n                let len = span.value as int32;\n                let child = Decode_{leaf}(data, pos, len);\n                if (!child.ok) {{ return {bad}(); }}\n                list.Push(child.value);\n                pos += len;\n                j += 1;\n            }}\n            if (pos != sub_end) {{ return {bad}(); }}\n            value.v_{} = list;", f.tag, f.name).unwrap();
+            continue;
+        }
         if let Kind::List(item) = f.kind {
             let fixed_window = item.fixed().map_or_else(String::new, |(_, width)|
                 format!("            if (sub_end - pos != count * {width}) {{ return {bad}(); }}\n")
@@ -652,7 +681,7 @@ fn generate_message(out: &mut String, message: &Message, named: bool, all: &[Mes
                     Repeated::Unsigned => ("read_uvarint_window", " || item.value > 4294967295", "item.value as uint32"),
                     Repeated::Signed64 => ("read_varint_window", "", "item.value"),
                     Repeated::Unsigned64 => ("read_uvarint_window", "", "item.value"),
-                    Repeated::Text | Repeated::Bytes | Repeated::Float32 | Repeated::Float64 => unreachable!("handled above"),
+                    Repeated::Text | Repeated::Bytes | Repeated::Float32 | Repeated::Float64 | Repeated::Child(_) => unreachable!("handled above"),
                 };
                 format!("                let item = binary.{reader}(data, pos, sub_end - pos);\n                if (!item.ok{limit}) {{ return {bad}(); }}\n                pos += item.size;\n                list.Push({value});\n")
             };

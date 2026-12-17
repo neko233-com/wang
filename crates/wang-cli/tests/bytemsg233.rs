@@ -63,6 +63,7 @@ fn run_vectors(native: bool) {
       "Batch":{"packetId":16,"Deltas":"list<int64>","Ids":{"list":"uint64"},"Labels":{"type":"list<string>"},"Chunks":"list<bytes>"},
       "FixedBatch":{"packetId":17,"Singles":"list<float32>","Doubles":{"list":"float64"},"Codes":{"type":"list<Bounds>"}},
       "Stamp":{"packetId":12,"Tick":"uint32","Rate":"float32"},
+      "Snapshot":{"packetId":18,"Entries":{"list":"Stamp"},"Tick":"uint32","Marks":"list<uint32>","Payload":"bytes"},
       "Wrapped":{"packetId":13,"Child":"Stamp","Nonce":"uint32"},
       "enums":{
           "Bounds":{"MIN":-2147483648,"FAILED":-7,"MAX":2147483647},
@@ -542,6 +543,67 @@ fn main() {
     fixedCountGuard[0] = 99;
     if (codec.Append_FixedBatch(fixedCountGuard, 0, fixedBatch) != -1 || fixedCountGuard[0] != 99) { Panic("fixed and enum share total count"); }
 
+
+    // One bounded replication packet: scalar-leaf records, including an
+    // explicit empty in the middle. A record never includes a list envelope.
+    let snapshotRows: List<codec.ByteMsg_Stamp> = List.New();
+    let snapshotFirst = new codec.ByteMsg_Stamp { v_Tick: 7, v_Rate: 0.0 };
+    snapshotRows.Push(snapshotFirst);
+    snapshotRows.Push(new codec.ByteMsg_Stamp { v_Tick: 0, v_Rate: 0.0 });
+    snapshotRows.Push(new codec.ByteMsg_Stamp { v_Tick: 127, v_Rate: 1.0 });
+    let snapshotMarks: List<uint32> = List.New();
+    let snapshot = new codec.ByteMsg_Snapshot { v_Entries: snapshotRows, v_Tick: 42, v_Marks: snapshotMarks, v_Payload: Bytes.New(0) };
+    let snapshotOut = Bytes.New(17);
+    if (codec.PacketId_Snapshot() != 18 || codec.Append_Snapshot(snapshotOut, 0, snapshot) != 17
+        || Crypto.HexEncode(snapshotOut) != "0a0d030208070007087f150000803f102a") { Panic("counted record list exact bytes"); }
+    let snapshotRead = codec.Decode_Snapshot(snapshotOut, 0, 17);
+    if (!snapshotRead.ok || snapshotRead.value.v_Tick != 42 || snapshotRead.value.v_Entries.Len() != 3
+        || snapshotRead.value.v_Entries.Get(0).v_Tick != 7
+        || snapshotRead.value.v_Entries.Get(1).v_Tick != 0 || snapshotRead.value.v_Entries.Get(1).v_Rate != 0.0
+        || snapshotRead.value.v_Entries.Get(2).v_Tick != 127 || snapshotRead.value.v_Entries.Get(2).v_Rate != 1.0) { Panic("counted record list values/order"); }
+    let alteredRow = snapshotRead.value.v_Entries.Get(0);
+    snapshotOut[4] = 0;
+    alteredRow.v_Tick = 22;
+    if (snapshotFirst.v_Tick != 7 || snapshotRead.value.v_Entries.Get(1).v_Tick != 0
+        || snapshotRead.value.v_Entries.Get(2).v_Tick != 127) { Panic("fresh independent decoded child owners"); }
+    let replacedRows = Crypto.HexDecodeBytes("0a04010208070a020100");
+    let rowsRead = codec.Decode_Snapshot(replacedRows, 0, replacedRows.Len());
+    if (!rowsRead.ok || rowsRead.value.v_Entries.Len() != 1 || rowsRead.value.v_Entries.Get(0).v_Tick != 0
+        || codec.Append_Snapshot(snapshotOut, 0, rowsRead.value) != 4
+        || Crypto.HexEncode(snapshotOut.Slice(0, 4)) != "0a020100") { Panic("last record list preserves empty item"); }
+    let missingRows = Crypto.HexDecodeBytes("0a04010208070a0100");
+    let noRowsRead = codec.Decode_Snapshot(missingRows, 0, missingRows.Len());
+    if (!noRowsRead.ok || noRowsRead.value.v_Entries.Len() != 0
+        || codec.Append_Snapshot(snapshotOut, 0, noRowsRead.value) != 0) { Panic("explicit empty list replaces and writes nothing"); }
+    let truncatedChildList = Crypto.HexDecodeBytes("0a03010308");
+    let badChildList = Crypto.HexDecodeBytes("0a0401020a00");
+    let trailingChildList = Crypto.HexDecodeBytes("0a03010000");
+    if (codec.Decode_Snapshot(truncatedChildList, 0, truncatedChildList.Len()).ok
+        || codec.Decode_Snapshot(badChildList, 0, badChildList.Len()).ok
+        || codec.Decode_Snapshot(trailingChildList, 0, trailingChildList.Len()).ok) { Panic("record list child/outer boundaries"); }
+    let overChildCount = Bytes.New(262);
+    overChildCount[0] = 10;
+    overChildCount[1] = 131;
+    overChildCount[2] = 2;
+    overChildCount[3] = 129;
+    overChildCount[4] = 2;
+    if (codec.Decode_Snapshot(overChildCount, 0, overChildCount.Len()).ok) { Panic("257 empty child items count separately"); }
+    let snapshotShort = Crypto.HexDecodeBytes("9988776655");
+    if (codec.Append_Snapshot(snapshotShort, 0, snapshot) != -1
+        || Crypto.HexEncode(snapshotShort) != "9988776655") { Panic("short record list caller buffer modified"); }
+
+    let snapBudget = Bytes.New(16384);
+    snapshot.v_Payload = Bytes.New(16364);
+    if (codec.Append_Snapshot(snapBudget, 0, snapshot) != 16384) { Panic("snapshot exact total packet cap"); }
+    snapshot.v_Payload = Bytes.New(16365);
+    snapBudget[0] = 99;
+    if (codec.Append_Snapshot(snapBudget, 0, snapshot) != -1 || snapBudget[0] != 99) { Panic("over-budget snapshot wrote output"); }
+    snapshot.v_Payload = Bytes.New(0);
+    while (snapshotRows.Len() < 255) { snapshotRows.Push(snapshotFirst); }
+    snapshotMarks.Push(0);
+    snapshotMarks.Push(1);
+    if (codec.Append_Snapshot(snapBudget, 0, snapshot) != -1 || snapBudget[0] != 99) { Panic("scalar and named list item budgets must be shared"); }
+
     Io.Println("bytemsg233-ok");
 }
 "#).unwrap();
@@ -573,6 +635,10 @@ fn main() {
         r#"{"schema":"bymsg/v1","enums":{"State":{"A":0,"B":0}},"Reply":{"State":"State"}}"#,
         r#"{"schema":"bymsg/v1","enums":{"A_B":{"C":1},"A":{"B_C":2}},"Reply":{"State":"A"}}"#,
         r#"{"schema":"bymsg/v1","Reply":{"Items":"list<list<uint32>>"}}"#,
+        r#"{"schema":"bymsg/v1","A":{"packetId":1,"Items":"list<A>"}}"#,
+        r#"{"schema":"bymsg/v1","A":{"packetId":1,"Items":"list<B>"},"B":{"packetId":2,"Link":"A"}}"#,
+        r#"{"schema":"bymsg/v1","A":{"packetId":1,"Items":"list<B>"},"B":{"packetId":2,"Items":"list<uint32>"}}"#,
+        r#"{"schema":"bymsg/v1","A":{"packetId":1,"Items":"list<B>"},"B":{"packetId":2,"A":"bool","B":"bool","C":"bool","D":"bool","E":"bool"}}"#,
         r#"{"schema":"bymsg/v1","Reply":{"Items":{"list":"uint32","type":"int32"}}}"#,
         r#"{"schema":"bymsg/v1","Reply":{"Stats":"map<string,uint32>"}}"#,
         r#"{"schema":"bymsg/v1","Reply":{"Stats":{"map":{"key":"uint32","value":"int32","extra":"bool"}}}}"#,
