@@ -27,6 +27,9 @@ const INDEX: &str = "manifest.bin";
 const TREE: &str = "tree";
 const LEASES: &str = "leases-v1";
 const ERROR_SHARING_VIOLATION: i32 = 32;
+// OPEN_NO_RECALL is requested before inspecting returned file attributes.
+// This does not give other path operations a universal no-hydration guarantee.
+const EXISTING_OPEN_FLAGS: u32 = FILE_FLAG_OPEN_REPARSE_POINT | 0x0010_0000;
 const PRIVATE_RACE: &str = "module store directory or staged identity changed";
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -105,7 +108,7 @@ fn identify(file: &File, directory: bool) -> io::Result<Id> {
 
 fn directory(path: &Path) -> io::Result<File> {
     File::options().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | EXISTING_OPEN_FLAGS).open(path)
 }
 
 fn fixed_ntfs(file: &File) -> io::Result<()> {
@@ -122,7 +125,7 @@ fn fixed_ntfs(file: &File) -> io::Result<()> {
 
 fn ordinary_file(path: &Path) -> io::Result<File> {
     File::options().read(true).share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)
+        .custom_flags(EXISTING_OPEN_FLAGS).open(path)
 }
 
 struct HeldDir { path: PathBuf, file: File, id: Id }
@@ -284,7 +287,7 @@ fn acquire_named_lease(path: &Path) -> io::Result<Option<File>> {
     let options = || {
         let mut options = OpenOptions::new();
         options.read(true).write(true).share_mode(FILE_SHARE_READ)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+            .custom_flags(EXISTING_OPEN_FLAGS);
         options
     };
     for _ in 0..2 {
@@ -599,7 +602,7 @@ impl<'a> Stage<'a> {
 }
 
 fn mark_remove(path: &Path, expected: Id, directory: bool) -> io::Result<()> {
-    let flags = FILE_FLAG_OPEN_REPARSE_POINT | if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 };
+    let flags = EXISTING_OPEN_FLAGS | if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 };
     let file = OpenOptions::new().access_mode(DELETE | FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).custom_flags(flags).open(path)?;
     if identify(&file, directory)? != expected { return Err(invalid(PRIVATE_RACE)); }
