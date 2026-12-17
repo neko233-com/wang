@@ -104,6 +104,15 @@ impl Fixture {
         fixture_process::run(&mut cmd)
     }
 
+    fn assert_cache_path(&self, cache: &Path, home: &str) {
+        // Wang can report the validated checkout using Windows' verbatim
+        // prefix. Compare real existing paths, not their lexical spellings.
+        assert!(cache.is_absolute());
+        let cache = fs::canonicalize(cache).unwrap();
+        let pkg = fs::canonicalize(self.root.join(home).join("pkg")).unwrap();
+        assert_eq!(cache.parent(), Some(pkg.as_path()), "cache escaped the owned package root");
+    }
+
     fn get(&self, project: &Path, home: &str, update: bool, hash: &str, value: i64) -> Vec<u8> {
         let output = self.cli(project, home, "get", update);
         assert!(output.status.success(), "{output:?}");
@@ -111,7 +120,7 @@ impl Fixture {
         let mut lines = text.lines();
         assert_eq!(lines.next(), Some("resolved 1 package(s)"));
         let cache = Path::new(lines.next().unwrap().trim());
-        assert!(cache.starts_with(self.root.join(home).join("pkg")));
+        self.assert_cache_path(cache, home);
         assert_eq!(self.git(cache, &["rev-parse", "HEAD"]), hash);
         assert_eq!(self.git(cache, &["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
 
@@ -227,7 +236,7 @@ impl Fixture {
         let paths: Vec<_> = lines.map(|line| PathBuf::from(line.trim())).collect();
         assert_eq!(paths.len(), 3);
         let cache = &paths[1]; // left path, shared Git leaf, right path
-        assert!(cache.starts_with(self.root.join("shared").join("pkg")));
+        self.assert_cache_path(cache, "shared");
         assert_eq!(self.git(cache, &["rev-parse", "HEAD"]), commit);
 
         let doc: toml::Value = fs::read_to_string(app.join("wang.lock")).unwrap().parse().unwrap();
