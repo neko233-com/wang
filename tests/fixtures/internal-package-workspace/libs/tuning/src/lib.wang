@@ -1,0 +1,3 @@
+pub fn Increase(value: int32) -> int32 {
+    return value + 2;
+}

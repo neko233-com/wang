@@ -1,0 +1,5 @@
+import tuning;
+
+pub fn Adjust(value: int32) -> int32 {
+    return tuning.Increase(value);
+}

@@ -57,10 +57,31 @@ wang test --all
 
 ### 1.3 边界
 
-- 工作区只做发现与逐个执行；**不解析**成员之间的依赖拓扑，不做成员级构建排序。
+- 旧的 `--all` 只做发现与逐个执行，不按依赖排序。
 - 成员包自身的 git / path 依赖解析规则不变（见 [`./packages.md`](./packages.md) §3）。
 - `--all` 仅支持 `check` / `build` / `test`；`run` / `pprof` / `analysis` / `build-bin` / `build-lib` 不批量执行。
 - 显式成员路径不存在时直接报错；通配符无命中视为空成员集，不报错。
+
+### 只读成员依赖计划
+
+```toml
+[workspace]
+recursive = false
+members = [".", "libs/shared", "apps/server", "apps/client"]
+```
+
+```text
+wang workspace-plan .
+wang workspace-plan . --profile dev
+```
+
+在显式选中的本地目录读取 `wang.project.toml` 和成员各自直接的 `wang.toml`。首次只支持 1–256 个字面成员目录（`.` 为根包）、4,096 条依赖声明、每份清单最多 64 KiB。不扫描子树，不使用通配符。成员标识是区分不同目录的规范相对路径，不是包名。
+
+每个 `[dependencies]` 项必须只含 `path`，并指向另一个已声明成员；路径相对该成员，用 `/` 分隔，`..` 只能在向下进入目录之前使用，且不能离开工作区。例如 `apps/server/wang.toml` 可以声明 `shared = { path = "../../libs/shared" }`。Git、混合选择器、缺失或未声明的成员、重定向目录都报告错误，不生成不完整的计划。
+
+输出单个 `wang-workspace-plan/1` JSON：`plan.members` 保留依赖键和目标路径，`plan.ready_batches` 把所有先决包放进更早的一批；同一批按路径排序。同一个成员通过两个依赖键引用时，保留两个键，但只计一次先决包。命名 profile 必须在所有成员中存在，各成员独立报告其实际 allow/deny（`allowed_modules: null` 表示清单未限制）；不授予或合并权限。失败退出码为 1，`plan` 为 `null`；循环诊断给出一条确定的带依赖键的闭环。
+
+这是根据清单生成的次序，不是依赖版本解析、源码可达性或平台兼容性验证。它不运行测试、钩子或构建，不访问 Git，不写锁或缓存，也不改变旧的 `--all` 顺序。工作区要由调用者信任并保持稳定；这不是文件系统沙箱。
 
 ## 2. 构建生命周期钩子（Wang 脚本）`[implemented]`
 
@@ -181,6 +202,6 @@ native AOT 裁剪（2026-12-10 实测）：`build-bin --backend native` 把清�
 
 ## 6. 已知缺口
 
-- 工作区不提供成员间依赖排序、并行执行或成员级环境变量覆盖。
+- 工作区有只读声明依赖计划，但尚不提供依赖驱动执行、并行构建或成员级环境变量覆盖。
 - 钩子目前在 CLI 进程内用解释器串行执行；不支持钩子参数注入与钩子间共享状态。
 - `build-bin` 原生后端仍是 core subset，语言面缺口见 [`./aot-cranelift.md`](./aot-cranelift.md)。

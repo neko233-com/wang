@@ -1,0 +1,3 @@
+[workspace]
+recursive = false
+members = ["apps/demo", "libs/workbench", "libs/tuning"]

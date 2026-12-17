@@ -15,6 +15,7 @@ use serde::Deserialize;
 use crate::manifest::{Manifest, Project};
 
 mod local_boundary;
+pub mod local_plan;
 use local_boundary::ordinary_metadata;
 pub use local_boundary::LocalWorkspaceRoot;
 

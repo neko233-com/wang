@@ -1,0 +1,12 @@
+[package]
+name = "demo"
+entry = "src/main.wang"
+
+[dependencies]
+workbench = { path = "../../libs/workbench" }
+
+[modules.profiles.offline]
+allow = ["Io", "workbench", "tuning"]
+
+[modules.profiles.restricted]
+allow = ["Io", "workbench"]

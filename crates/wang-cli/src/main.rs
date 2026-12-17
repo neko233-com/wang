@@ -55,6 +55,7 @@ mod verify_lib;
 mod retention;
 mod script;
 mod workspace_output;
+mod workspace_plan;
 #[cfg(test)]
 mod workspace_target_tests;
 
@@ -132,6 +133,15 @@ enum Command {
     Symbols(inspect::Input),
     /// Inspect the checked local dependency graph and consumed lock hashes.
     PackageGraph(package_graph::Options),
+    /// Plan declared local workspace dependencies without building or resolving packages.
+    WorkspacePlan {
+        /// Directory containing the exact wang.project.toml.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Inspect a named module profile independently in every member.
+        #[arg(long)]
+        profile: Option<String>,
+    },
     /// Prepare a digest-pinned local resource snapshot; does not build code.
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     ResourcePack(resource_pack::Options),
@@ -520,6 +530,7 @@ fn main() {
         Command::Layout { input, ty } => return inspect::query(input, inspect::View::Layout(ty)),
         Command::Symbols(input) => return inspect::query(input, inspect::View::Symbols),
         Command::PackageGraph(input) => return package_graph::run(input),
+        Command::WorkspacePlan { path, profile } => exit(workspace_plan::run(&path, profile.as_deref())),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         Command::ResourcePack(input) => resource_pack::run(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

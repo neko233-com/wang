@@ -1,0 +1,9 @@
+[package]
+name = "workbench"
+entry = "src/lib.wang"
+
+[dependencies]
+tuning = { path = "../tuning" }
+
+[modules.profiles.offline]
+allow = ["tuning"]

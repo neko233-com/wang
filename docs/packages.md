@@ -101,6 +101,22 @@ fn main() {
 
 未在 `[dependencies]` 声明的包名导入报错：`` package `x` is not declared in wang.toml [dependencies] ``。
 
+### 2.1 同一 Git 仓库里的内部应用和库
+
+一个仓库可以放多个 Wang 包，不用为每个内部库建远程仓库、打标签或单独安装。每个目录保留自己的 `wang.toml`，应用用 `path` 声明直接依赖；依赖的路径相对**声明这条依赖的包**解析。库可以再声明另一个同仓库的库。将整个仓库检出到另一台机器后，关系不需要改。
+
+[最小示例](../tests/fixtures/internal-package-workspace)使用三个显式工作区成员：`apps/demo` 依赖 `libs/workbench`，后者再依赖 `libs/tuning`。从示例工作区根运行：
+
+```text
+wang check --all --profile offline
+wang run apps/demo --profile offline
+wang build-bin apps/demo --profile offline --no-plugins -o native
+```
+
+源码运行和 Windows x64 独立原生程序预期都打印 `42`。这里的 `offline` 是示例自定义的模块权限配置名，不是命令的网络开关。离线来自整个图只声明了 `path` 依赖，不调用 Git 或读取用户的 Git 凭据，也不生成 Git 锁。工作区的同名 profile 在各成员的清单里独立定义；应用在运行或构建自己的依赖图时，应用选中的 profile 要允许实际用到的传递包。已被另一个包导入、出现在成员清单里或加入允许列表，都不等于应用声明了对它的直接依赖。
+
+`path` 使用当前工作树源码（包括未提交更改），不锁定单独版本。同仓库的复现靠仓库自己的提交。路径必须指到库的实际包目录，不能只指到有上层清单的 `src/`；引入包请用 `import 包名;`，不要用跨包的源码文件导入替代依赖声明。普通 `path` 是对已信任本机路径的声明；工作区成员清单不是普通 CLI 的文件系统沙箱，也不承诺拦住所有包外路径或重解析点。需要从远程仓库直接选择其中某个子目录包时，不要把这个本机 `path` 写法当作远程包选择器。
+
 ## 3. `wang.lock`
 
 ### 3.1 结构
