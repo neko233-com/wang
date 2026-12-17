@@ -386,6 +386,37 @@ impl LocalPartitionSelection {
         &mut self, expected: LocalPartitionSelectionVersion,
         selected_id: ResourcePartitionId, independent_next_sha256: [u8; 32],
     ) -> io::Result<LocalPartitionSelectionVersion> {
+        let next = self.stage_revision(expected, selected_id, independent_next_sha256)?;
+        self.activate(next)
+    }
+
+    /// Verify one nonempty asset witness in the selected partition before
+    /// changing this reader. The asset's first byte and its entire containing
+    /// shard are authenticated within the caller's shard budget. This does not
+    /// verify sibling partitions, other shards, or future disk availability.
+    /// On success, the caller also gets the original held witness stream.
+    pub fn select_verified_revision(
+        &mut self, expected: LocalPartitionSelectionVersion,
+        selected_id: ResourcePartitionId, independent_next_sha256: [u8; 32],
+        witness_asset: AssetId, max_verify_bytes: u64,
+    ) -> io::Result<(LocalPartitionSelectionVersion, super::LocalResourceAssetStream)> {
+        let next = self.stage_revision(expected, selected_id, independent_next_sha256)?;
+        let row = next.index.index().rows().iter().find(|row| row.id == selected_id)
+            .ok_or_else(|| invalid("selected resource partition is absent"))?;
+        if witness_asset < row.first || witness_asset > row.last {
+            return Err(invalid("resource selection witness is outside the selected partition"));
+        }
+        let witness = super::read::stream::open_held_partition_stream(
+            self.root.try_clone()?, self.catalog.try_clone()?, next.index.index(),
+            witness_asset, 0, 1, max_verify_bytes,
+        )?;
+        Ok((self.activate(next)?, witness))
+    }
+
+    fn stage_revision(
+        &self, expected: LocalPartitionSelectionVersion,
+        selected_id: ResourcePartitionId, independent_next_sha256: [u8; 32],
+    ) -> io::Result<SelectedIndex> {
         if self.version() != expected {
             return Err(invalid("stale local partition selection generation or pin"));
         }
@@ -407,10 +438,15 @@ impl LocalPartitionSelection {
         verify_persisted_child_root_in_catalog(&self.catalog, &selected_child)?;
 
         self.check_custody()?;
-        if identify(&file, false)? != id {
+        Ok(SelectedIndex { generation, file, id, index })
+    }
+
+    fn activate(&mut self, next: SelectedIndex) -> io::Result<LocalPartitionSelectionVersion> {
+        self.check_custody()?;
+        if identify(&next.file, false)? != next.id {
             return Err(invalid("next resource partition index identity changed"));
         }
-        self.active = SelectedIndex { generation, file, id, index };
+        self.active = next;
         Ok(self.version())
     }
 
