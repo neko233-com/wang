@@ -174,7 +174,15 @@ impl HeldBundleInput {
         Ok(PreparedBundleImport { import, bundle: self })
     }
 
-    fn into_payload(mut self) -> io::Result<HeldPayload> {
+    pub(super) fn require_disjoint_store(&self, store: &StoreNamespace, expected: &ModuleTreeManifest) -> io::Result<()> {
+        self.check()?;
+        if self.manifest.canonical_bytes() != expected.canonical_bytes() { return Err(refused()); }
+        let parent = self.directories.last().ok_or_else(refused)?;
+        store.require_disjoint_directory(&parent.file)?;
+        self.check()
+    }
+
+    pub(super) fn into_payload(mut self) -> io::Result<HeldPayload> {
         self.check()?;
         if self.held.file.stream_position()? != self.manifest.canonical_bytes().len() as u64 {
             return Err(refused());
@@ -196,11 +204,11 @@ impl PreparedBundleImport<'_> {
         let Self { import, bundle } = self;
         // Existing/busy does not call this closure. The existing publisher
         // still owns the exact per-member copy, digest, raw EOF and publication.
-        import.verify_and_import(current, store, || bundle.into_payload())
+        import.verify_and_import(current, store, bundle)
     }
 }
 
-struct HeldPayload { input: HeldBundleInput, remaining: u64 }
+pub(super) struct HeldPayload { input: HeldBundleInput, remaining: u64 }
 
 impl Read for HeldPayload {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {

@@ -10,6 +10,9 @@ use std::{cell::Cell, collections::BTreeMap};
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 mod windows;
 
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(in crate::manifest) use windows::{current_account_sid, check_owned_directory_acl};
+
 const HEADER: &str = "wang-module-approved-git-releases/1\n";
 const MAX_POLICY_BYTES: usize = 128 * 1024;
 const MAX_ROWS: usize = 256;
@@ -177,6 +180,22 @@ impl<'lease> VerifiedAccountPolicyRead<'lease> {
     fn usable(&self) -> bool {
         self.lease.latest_observation.get() == Some(self.observation)
             && !self.used_for_recheck.get()
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn require_separate_store(
+        &self, store: &crate::manifest::store::StoreNamespace,
+    ) -> Result<(), Refusal> {
+        if !self.usable() { return Err(Refusal::Approval); }
+        self.lease.held.require_separate_directory(|file| store.require_disjoint_directory(file))
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn require_separate_tree(
+        &self, tree: &crate::manifest::store::HeldModuleTree<'_>,
+    ) -> Result<(), Refusal> {
+        if !self.usable() { return Err(Refusal::Approval); }
+        self.lease.held.require_separate_directory(|file| tree.require_disjoint_directory(file))
     }
 
     pub(crate) fn check_claims(

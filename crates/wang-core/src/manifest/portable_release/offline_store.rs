@@ -2,6 +2,7 @@
 //! There is no account issuer, public switch, lock writer or launch path here.
 use super::{
     account_policy::{PendingAccountRelease, VerifiedAccountPolicyRead},
+    offline_input::HeldBundleInput,
     ExplicitProjectEnable, GitReleaseClaims, ProjectBindingPlan, ProjectLockSnapshot, Refusal,
 };
 use crate::{
@@ -11,7 +12,6 @@ use crate::{
     project::LocalWorkspaceRoot,
     source::Diagnostic,
 };
-use std::io::{self, Read};
 
 #[derive(Debug)]
 pub(crate) enum OfflineStoreRefusal {
@@ -59,13 +59,14 @@ pub(crate) fn prepare_offline_import<'lease>(
 }
 
 impl PreparedOfflineImport<'_> {
-    /// The outer owner admits a bounded local input and a disjoint, held
-    /// private store independently. This method never discovers a locator
-    /// or transport. Keep provider/ACL and the policy session separate.
-    pub(crate) fn verify_and_import<R: Read>(
+    /// Real held input and policy must be physically disjoint from the
+    /// independently authorized store before any digest lookup or lease.
+    pub(super) fn verify_and_import(
         self, current: &VerifiedAccountPolicyRead<'_>, store: &StoreNamespace,
-        open_local_payload: impl FnOnce() -> io::Result<R>,
+        bundle: HeldBundleInput,
     ) -> Result<ImportOutcome, OfflineStoreRefusal> {
+        current.require_separate_store(store).map_err(OfflineStoreRefusal::Approval)?;
+        bundle.require_disjoint_store(store, &self.manifest).map_err(|_| OfflineStoreRefusal::Store)?;
         let reviewed = self.pending.recheck(current).map_err(OfflineStoreRefusal::Approval)?;
         let content = self.manifest.content_id();
         if reviewed.pin().content_digest() != content.as_bytes() { return Err(OfflineStoreRefusal::Content); }
@@ -77,7 +78,7 @@ impl PreparedOfflineImport<'_> {
                 Ok(ImportOutcome::Reused(receipt))
             }
             BeginTreePublish::Acquired(lease) => {
-                let tree = lease.publish(&self.manifest, open_local_payload)
+                let tree = lease.publish(&self.manifest, || bundle.into_payload())
                     .map_err(|_| OfflineStoreRefusal::Store)?;
                 if tree.content_id() != content { return Err(OfflineStoreRefusal::Content); }
                 Ok(ImportOutcome::VerifiedUnderLease(receipt))
@@ -96,6 +97,7 @@ pub(crate) fn check_explicit_offline_project(
     request: ExplicitProjectEnable<'_>, tree: &HeldModuleTree<'_>,
 ) -> Result<(), OfflineStoreRefusal> {
     if snapshot.existing_lock.is_some() { return Err(OfflineStoreRefusal::ExistingProjectLock); }
+    current.require_separate_tree(tree).map_err(OfflineStoreRefusal::Approval)?;
     let approved = pending.recheck(current).map_err(OfflineStoreRefusal::Approval)?;
     let binding = ProjectBindingPlan::prepare(snapshot, request, approved)
         .map_err(OfflineStoreRefusal::Approval)?;

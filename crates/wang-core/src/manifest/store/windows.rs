@@ -1,7 +1,6 @@
 //! Win64 custody in an explicitly provisioned private NTFS namespace.
-//! The host must establish a current-user/admin/SYSTEM-only writable ACL,
-//! including safe ancestors, before handing us an approved directory. The
-//! local path APIs check identity and type, not effective Windows ACLs.
+//! Existing configured directories are authorized only by the held native
+//! account/ACL issuer, never by configuration or project identity alone.
 //! No ordinary command activates this interface yet.
 use super::{copy_exact, invalid, ContentId, ModuleTreeManifest, BUFFER, MAX_HEADER};
 use crate::project::LocalWorkspaceRoot;
@@ -20,6 +19,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
 };
+
+mod approval;
+use approval::ApprovedPrivateStoreRoot;
 
 const INDEX: &str = "manifest.bin";
 const TREE: &str = "tree";
@@ -87,10 +89,11 @@ fn local_syntax(path: &Path) -> io::Result<()> {
 fn identify(file: &File, directory: bool) -> io::Result<Id> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the borrowed handle remains live, and output is the required POD type.
+    const RECALL_ATTRIBUTES: u32 = 0x0004_0000 | 0x0040_0000;
     if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK
         || unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
         || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory
-        || info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE) != 0
+        || info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE | RECALL_ATTRIBUTES) != 0
         || (!directory && (info.nNumberOfLinks != 1 || info.dwFileAttributes & FILE_ATTRIBUTE_SPARSE_FILE != 0))
     {
         return Err(invalid("module store requires ordinary uniquely linked local files and directories"));
@@ -175,7 +178,10 @@ fn physical_prefix(root: &Path, child: &Path) -> bool {
         part.as_os_str().encode_wide().map(folded).eq(other.as_os_str().encode_wide().map(folded))))
 }
 
-fn require_physically_disjoint(chain: &[HeldDir], approved: &LocalWorkspaceRoot) -> io::Result<()> {
+fn require_physically_disjoint<'a>(
+    chain: impl IntoIterator<Item = &'a HeldDir>, approved: &LocalWorkspaceRoot,
+) -> io::Result<Vec<HeldDir>> {
+    let chain: Vec<_> = chain.into_iter().collect();
     let store = chain.last().ok_or_else(|| invalid(PRIVATE_RACE))?;
     let exact = LocalWorkspaceRoot::open(approved.path()).map_err(|_| invalid(PRIVATE_RACE))?;
     if exact.path() != approved.path() || !disjoint(exact.path(), &store.path) {
@@ -204,60 +210,43 @@ fn require_physically_disjoint(chain: &[HeldDir], approved: &LocalWorkspaceRoot)
         part.check()?;
         if part.id.volume != store.id.volume { return Err(invalid(PRIVATE_RACE)); }
     }
-    Ok(())
+    Ok(project)
 }
 
 /// Exactly the caller's independently provisioned private local namespace.
 /// No ambient configuration is read again after this capability is captured.
 pub(crate) struct StoreNamespace {
-    chain: Vec<HeldDir>,
-    leases: HeldDir,
+    approved: ApprovedPrivateStoreRoot,
+    // Foreground project is held independently and never authorizes store
+    // ownership. A later consuming project is independently held again.
+    project: Vec<HeldDir>,
 }
 
 impl StoreNamespace {
-    /// Trusted internal ingress only. The host must have independently
-    /// provisioned the physical directory and its ACL; a user path, manifest,
-    /// Download or accepted ContentId cannot construct that owner approval.
-    /// The selected worktree is excluded on both sides of the store root.
+    /// Existing-only production ingress. Config is location and worktree is
+    /// an exclusion; neither can stand in for verified Win64 store custody.
     pub(crate) fn open_prepared_private(
-        config: &StoreRootConfig, approved: &LocalWorkspaceRoot, worktree: &LocalWorkspaceRoot,
+        config: &StoreRootConfig, worktree: &LocalWorkspaceRoot,
     ) -> io::Result<Self> {
-        local_syntax(&config.0)?;
-        let chosen = LocalWorkspaceRoot::open(&config.0)
-            .map_err(|_| invalid("configured module store is absent or redirected; provision it first"))?;
-        if chosen.path() != approved.path() || !disjoint(chosen.path(), worktree.path()) {
-            return Err(invalid("configured module store is not the approved disjoint private namespace"));
-        }
-        let mut paths: Vec<_> = chosen.path().ancestors().filter(|p| p.is_absolute()).collect();
-        if paths.len() > 33 { return Err(invalid("module store parent chain is too deep")); }
-        paths.reverse();
-        let mut chain = Vec::with_capacity(paths.len());
-        for path in paths {
-            chain.push(HeldDir::open(path.to_owned())?);
-        }
-        let root = chain.last().ok_or_else(|| invalid(PRIVATE_RACE))?;
-        fixed_ntfs(&root.file)?;
-        // A DOS alias can hide the physical overlap from the lexical check.
-        // Refuse before inspecting the lease namespace or constructing any
-        // authority that could read or stage content for this project.
-        require_physically_disjoint(&chain, worktree)?;
-        let leases = HeldDir::open(root.path.join(LEASES))
-            .map_err(|_| invalid("the private module store lease directory must be provisioned"))?;
-        let result = Self { chain, leases };
+        let (approved, project) = ApprovedPrivateStoreRoot::open(config, worktree)?;
+        let result = Self { approved, project };
         result.check()?;
         Ok(result)
     }
 
-    fn dir(&self) -> &HeldDir { self.chain.last().expect("admitted root chain") }
+    fn dir(&self) -> &HeldDir { self.approved.root() }
 
     fn check(&self) -> io::Result<()> {
-        for hold in &self.chain {
-            hold.check()?;
-            if hold.id.volume != self.dir().id.volume { return Err(invalid(PRIVATE_RACE)); }
-        }
-        self.leases.check()?;
-        if self.leases.id.volume != self.dir().id.volume { return Err(invalid(PRIVATE_RACE)); }
+        self.approved.check()?;
+        for held in &self.project { held.check()?; }
         Ok(())
+    }
+
+    /// Compare an independently held ordinary directory (not a locator or
+    /// approval). Used only by the actual policy and bundle custodians.
+    pub(in crate::manifest) fn require_disjoint_directory(&self, held: &File) -> io::Result<()> {
+        self.check()?;
+        self.approved.require_disjoint_directory(held)
     }
 
     pub(crate) fn open(&self, id: ContentId) -> io::Result<HeldModuleTree<'_>> {
@@ -275,7 +264,7 @@ impl StoreNamespace {
             Err(error) => return Err(error),
         }
         self.check()?;
-        let name = self.leases.path.join(id.to_string());
+        let name = self.approved.leases().path.join(id.to_string());
         let Some(file) = acquire_named_lease(&name)? else { return Ok(BeginTreePublish::Busy) };
         let physical = identify(&file, false)?;
         let lease = TreePublishLease { namespace: self, id, name, physical, file };
@@ -334,8 +323,8 @@ pub(crate) struct TreePublishLease<'a> {
 impl<'a> TreePublishLease<'a> {
     fn check(&self) -> io::Result<()> {
         self.namespace.check()?;
-        if self.name.parent() != Some(self.namespace.leases.path.as_path())
-            || self.physical.volume != self.namespace.leases.id.volume
+        if self.name.parent() != Some(self.namespace.approved.leases().path.as_path())
+            || self.physical.volume != self.namespace.approved.leases().id.volume
             || identify(&self.file, false)? != self.physical || self.file.metadata()?.len() != 0
             || self.name.canonicalize()? != self.name
         { return Err(invalid(PRIVATE_RACE)); }
@@ -489,10 +478,14 @@ impl HeldModuleTree<'_> {
 
     /// Revalidate the exact independently admitted project before using this
     /// shared tree. Compare physical ancestry, not drive spelling or casing.
+    pub(in crate::manifest) fn require_disjoint_directory(&self, held: &File) -> io::Result<()> {
+        self.namespace.require_disjoint_directory(held)
+    }
+
     pub(crate) fn require_disjoint_project(&self, approved: &LocalWorkspaceRoot) -> io::Result<()> {
         self.namespace.check()?;
         self.root.check()?;
-        require_physically_disjoint(&self.namespace.chain, approved)?;
+        let _project = self.namespace.approved.hold_project(approved)?;
         self.namespace.check()?;
         self.root.check()
     }

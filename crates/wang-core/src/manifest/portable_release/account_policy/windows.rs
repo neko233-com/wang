@@ -81,6 +81,14 @@ fn operator_sid() -> Result<Vec<u8>> {
     }
 }
 
+// Policy-free read-only primitives. They authorize no store, policy, path
+// or bundle on their own; leaf/ancestor checks use this same exact ACL grammar.
+pub(in crate::manifest) fn current_account_sid() -> Result<Vec<u8>> { operator_sid() }
+
+pub(in crate::manifest) fn check_owned_directory_acl(file: &File, owner: &[u8], strict: bool) -> Result<()> {
+    check_acl(file, owner, if strict { Role::PolicyDirectory } else { Role::Ancestor })
+}
+
 struct KnownFolder { drive: u16, children: Vec<OsString> }
 
 fn fixed_known_folder() -> Result<KnownFolder> {
@@ -388,6 +396,14 @@ impl HeldPolicySlot {
     fn recheck(&self) -> Result<()> {
         self.root.recheck()?;
         self.slot.recheck(&self.root.owner)
+    }
+
+    pub(super) fn require_separate_directory(
+        &self, verify: impl FnOnce(&File) -> std::io::Result<()>,
+    ) -> Result<()> {
+        self.recheck()?;
+        verify(&self.root.directory()?.file).map_err(|_| DENIED)?;
+        self.recheck()
     }
 
     pub(super) fn route(&self) -> &GitModuleRoute { &self.route }
