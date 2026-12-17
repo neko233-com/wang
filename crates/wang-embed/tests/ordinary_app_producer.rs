@@ -78,6 +78,9 @@ fn hold_empty_root(root: &Path) -> Vec<File> {
     held
 }
 
+#[path = "fixtures/ordinary_app_restart_producer.rs"]
+mod ordinary_app_restart_producer;
+
 #[test]
 #[ignore = "requires independently pinned authored inputs and an empty owned output directory"]
 fn stage_exact_ordinary_app_archives() {
