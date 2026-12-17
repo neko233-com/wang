@@ -673,7 +673,7 @@ mod tests {
                         let third = zeta(second);
                         return third;
                     }}
-                "#)
+                "#).lines().map(str::trim).collect::<Vec<_>>().join("\n")
             } else if name.starts_with("helper_window_") {
                 let input = if name == "helper_window_independent" { "14" } else { "first" };
                 let tail = if name == "helper_window_second_hard" {
@@ -794,7 +794,7 @@ mod tests {
                 }}
             "#)
             };
-            assert!(source.len() < 1024);
+            assert!(source.len() < 1024, "{name}: fixture is {} bytes", source.len());
             // CREATE_NEW prevents overwrite. Even if discovery or checking
             // panics, this exact handle deletes only the file it created.
             let mut file = OpenOptions::new().create_new(true).write(true)
