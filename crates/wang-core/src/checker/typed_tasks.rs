@@ -109,7 +109,15 @@ impl Checker {
             }
             let key = format!("m{}::main", self.entry);
             let Some(body) = self.functions.get(&key).and_then(|main| main.body.as_ref()) else { return; };
-            let [Stmt::Return { value: Some(call), .. }] = body.stmts.as_slice() else { return; };
+            // This nominates only a declaration. Lowered source must still
+            // prove every call site and the original result-binding chain.
+            let Some((last, prefix)) = body.stmts.split_last() else { return; };
+            let Stmt::Return { value: Some(result), .. } = last else { return; };
+            let call = match prefix.first() {
+                None => result,
+                Some(Stmt::Let { init, mutable: false, .. }) => init,
+                _ => return,
+            };
             let ExprKind::Call { callee, args } = &call.kind else { return; };
             let ExprKind::Ident(name) = &callee.kind else { return; };
             let [arg] = args.as_slice() else { return; };
@@ -1170,7 +1178,8 @@ mod tests {
         let stock = ExecutorProfile::FreshSourceTypedDeadline;
         let project = checked(base.into(), stock).unwrap();
         let proof = crate::ir::CheckedTypedHelperCall::checked(&project).unwrap();
-        assert_eq!(proof.input, 9);
+        assert_eq!(proof.calls.len(), 1);
+        assert_eq!(proof.calls[0].input, crate::ir::CheckedHelperInput::Literal(9));
         assert_eq!(proof.helper.name, "helper");
         let main = &project.functions[&project.main_key().unwrap()];
         assert!(matches!(crate::ir::CheckedRootTasks::ordinary(&project, main),
@@ -1234,6 +1243,47 @@ mod tests {
         ] {
             assert!(checked(bad.clone(), stock).is_err(), "unexpectedly accepted: {bad}");
         }
+        for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
+            ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
+        { assert!(checked(src.into(), profile).is_err()); }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_helper_window_binds_original_prior_receipts_not_aliases() {
+        let src = r#"
+            async fn worker(n: int32) -> int32 { return n + 1; }
+            fn helper(n: int32) -> int32 {
+                let ticket: Task<int32> = Task.Launch(worker, n);
+                let seen = Task.JoinResult(ticket);
+                return match (seen) { Result.Ok(v) => v, Result.Err(e) => e };
+            }
+            fn main() -> int32 {
+                let first = helper(7);
+                let second = helper(first);
+                return second;
+            }
+        "#;
+        let profile = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(src.into(), profile).unwrap();
+        let proof = crate::ir::CheckedTypedHelperCall::checked(&project).unwrap();
+        let [first, second] = proof.calls.as_slice() else { panic!("missing checked helper window"); };
+        assert!(!std::ptr::eq(first.original, second.original));
+        assert_eq!(first.input, crate::ir::CheckedHelperInput::Literal(7));
+        assert_eq!(second.input, crate::ir::CheckedHelperInput::Retired(0));
+        let independent = checked(src.replace("helper(first)", "helper(14)"), profile).unwrap();
+        let proof = crate::ir::CheckedTypedHelperCall::checked(&independent).unwrap();
+        assert_eq!(proof.calls[1].input, crate::ir::CheckedHelperInput::Literal(14));
+        for invalid in [
+            src.replace("let second = helper(first);", "let alias = first; let second = helper(alias);"),
+            src.replace("let second = helper(first);", "var second = helper(first);"),
+            src.replace("let second = helper(first);", "if (true) { return first; } let second = helper(first);"),
+            src.replace("return second;", "return first;"),
+            src.replace("helper(first)", "helper(first + 1)"),
+            src.replace("let second = helper(first);", "let alias = helper; let second = alias(first);"),
+            src.replace("let seen = Task.JoinResult(ticket);", "let only = await ticket; return only;")
+                .replace("return match (seen) { Result.Ok(v) => v, Result.Err(e) => e };", ""),
+        ] { assert!(checked(invalid.clone(), profile).is_err(), "unexpectedly accepted: {invalid}"); }
         for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
             ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
         { assert!(checked(src.into(), profile).is_err()); }

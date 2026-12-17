@@ -3802,7 +3802,7 @@ impl<H: Host> Vm<H> {
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 if self.enter_stock_typed_helper(expr, target, name, &values)? {
                     let result = self.invoke_function(target, name, values, span, checked);
-                    let closed = self.leave_stock_typed_helper();
+                    let closed = self.leave_stock_typed_helper(result.as_ref().ok());
                     return result.and_then(|value| {
                         if closed { Ok(value) } else {
                             Err(RuntimeError::new(target, span, "typed task helper returned with incomplete custody")

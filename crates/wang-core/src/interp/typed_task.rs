@@ -2,7 +2,7 @@
 //! process-wide handle carries the observer. Worker VMs only get load access.
 use super::*;
 use crate::builtins::typed_result::{has_root_role, Observer, RootThread};
-use crate::ir::{CheckedHelperPlan, CheckedOwnerAction, CheckedRootTasks, CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch, TypedTaskKind};
+use crate::ir::{CheckedHelperInput, CheckedHelperPlan, CheckedOwnerAction, CheckedRootTasks, CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch, TypedTaskKind};
 use crate::scheduler::{OwnedScheduler, OwnedTypedText, SchedulerBinding};
 use std::time::{Duration, Instant};
 use super::root_cli_bridge::checked_deadline::CloseOwner;
@@ -41,6 +41,21 @@ enum Phase {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HelperPhase { Ready, Active, Spent }
+
+enum HelperTemplate {
+    Plain(Sites),
+    Recoverable(std::collections::VecDeque<OwnerAction>),
+}
+
+struct HelperWindow {
+    phase: HelperPhase,
+    root: RootThread,
+    target: usize,
+    calls: Vec<(usize, CheckedHelperInput)>,
+    // Write once per original call, only after its exact owner plan closes.
+    retired: Vec<i32>,
+    template: HelperTemplate,
+}
 
 #[cfg(test)]
 thread_local! {
@@ -136,7 +151,7 @@ pub(super) struct Grant {
     ranges: Vec<ActiveRange>,
     turn_fuel: u32,
     serial_scheduler: Option<u64>,
-    helper: Option<(HelperPhase, RootThread)>,
+    helper: Option<HelperWindow>,
     phase: Phase,
     deadline: Option<DeadlineRunState>,
 }
@@ -149,6 +164,9 @@ impl Grant {
     pub(super) fn is_leaf(&self) -> bool { matches!(self.phase, Phase::Leaf) }
 
     pub(super) fn consumed(&self) -> bool {
+        if self.helper.as_ref().is_some_and(|window|
+            window.phase != HelperPhase::Spent || window.retired.len() != window.calls.len())
+        { return false; }
         match &self.phase {
             Phase::Consumed => self.ranges.is_empty(),
             Phase::Group { step, slots } =>
@@ -216,14 +234,18 @@ impl Grant {
                 (Some(Sites::new(first, owner)), true, None)
             }
             CheckedRootTasks::Helper(call) => {
-                let helper = Some((HelperPhase::Ready, owner));
-                match call.plan {
-                    CheckedHelperPlan::Plain(site) => (Some(Sites::new(&site, owner)), false, helper),
-                    CheckedHelperPlan::Recoverable(plan) => {
-                        actions = Some(OwnerAction::bind(plan, owner));
-                        (None, true, helper)
-                    }
-                }
+                let template = match call.plan {
+                    CheckedHelperPlan::Plain(site) => HelperTemplate::Plain(Sites::new(&site, owner)),
+                    CheckedHelperPlan::Recoverable(plan) =>
+                        HelperTemplate::Recoverable(OwnerAction::bind(plan, owner)),
+                };
+                let serial = matches!(&template, HelperTemplate::Recoverable(_));
+                let target = call.helper as *const FnDef as usize;
+                let calls: Vec<_> = call.calls.into_iter()
+                    .map(|site| (site.original as *const Expr as usize, site.input)).collect();
+                phase = Phase::Consumed; // An inactive template owns no observation.
+                (None, serial, Some(HelperWindow { phase: HelperPhase::Ready, root: owner,
+                    target, retired: Vec::with_capacity(calls.len()), calls, template }))
             }
             CheckedRootTasks::Join([yes, no]) => {
                 let mut sites = Sites::new(&yes, owner);
@@ -361,36 +383,72 @@ impl<H: Host> Vm<H> {
         &mut self, call: &Expr, module: usize, name: &str, values: &[Value],
     ) -> Result<bool, RuntimeError> {
         let Some(grant) = &mut self.typed_task else { return Ok(false); };
-        let Some((phase, root)) = grant.helper else { return Ok(false); };
+        let Some(window) = &grant.helper else { return Ok(false); };
         let fail = || RuntimeError::new(module, call.span, "invalid stock typed helper call")
             .with_code("E_TYPED_TASK_OWNER");
         let project = self.project.as_ref().ok_or_else(fail)?;
-        let helper = project.typed_helper_key().and_then(|key| project.functions.get(key)).ok_or_else(fail)?;
         let target = project.functions.get(&format!("m{module}::{name}"));
-        // Ordinary checked callees do not borrow the grant. The nominated
-        // target, however, may only be invoked through this exact root site.
-        if !target.is_some_and(|f| std::ptr::eq(f, helper)) { return Ok(false); }
-        if phase != HelperPhase::Ready || !grant.matches(project) || self.call_depth != 1
-            || self.publication_phase != PublicationPhase::OneShotMain || self.scheduler.is_some()
-            || !root.is_current() || self.in_worker || self.current_task.is_some() || self.cancel_flag.is_some()
+        if !target.is_some_and(|f| f as *const FnDef as usize == window.target) { return Ok(false); }
+        let valid_scheduler = match (window.retired.len(), grant.serial_scheduler, &self.scheduler) {
+            (0, None, None) => true,
+            (1.., Some(id), Some(binding @ SchedulerBinding::Owned(_))) => binding.queue().identity() == id,
+            _ => false,
+        };
+        if window.phase != HelperPhase::Ready || !grant.matches(project) || self.call_depth != 1
+            || self.publication_phase != PublicationPhase::OneShotMain || !valid_scheduler
+            || !window.root.is_current() || self.in_worker || self.current_task.is_some() || self.cancel_flag.is_some()
             || !self.ordinary_owner.as_ref().is_some_and(|o| o.is_fresh_global_free_entry())
+            || !matches!(grant.phase, Phase::Consumed) || grant.sites.is_some()
+            || grant.actions.is_some() || !grant.ranges.is_empty() || !grant.remaining.is_empty()
         { return Err(fail()); }
-        let proof = crate::ir::CheckedTypedHelperCall::checked(project).ok_or_else(fail)?;
-        if !std::ptr::eq(proof.call, call) || !std::ptr::eq(proof.helper, helper)
-            || !matches!(values, [Value::Int(bits)] if *bits == i64::from(proof.input))
+        let &(original, input) = window.calls.get(window.retired.len()).ok_or_else(fail)?;
+        let expected = match input {
+            CheckedHelperInput::Literal(bits) => bits,
+            CheckedHelperInput::Retired(slot) => *window.retired.get(slot).ok_or_else(fail)?,
+        };
+        if original != call as *const Expr as usize
+            || !matches!(values, [Value::Int(bits)] if *bits == i64::from(expected))
         { return Err(fail()); }
-        grant.helper = Some((HelperPhase::Active, root));
+        let window = grant.helper.as_mut().ok_or_else(fail)?;
+        window.phase = HelperPhase::Active;
+        match &window.template {
+            HelperTemplate::Plain(site) => {
+                grant.sites = Some(site.clone());
+                grant.phase = Phase::Ready;
+            }
+            HelperTemplate::Recoverable(actions) => {
+                // Copy only the immutable lexical plan, never a live ticket,
+                // observer, worker receipt or selected branch state.
+                grant.actions = Some(actions.clone());
+                grant.next_owner_action();
+            }
+        }
         Ok(true)
     }
 
-    pub(super) fn leave_stock_typed_helper(&mut self) -> bool {
+    pub(super) fn leave_stock_typed_helper(&mut self, returned: Option<&Value>) -> bool {
         let Some(grant) = &mut self.typed_task else { return false; };
-        let Some((HelperPhase::Active, root)) = grant.helper else { return false; };
-        grant.helper = Some((HelperPhase::Spent, root));
-        // Hard-error exits deliberately keep outstanding observers in the
-        // grant so the original root can drain or report physical debt.
-        root.is_current() && grant.consumed() && grant.remaining.is_empty()
-            && grant.actions.as_ref().is_none_or(|rows| rows.is_empty())
+        let Some(window) = &mut grant.helper else { return false; };
+        if window.phase != HelperPhase::Active { return false; }
+        window.phase = HelperPhase::Spent;
+        // Hard exits keep the current task state and cannot advance the
+        // window. The original root alone drains or reports physical debt.
+        let Some(Value::Int(bits)) = returned else { return false; };
+        let Ok(result) = i32::try_from(*bits) else { return false; };
+        let Some(binding @ SchedulerBinding::Owned(_)) = &self.scheduler else { return false; };
+        let id = binding.queue().identity();
+        if !window.root.is_current() || !matches!(grant.phase, Phase::Consumed)
+            || !grant.ranges.is_empty() || !grant.remaining.is_empty()
+            || grant.actions.as_ref().is_some_and(|rows| !rows.is_empty())
+            || grant.serial_scheduler.is_some_and(|old| old != id)
+            || window.retired.len() >= window.calls.len()
+        { return false; }
+        grant.serial_scheduler = Some(id);
+        grant.sites = None;
+        grant.actions = None;
+        window.retired.push(result);
+        if window.retired.len() < window.calls.len() { window.phase = HelperPhase::Ready; }
+        true
     }
 
     pub(super) fn select_typed_owner_arm(
@@ -405,8 +463,8 @@ impl<H: Host> Vm<H> {
         let fail = || RuntimeError::new(module, condition.span, "invalid typed owner branch")
             .with_code("E_TYPED_TASK_OWNER");
         let program = self.project.as_ref().ok_or_else(fail)?;
-        let owner_frame = matches!((grant.helper, self.call_depth),
-            (None, 1) | (Some((HelperPhase::Active, _)), 2));
+        let owner_frame = matches!((grant.helper.as_ref().map(|window| window.phase), self.call_depth),
+            (None, 1) | (Some(HelperPhase::Active), 2));
         if *original != condition as *const Expr as usize || !root.is_current()
             || grant.sites.is_some() || !matches!(grant.phase, Phase::Ready)
             || module != program.entry || !owner_frame || self.in_worker
@@ -601,8 +659,8 @@ impl<H: Host> Vm<H> {
         let state = || fail("E_TYPED_TASK_STATE");
         let admission = || fail("E_TYPED_TASK_ADMISSION");
         let program = self.project.clone().ok_or_else(state)?;
-        let correct_depth = matches!((grant.helper, self.call_depth),
-            (None, 1) | (Some((HelperPhase::Active, _)), 2));
+        let correct_depth = matches!((grant.helper.as_ref().map(|window| window.phase), self.call_depth),
+            (None, 1) | (Some(HelperPhase::Active), 2));
         if !grant.matches(&program) || module != program.entry || !correct_depth
             || self.publication_phase != PublicationPhase::OneShotMain || !root_thread.is_current()
             || self.in_worker || self.current_task.is_some() || self.cancel_flag.is_some()

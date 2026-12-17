@@ -37,6 +37,7 @@ struct Builder {
     scopes: Vec<HashMap<String, Option<usize>>>,
     // Named types do not occupy the module's value namespace.
     module_types: HashMap<String, usize>,
+    local_generic_classes: HashSet<String>,
     type_parameters: Vec<HashMap<String, usize>>,
     import_aliases: HashSet<String>,
     inferred_global_receivers: HashMap<usize, (usize, String)>,
@@ -168,6 +169,9 @@ impl Index {
                 )?,
                 Item::Global(g) => b.declare(&g.name, "global", g.span, ty(&g.ty), None)?,
                 Item::Struct(c) => {
+                    if !c.is_value && !c.type_params.is_empty() {
+                        b.local_generic_classes.insert(c.name.clone());
+                    }
                     b.declare(&c.name, "class", c.span, Some(c.name.clone()), None)?;
                     for f in &c.fields {
                         b.declare(
@@ -710,7 +714,13 @@ impl Builder {
                     }
                 }
                 let owner = self.expr(base)?;
-                return self.reference(&format!("{owner}.{name}"), pos);
+                // An annotated local retains its instantiated type for inference,
+                // but members are declared on the local generic template. Do not
+                // erase a qualifier or guess a template from an imported type.
+                let member_owner = owner.split_once('<')
+                    .filter(|(head, _)| self.local_generic_classes.contains(*head))
+                    .map_or(owner.as_str(), |(head, _)| head);
+                return self.reference(&format!("{member_owner}.{name}"), pos);
             }
             ExprKind::StructLit {
                 module,
@@ -1435,6 +1445,44 @@ fn outside(value: Item) -> Item {
                 assert!(index.query(at, Some("Other")).is_err(), "not a renameable value");
             }
         }
+    }
+
+    #[test]
+    fn annotated_generic_class_receivers_keep_local_method_navigation() {
+        let source = concat!(
+            "\u{feff}// \u{6c6a}\u{1f43e}\r\n",
+            "import \"peer.wang\" as peer;\r\n",
+            "class Cell<T> { readonly coordinate: T; fn Read() -> T { return self.coordinate; } }\r\n",
+            "fn main() {\r\n",
+            "    let seed: int32 = 7;\r\n",
+            "    let local = new Cell { coordinate: seed };\r\n",
+            "    let proven: Cell<int32> = local;\r\n",
+            "    Io.Println(proven.Read());\r\n",
+            "    let remote = new peer.Cell { coordinate: seed };\r\n",
+            "    let qualified: peer.Cell<int32> = remote;\r\n",
+            "    Io.Println(qualified.Read());\r\n",
+            "}\r\n",
+        );
+        let peer = "pub class Cell<T> { readonly coordinate: T; pub fn Read() -> T { return self.coordinate; } }";
+        let checked = crate::driver::build_sources("main.wang", &[
+            ("main.wang".into(), source.into()), ("peer.wang".into(), peer.into()),
+        ]).expect("both readonly local annotations and getter calls must check");
+        let methods: Vec<_> = checked.resolutions.iter().filter_map(|resolution| match resolution {
+            crate::checker::Res::UserMethod { owner, key } if key.ends_with("::Read") => Some(owner),
+            _ => None,
+        }).collect();
+        assert_eq!(methods.len(), 2);
+        assert_ne!(methods[0], methods[1]);
+
+        let index = Index::new(source).unwrap();
+        let at = occurrences(source, "Read");
+        assert_eq!(at.len(), 3);
+        for offset in [at[0], at[1]] {
+            let symbol = index.query(offset, None).unwrap();
+            assert_eq!(symbol.kind, "method");
+            assert_eq!(symbol.offsets, [at[0], at[1]]);
+        }
+        assert!(index.query(at[2], None).is_err(), "qualified class belongs to another document");
     }
 
     #[test]

@@ -90,7 +90,7 @@ pub use typed_scalar_continuation::{
 };
 pub(crate) use task_result::stock_record_fields;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-pub(crate) use task_result::{CheckedHelperPlan, CheckedTypedHelperCall};
+pub(crate) use task_result::{CheckedHelperInput, CheckedHelperPlan, CheckedTypedHelperCall};
 pub use task_result::{CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch, TypedTaskCapture, TypedTaskKind, TypedTaskValueLayout};
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) use task_result::{AuthoredLeafRejection, CheckedOwnerAction, CheckedRootTasks, CheckedTypedDeadline, STOCK_TYPED_RECORD_KEY_BYTES, STOCK_TYPED_TEXT_BYTES};

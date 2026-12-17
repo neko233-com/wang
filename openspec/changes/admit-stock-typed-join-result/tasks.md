@@ -14,5 +14,6 @@
 - [x] Freeze actual typed worker exit evidence before legacy cancellation sampling; add the failed-body / request / cancelled-publication race control.
 - [x] Share one nominal signed result shape across checked type, worker proof, retired observation and existing inline codec; add int64 endpoints, callee flow, type/owner and carrier refusal controls.
 - [x] Reuse the closed owner proof for a single exact private helper; author selected, skipped, hard and alias/refusal controls.
+- [x] Bind a recoverable helper's checked activation window to exact call sites and retired scalar dependencies on the same scheduler; add independent, dependent and early hard-failure fixtures.
 - [ ] Run the selected Windows stock source and admission tests when the aggregate source closes.
 - [ ] Confirm unchanged archive/native/existing executor denial during grouped acceptance. Do not mark C02 complete on this slice.

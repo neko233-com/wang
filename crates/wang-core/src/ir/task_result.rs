@@ -290,11 +290,23 @@ pub(crate) enum CheckedHelperPlan<'p> {
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CheckedHelperInput {
+    Literal(i32),
+    Retired(usize),
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) struct CheckedHelperInvocation<'p> {
+    pub(crate) original: &'p Expr,
+    pub(crate) input: CheckedHelperInput,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) struct CheckedTypedHelperCall<'p> {
     pub(crate) plan: CheckedHelperPlan<'p>,
     pub(crate) helper: &'p FnDef,
-    pub(crate) call: &'p Expr,
-    pub(crate) input: i32,
+    pub(crate) calls: Vec<CheckedHelperInvocation<'p>>,
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -313,32 +325,17 @@ impl<'p> CheckedTypedHelperCall<'p> {
             || std::ptr::eq(main, helper) { return None; }
         let [(parameter, ty)] = helper.params.as_slice() else { return None; };
         if ty != &int { return None; }
-        let main_body = executable_body(project, main).ok()??;
-        let [return_main] = main_body.instructions.as_ref() else { return None; };
-        let Statement::Return(Some(source_call)) = &return_main.op else { return None; };
-        let ExprKind::Call { callee, .. } = &source_call.kind else { return None; };
-        if !matches!(&callee.kind, ExprKind::Ident(name) if name == &helper.name)
-            || project.types.get(source_call.id as usize) != Some(&int)
-        { return None; }
-        let call = Call::lower(source_call, project.resolutions.get(source_call.id as usize)?)?;
-        let (CallTarget::Function { module, name, is_extern: false }, [input]) =
-            (call.target, call.arguments()) else { return None; };
-        if module != helper.module || name != helper.name
-            || project.types.get(input.id as usize) != Some(&int)
-            || !matches!(project.resolutions.get(input.id as usize), Some(Res::None))
-        { return None; }
-        let ExprKind::Int(bits) = &input.kind else { return None; };
-        let input = i32::try_from(*bits).ok()?;
+        let calls = Self::checked_window(project, main, helper, &int)?;
 
         if project.has_stock_typed_observation() {
             let actions = CheckedRootTasks::recoverable_plan(project, helper)?;
             if !actions.iter().all(|a| a.matches_leaves(&|site|
                 site.matches_generation(project) && leaf(project, site.worker(), site.launch().result)))
             { return None; }
-            return Some(Self { plan: CheckedHelperPlan::Recoverable(actions), helper, call: source_call, input });
+            return Some(Self { plan: CheckedHelperPlan::Recoverable(actions), helper, calls });
         }
         // Preserve the earlier non-recoverable helper's exact shape.
-        if project.typed_task_pairs().count() != 1 { return None; }
+        if calls.len() != 1 || project.typed_task_pairs().count() != 1 { return None; }
         let helper_body = executable_body(project, helper).ok()??;
         let [start, observe, ret] = helper_body.instructions.as_ref() else { return None; };
         let Statement::Bind { init: launch, .. } = &start.op else { return None; };
@@ -354,7 +351,59 @@ impl<'p> CheckedTypedHelperCall<'p> {
             || !local(handoff.capture(), parameter) || !local(result, observed)
             || !leaf(project, handoff.worker(), TypedTaskKind::Int32)
         { return None; }
-        Some(Self { plan: CheckedHelperPlan::Plain(handoff), helper, call: source_call, input })
+        Some(Self { plan: CheckedHelperPlan::Plain(handoff), helper, calls })
+    }
+
+    fn checked_window(
+        project: &'p CheckedProject, main: &'p FnDef, helper: &'p FnDef, int: &Type,
+    ) -> Option<Vec<CheckedHelperInvocation<'p>>> {
+        const MAX_CALLS: usize = 8;
+        let main_body = executable_body(project, main).ok()??;
+        let (last, prefix) = main_body.instructions.split_last()?;
+        let Statement::Return(Some(returned)) = &last.op else { return None; };
+        let checked_local = |expr: &Expr| project.types.get(expr.id as usize) == Some(int)
+            && matches!(project.resolutions.get(expr.id as usize), Some(Res::None));
+        let recognize = |source: &'p Expr, prior: &[&str]| {
+            let ExprKind::Call { callee, .. } = &source.kind else { return None; };
+            if !matches!(&callee.kind, ExprKind::Ident(name) if name == &helper.name)
+                || project.types.get(source.id as usize) != Some(int)
+            { return None; }
+            let call = Call::lower(source, project.resolutions.get(source.id as usize)?)?;
+            let (CallTarget::Function { module, name, is_extern: false }, [input]) =
+                (call.target, call.arguments()) else { return None; };
+            let target = project.functions.get(&format!("m{module}::{name}"))?;
+            if !std::ptr::eq(target, helper) || !checked_local(input) { return None; }
+            let input = match &input.kind {
+                ExprKind::Int(bits) => CheckedHelperInput::Literal(i32::try_from(*bits).ok()?),
+                ExprKind::Ident(name) => CheckedHelperInput::Retired(prior.iter().position(|seen| *seen == name.as_str())?),
+                _ => return None,
+            };
+            Some(CheckedHelperInvocation { original: source, input })
+        };
+        if prefix.is_empty() { return Some(vec![recognize(returned, &[])?]); }
+        if !project.has_stock_typed_observation() || !(2..=MAX_CALLS).contains(&prefix.len()) {
+            return None;
+        }
+        // Lowering removes mutability. Pair with the original checked lexical
+        // declaration as well: no writes, alias bindings, branches, or nested
+        // expressions can name or replace a retired result in this window.
+        let (_, source_prefix) = main.body.as_ref()?.stmts.split_last()?;
+        if prefix.len() != source_prefix.len() { return None; }
+        let mut calls = Vec::with_capacity(prefix.len());
+        let mut prior = Vec::with_capacity(prefix.len());
+        for (stmt, source) in prefix.iter().zip(source_prefix) {
+            let Statement::Bind { name, init } = &stmt.op else { return None; };
+            let Stmt::Let { name: written, init: original, mutable: false, .. } = source else { return None; };
+            if written != name || original.id != init.id || prior.contains(&name.as_str())
+                || calls.iter().any(|item: &CheckedHelperInvocation<'_>| item.original.id == init.id)
+            { return None; }
+            calls.push(recognize(init, &prior)?);
+            prior.push(name.as_str());
+        }
+        if !checked_local(returned)
+            || !matches!(&returned.kind, ExprKind::Ident(name) if Some(name.as_str()) == prior.last().copied())
+        { return None; }
+        Some(calls)
     }
 }
 

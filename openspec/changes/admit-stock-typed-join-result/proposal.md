@@ -4,7 +4,7 @@ Typed await and legacy Boolean Join have deliberately different contracts. A pro
 
 ## Scope
 
-Add `Task.JoinResult(ticket)` only to the stock Windows x64 MSVC one-shot **source VM** path, with its original root, ownership ledger and retirement terminal. No new flag or portable ABI. Do not enable it for archived or native programs, hosted/embed APIs, reopened checked projects, alternate executors, unproved or repeated helper calls, overlapping groups, branches with live parent tickets, or other task kinds. Existing typed await and Boolean Join are unchanged.
+Add `Task.JoinResult(ticket)` only to the stock Windows x64 MSVC one-shot **source VM** path, with its original root, ownership ledger and retirement terminal. No new flag or portable ABI. Do not enable it for archived or native programs, hosted/embed APIs, reopened checked projects, alternate executors, unproved helper call sites, overlapping groups, branches with live parent tickets, or other task kinds. Existing typed await and Boolean Join are unchanged.
 
 ## Fixed signed recovery carriers
 
@@ -12,7 +12,7 @@ The same source-only checked plan admits `Task<int32>` as `Result<int32, int32>`
 
 ## Exact private call owner
 
-A single direct main return call can borrow the existing checked owner plan in a private synchronous Int32 helper. The same lowered body proof covers serial pairs and idle branches inside that helper. Repeated/aliased owner calls, helper-local range replay and any escape of the original observer remain unsupported. Ordinary value callees receive no task authority. The original fresh source root still owns terminal retirement on normal and hard exits.
+A direct main return call or a bounded straight-line window of original immutable call bindings can borrow the existing checked owner plan in one private synchronous Int32 helper. The same lowered body proof covers serial pairs and idle branches inside that helper. A repeated activation after retirement borrows a fresh plan on the same scheduler and can read exact prior call results. Arbitrary or aliased owner calls, recursion, separate helper declarations, helper-local range replay and observer escape remain unsupported. Ordinary value callees receive no task authority. The original fresh source root still owns terminal retirement on normal and hard exits.
 
 ## Exact owned cancellation
 
