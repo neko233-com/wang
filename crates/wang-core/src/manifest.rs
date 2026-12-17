@@ -427,6 +427,10 @@ fn configure_named_git(command: &mut Command) {
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .arg("-c").arg("core.hooksPath=/dev/null")
         .arg("-c").arg("core.fsmonitor=false");
+    // Git for Windows can exceed MAX_PATH in transient pack filenames
+    // inside the full selector-v2 cache slot. Keep the override per process.
+    #[cfg(windows)]
+    command.args(["-c", "core.longpaths=true"]);
 }
 
 /// Resolve one dependency to a package root, cloning public git tags into the
