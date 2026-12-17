@@ -1,7 +1,8 @@
 //! First real module code partition: one checked, non-entry Win64 scalar
-//! export in its own COFF object. No root, relocation, data, disk or cache.
-//! The consumer is still separate; nothing selects this in stock builds.
-use super::{fragments::Fragment, module_plan::{Hash, ModuleKey, ModuleSnapshot}};
+//! export in its own COFF object. No root, relocation or data.
+//! The optional partition cache does not select this route in stock builds.
+use super::{fragments::{self, Fragment}, module_bank::{self, PartitionRow},
+    module_plan::{Hash, ModuleKey, ModuleSnapshot}, Store};
 use crate::{
     is_win64_msvc, signature_for, AbiParam, AotCompiler, CallConv, Context,
     FnState, FunctionBuilder, FunctionBuilderContext, Linkage, Module, Signature,
@@ -14,10 +15,11 @@ use wang_core::{driver::CheckedNativeSource, ir::{checked_scalar_register_graph,
 
 const UNSUPPORTED: &str = "module emission requires one independent checked Win64 scalar export";
 const SHAPE: &str = "module emission did not produce one exact closed AMD64 COFF code object";
-const MAX_OBJECT: usize = 64 * 1024;
+pub(super) const MAX_OBJECT: usize = 64 * 1024;
 
-/// Binds a real object to this invocation. Neither reading its bytes nor an
-/// equal digest grants a second invocation authority to link cached objects.
+/// Binds a real object to the current invocation. A reused object first needs
+/// authenticated exact context plus a fresh checked signature, recipe and COFF
+/// shape; raw bytes or an equal digest alone do not grant linkage.
 pub(crate) struct EmittedScalarOwner<'a> {
     origin: &'a CheckedNativeSource,
     owner: ModuleKey,
@@ -42,6 +44,14 @@ impl EmittedScalarOwner<'_> {
 pub(crate) fn emit_plain_owner<'a>(
     origin: &'a CheckedNativeSource, owner: &ModuleKey,
 ) -> Result<EmittedScalarOwner<'a>, String> {
+    emit_or_reuse_plain_owner(origin, owner, None).map(|(owner, _)| owner)
+}
+
+/// Optional authenticated store; still requires fresh check and verified CLIF.
+/// The outcome only counts this owner, never indicates a skipped root or link.
+pub(crate) fn emit_or_reuse_plain_owner<'a>(
+    origin: &'a CheckedNativeSource, owner: &ModuleKey, store: Option<&dyn Store>,
+) -> Result<(EmittedScalarOwner<'a>, bool), String> {
     if !is_win64_msvc(&Triple::host()) { return Err(UNSUPPORTED.into()); }
     let snapshot = ModuleSnapshot::capture(origin).ok_or(UNSUPPORTED)?;
     let record = snapshot.records().get(owner).ok_or(UNSUPPORTED)?;
@@ -112,6 +122,29 @@ pub(crate) fn emit_plain_owner<'a>(
     }
     cranelift_codegen::verify_function(&cx.func, compiler.module.isa())
         .map_err(|_| "selected module CLIF did not verify")?;
+    // Only the existing fixed-RBP i64 recipe family is cacheable. Other
+    // supported scalar owners retain the original fresh emission path.
+    let cache = store.and_then(|store| {
+        if function.ret != Type::Int(wang_core::types::IntTy::I64)
+            || function.params.iter().any(|(_, ty)| *ty != function.ret)
+            || compiler.root_plan.is_some()
+            || !super::admitted(origin, build, &compiler, false)
+        { return None; }
+        let recipe = fragments::recipe(&cx.func)?;
+        let key = module_bank::key(store, origin, &compiler, &symbol,
+            &record.implementation, &record.exported_interface, &recipe);
+        Some((store, key))
+    });
+    let witness = |object| EmittedScalarOwner {
+        origin, owner: owner.clone(), function: function.name.clone(), symbol: symbol.clone(),
+        signature: signature.clone(), implementation: record.implementation,
+        exported_interface: record.exported_interface, object,
+    };
+    if let Some(row) = cache.as_ref().and_then(|(store, key)| store.load_partition(key)) {
+        if require_exact_object(&row.object, &symbol, &row.frame).is_some() {
+            return Ok((witness(row.object), true));
+        }
+    }
     compiler.module.define_function(slot, &mut cx)
         .map_err(|e| format!("cannot emit checked module function: {e}"))?;
     // This is the same actual backend frame/reloc proof used by the existing
@@ -119,10 +152,12 @@ pub(crate) fn emit_plain_owner<'a>(
     let frame = Fragment::from_backend(&cx).ok_or(SHAPE)?;
     let object = compiler.module.finish().emit().map_err(|e| format!("cannot emit checked module COFF: {e}"))?;
     require_exact_object(&object, &symbol, &frame).ok_or(SHAPE)?;
-    Ok(EmittedScalarOwner {
-        origin, owner: owner.clone(), function: function.name.clone(), symbol, signature,
-        implementation: record.implementation, exported_interface: record.exported_interface, object,
-    })
+    if let Some((store, key)) = cache {
+        let row = PartitionRow { object, frame };
+        store.save_partition(&key, &row);
+        return Ok((witness(row.object), false));
+    }
+    Ok((witness(object), false))
 }
 
 fn require_exact_object(bytes: &[u8], expected: &str, native: &Fragment) -> Option<()> {

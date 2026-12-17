@@ -34,6 +34,13 @@ fn sane(alignment: u16, code: &[u8]) -> bool {
 }
 
 impl Fragment {
+    // Only consume persisted code after the private cache has authenticated
+    // its exact context. This checks shape, not code provenance.
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn from_partition_row(alignment: u16, code: &[u8]) -> Option<Self> {
+        sane(alignment, code).then(|| Self { alignment, code: code.to_vec() })
+    }
+
     pub(crate) fn from_backend(context: &cranelift_codegen::Context) -> Option<Self> {
         let compiled = context.compiled_code()?;
         let buffer = &compiled.buffer;
@@ -125,7 +132,7 @@ impl<'a> Bank<'a> {
 // Neither displayed CLIF nor per-generation entity numbers are a proof.
 // Normalize exact plain ABI and the defined SSA operands in one bounded
 // block. All other code shapes still go through normal backend emission.
-fn recipe(func: &Function) -> Option<Vec<u8>> {
+pub(super) fn recipe(func: &Function) -> Option<Vec<u8>> {
     let sig = &func.signature;
     let param = AbiParam::new(types::I64);
     if sig.call_conv != CallConv::WindowsFastcall || sig.returns.as_slice() != [param]

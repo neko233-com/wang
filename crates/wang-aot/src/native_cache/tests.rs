@@ -70,6 +70,8 @@ impl Drop for Fixture {
             for way in 0..WAYS {
                 let _ = fs::remove_file(entry_path(&self.0, bucket, way));
                 let _ = fs::remove_file(leaf_path(&self.0, bucket, way));
+                #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+                let _ = fs::remove_file(partition_path(&self.0, bucket, way));
             }
             for index in 0..STAGES_PER_BUCKET { let _ = fs::remove_file(stage_path(&self.0, bucket, index)); }
             let _ = fs::remove_file(lease_path(&self.0, bucket));
@@ -83,6 +85,58 @@ impl Drop for Fixture {
         let _ = fs::remove_dir(self.0.join("vendor"));
         let _ = fs::remove_dir(&self.0);
     }
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn plain_module_partition_reuses_exact_owner_across_root_edit() {
+    use super::module_emit::{emit_or_reuse_plain_owner, emit_plain_owner};
+    use super::module_plan::{ModuleKey, ModuleSnapshot};
+
+    let fixture = Fixture::new();
+    let entry = fixture.0.join("main.wang");
+    fixture.write("wang.toml", "[package]\nname='partition'\nentry='main.wang'\n");
+    fixture.write("value.wang", "pub fn Answer(x: int64) -> int64 { return x + 5; }");
+    let write_root = |arg: i64| fixture.write("main.wang",
+        &format!("import \"value.wang\" as value; fn main() -> int64 {{ return value.Answer({arg}); }}"));
+    let owner = |origin: &CheckedNativeSource| -> ModuleKey {
+        let program = &origin.build().program;
+        let module = program.modules.iter().find(|m| m.id != program.entry).unwrap();
+        ModuleSnapshot::capture(origin).unwrap().records().keys()
+            .find(|key| key.identifies(&module.package_root, &module.source.path)).unwrap().clone()
+    };
+    write_root(37);
+    let a = build_native_source(&entry, None).unwrap();
+    let writer = fixture.store(57, 37);
+    let (first, reused) = emit_or_reuse_plain_owner(&a, &owner(&a), Some(&writer)).unwrap();
+    assert!(!reused);
+
+    write_root(38);
+    let b = build_native_source(&entry, None).unwrap();
+    assert_ne!(a.fingerprint(), b.fingerprint());
+    let reader = fixture.store(57, 37);
+    let (hit, reused) = emit_or_reuse_plain_owner(&b, &owner(&b), Some(&reader)).unwrap();
+    assert!(reused && hit.belongs_to(&b) && !hit.belongs_to(&a));
+    assert_eq!(first.object(), hit.object());
+    let fresh = emit_plain_owner(&b, &owner(&b)).unwrap();
+    assert_eq!(fresh.object(), hit.object());
+
+    let rows: Vec<_> = (0..BUCKETS).flat_map(|b| (0..WAYS).map(move |w| (b, w)))
+        .map(|(b, w)| partition_path(&fixture.0, b, w)).filter(|path| path.exists()).collect();
+    let [row] = rows.as_slice() else { panic!("expected one bounded partition row") };
+    let mut bytes = fs::read(row).unwrap();
+    assert!(!bytes.is_empty() && bytes.len() <= module_bank::MAX_BLOB);
+    bytes[0] ^= 1;
+    fs::write(row, bytes).unwrap();
+    let (recomputed, reused) = emit_or_reuse_plain_owner(&b, &owner(&b), Some(&reader)).unwrap();
+    assert!(!reused);
+    assert_eq!(recomputed.object(), fresh.object());
+
+    fixture.write("value.wang", "pub fn Answer(x: int64) -> int64 { return x + 6; }");
+    let c = build_native_source(&entry, None).unwrap();
+    let (changed, reused) = emit_or_reuse_plain_owner(&c, &owner(&c), Some(&reader)).unwrap();
+    assert!(!reused);
+    assert_ne!(changed.object(), first.object());
 }
 
 fn plan<'a>(origin: &'a CheckedNativeSource, fast: bool) -> AotCompiler<'a> {

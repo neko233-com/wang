@@ -19,6 +19,9 @@ pub(super) mod module_plan;
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 #[allow(dead_code)]
 pub(super) mod module_emit;
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[allow(dead_code)]
+pub(super) mod module_bank;
 
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 #[allow(dead_code)]
@@ -74,6 +77,10 @@ pub(super) trait Store {
     fn save(&self, key: &EntryKey, object: &[u8], metadata: &MetadataEvidence);
     fn load_leaves(&self, key: &EntryKey) -> fragments::Rows { let _ = key; Default::default() }
     fn save_leaves(&self, key: &EntryKey, rows: &fragments::Rows) { let _ = (key, rows); }
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    fn load_partition(&self, _: &EntryKey) -> Option<module_bank::PartitionRow> { None }
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    fn save_partition(&self, _: &EntryKey, _: &module_bank::PartitionRow) {}
 }
 
 pub(super) fn store(cache: &NativeObjectCache) -> &dyn Store {
@@ -403,6 +410,31 @@ impl<P: Protector> Store for FilesystemStore<P> {
         drop(lease);
     }
 
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    fn load_partition(&self, key: &EntryKey) -> Option<module_bank::PartitionRow> {
+        let bucket = bucket(&key.scope);
+        (0..WAYS).find_map(|way| self.read_partition(&partition_path(&self.directory, bucket, way))
+            .1.and_then(|(found, row)| (&found == key).then_some(row)))
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    fn save_partition(&self, key: &EntryKey, row: &module_bank::PartitionRow) {
+        let Some(data) = module_bank::encode(key, row) else { return; };
+        let Some(blob) = self.protector.protect(&data) else { return; };
+        if blob.len() > module_bank::MAX_BLOB { return; }
+        let bucket = bucket(&key.scope);
+        let Ok(lease) = open_options(false).read(true).write(true).create(true).truncate(false)
+            .open(lease_path(&self.directory, bucket)) else { return; };
+        let Ok(meta) = lease.metadata() else { return; };
+        if !meta.is_file() || meta.len() != 0 || is_reparse(&meta) || lease.try_lock().is_err() {
+            return;
+        }
+        if let Some(way) = choose_way(&key.scope, |way| self.read_partition(&partition_path(&self.directory, bucket, way)).0) {
+            let target = partition_path(&self.directory, bucket, way);
+            let _ = publish(&self.directory, bucket, &target, &blob);
+        }
+    }
+
     fn load_leaves(&self, key: &EntryKey) -> fragments::Rows {
         let bucket = bucket(&key.scope);
         (0..WAYS).find_map(|way| {
@@ -427,6 +459,27 @@ impl<P: Protector> Store for FilesystemStore<P> {
         if let Some(way) = choose_way(&key.scope, |way| self.read_leaf_bank(&leaf_path(&self.directory, bucket, way)).0) {
             let target = leaf_path(&self.directory, bucket, way);
             let _ = publish(&self.directory, bucket, &target, &blob);
+        }
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+fn partition_path(directory: &Path, bucket: usize, way: usize) -> PathBuf {
+    directory.join(format!("scalar-partition-v1-{bucket}-{way}"))
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+impl<P: Protector> FilesystemStore<P> {
+    fn read_partition(&self, path: &Path) -> (Placement, Option<(EntryKey, module_bank::PartitionRow)>) {
+        match read_bounded_entry_bytes(path, module_bank::MAX_BLOB) {
+            EntryBytes::Missing => (Placement::Recyclable, None),
+            EntryBytes::Unavailable => (Placement::Unavailable, None),
+            EntryBytes::Complete(bytes) => {
+                let opened = self.protector.unprotect(&bytes).and_then(|bytes| module_bank::decode(&bytes));
+                let placement = opened.as_ref().map_or(Placement::Recyclable,
+                    |(key, _)| Placement::Authenticated(key.scope));
+                (placement, opened)
+            }
         }
     }
 }
