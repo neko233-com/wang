@@ -1,0 +1,128 @@
+#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+
+// Use an independently owned outer Job for the fixture process too.
+#[allow(dead_code)]
+mod support;
+#[allow(dead_code)]
+#[path = "../src/native_test/windows_job.rs"]
+mod windows_job;
+
+use std::{fs, path::{Path, PathBuf}, time::Duration};
+use windows_job::{Capture, Image};
+
+const MANIFEST: &str = "[package]\nname='typed-cold-join-all'\nversion='1.0.0'\nentry='main.wang'\n";
+const PACK: &str = "build-lib . --target server -o app.wanglib";
+const RUN: &str = "run app.wanglib --error-format json";
+const SOURCE: &str = r#"
+async fn left(n: int32) -> int32 { return n; }
+async fn right(n: int32) -> int32 { return n; }
+fn main() -> int32 {
+    let a: Task<int32> = Task.Launch(left, 7);
+    let b: Task<int32> = Task.Launch(right, 9);
+    let all: ReadOnlyList<int32> = Task.JoinAll(a, b);
+    return all[1] - all[0];
+}
+"#;
+
+struct Fixture(PathBuf);
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        for slot in ["pack", "ok", "failed"] {
+            let dir = self.0.join(slot);
+            for name in ["main.wang", "wang.toml", "app.wanglib", "app.pack.json"] {
+                let _ = fs::remove_file(dir.join(name));
+            }
+            let _ = fs::remove_dir(&dir);
+        }
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+fn stock(cwd: &Path, tail: &str, exit: i32) -> Capture {
+    let mut image = Image::new(Path::new(env!("CARGO_BIN_EXE_wang")));
+    image.cwd = Some(cwd);
+    image.tail = tail;
+    let capture = image.capture_native_test(Duration::from_secs(20)).expect("own the exact stock CLI Job");
+    assert!(capture.issues.is_empty(), "CLI did not retire cleanly: {:?}", capture.issues);
+    assert_eq!(capture.status.and_then(|status| status.code()), Some(exit), "stderr: {:?}", capture.stderr);
+    capture
+}
+
+fn read(dir: &Path, name: &str) -> Vec<u8> { fs::read(dir.join(name)).unwrap() }
+
+fn only_archive(dir: &Path) {
+    let names = fs::read_dir(dir).unwrap().map(|row| row.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(names, [std::ffi::OsString::from("app.wanglib")]);
+}
+
+#[test]
+fn stock_cold_server_join_all_returns_ordered_values_or_first_hard_failure() {
+    let fixture = Fixture(support::exclusive_temp_dir("cold-typed-join-all"));
+    for slot in ["pack", "ok", "failed"] { fs::create_dir(fixture.0.join(slot)).unwrap(); }
+    let pack = fixture.0.join("pack");
+    let ok = fixture.0.join("ok");
+    let failed = fixture.0.join("failed");
+    let source = pack.join("main.wang");
+    let manifest = pack.join("wang.toml");
+
+    fs::write(&manifest, MANIFEST).unwrap();
+    fs::write(&source, SOURCE).unwrap();
+    let initial = stock(&pack, PACK, 0);
+    assert!(initial.stderr.is_empty(), "{:?}", initial.stderr);
+    let original = read(&pack, "app.wanglib");
+    let sidecar = read(&pack, "app.pack.json");
+    assert!(original.len() < 8192 && sidecar.len() < 8192);
+    let metadata: serde_json::Value = serde_json::from_slice(original.strip_prefix(b"WANGLIB\x02").unwrap()).unwrap();
+    assert_eq!(metadata["abi"], 2);
+    assert_eq!(metadata["target"], "server");
+    assert_eq!(metadata["required"], serde_json::json!(["Task"]));
+    assert_eq!(metadata["files"].as_array().unwrap().len(), 1);
+    assert_eq!(metadata["links"], serde_json::json!([]));
+
+    fs::write(&source, SOURCE.replace("JoinAll(a, b)", "JoinAll(b, a)")).unwrap();
+    let wrong = stock(&pack, PACK, 1);
+    assert!(wrong.stdout.is_empty() && String::from_utf8_lossy(&wrong.stderr).contains("E_TYPED_TASK_CONTEXT"));
+    assert_eq!(read(&pack, "app.wanglib"), original);
+    assert_eq!(read(&pack, "app.pack.json"), sidecar);
+
+    fs::write(&source, SOURCE).unwrap();
+    fs::write(&manifest, format!("{MANIFEST}[modules]\ndeny=['Task']\n")).unwrap();
+    let denied = stock(&pack, PACK, 1);
+    assert!(denied.stdout.is_empty() && String::from_utf8_lossy(&denied.stderr).contains("E_MODULE_DENIED"));
+    assert_eq!(read(&pack, "app.wanglib"), original);
+    assert_eq!(read(&pack, "app.pack.json"), sidecar);
+    fs::rename(pack.join("app.wanglib"), ok.join("app.wanglib")).unwrap();
+
+    fs::write(&manifest, MANIFEST).unwrap();
+    fs::write(&source, SOURCE.replace(
+        "async fn right(n: int32) -> int32 { return n; }",
+        "async fn right(n: int32) -> int32 { Assert(false); return n; }",
+    )).unwrap();
+    let negative_pack = stock(&pack, PACK, 0);
+    assert!(negative_pack.stderr.is_empty(), "{:?}", negative_pack.stderr);
+    let negative = read(&pack, "app.wanglib");
+    assert!(negative.starts_with(b"WANGLIB\x02") && negative.len() < 8192 && negative != original);
+    fs::rename(pack.join("app.wanglib"), failed.join("app.wanglib")).unwrap();
+    fs::remove_file(source).unwrap();
+    fs::remove_file(manifest).unwrap();
+    only_archive(&ok);
+    only_archive(&failed);
+
+    // The admitted root returns slot 1 minus slot 0. Swapped results
+    // would exit -2. This is the program's deliberate result, not a build.
+    let ordered = stock(&ok, RUN, 2);
+    assert!(ordered.stdout.is_empty() && ordered.stderr.is_empty());
+    let rejected = stock(&failed, RUN, 1);
+    assert!(rejected.stdout.is_empty(), "a hard peer failure leaked partial output");
+    let err = std::str::from_utf8(&rejected.stderr).unwrap();
+    let line = err.strip_suffix('\n').expect("one newline terminated JSON diagnostic");
+    assert!(!line.contains('\n'), "{err}");
+    let record: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert_eq!(record["code"], "E_TYPED_TASK_FAILED");
+    assert_eq!(record["severity"], "error");
+    assert_eq!(read(&ok, "app.wanglib"), original);
+    assert_eq!(read(&failed, "app.wanglib"), negative);
+    only_archive(&ok);
+    only_archive(&failed);
+}

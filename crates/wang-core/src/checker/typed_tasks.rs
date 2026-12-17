@@ -389,6 +389,34 @@ impl Checker {
         true
     }
 
+    // The explicit stock cold encoder/opener may nominate only this
+    // source-written pair. This is a checker context, not a runtime grant:
+    // the same exact checked lowering and original sites must prove it.
+    fn nominates_cold_join_all(&self) -> bool {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            if self.profile != ExecutorProfile::ColdTypedDeadline || self.modules.len() != 1
+                || !self.globals.is_empty() || self.modules[self.entry].ast.items.iter()
+                    .any(|item| matches!(item, Item::Import(_) | Item::Global(_)))
+            {
+                return false;
+            }
+            let key = format!("m{}::main", self.entry);
+            let Some(body) = self.functions.get(&key).and_then(|main| main.body.as_ref()) else {
+                return false;
+            };
+            matches!(body.stmts.as_slice(), [
+                Stmt::Let { init: a, mutable: false, .. },
+                Stmt::Let { init: b, mutable: false, .. },
+                Stmt::Let { init: join, mutable: false, .. }, ..
+            ] if crate::ir::typed_task_launch_operands(a).is_some()
+                && crate::ir::typed_task_launch_operands(b).is_some()
+                && crate::ir::typed_join_all_operands(join).is_some())
+        }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { false }
+    }
+
     fn check_typed_join_all_binding(
         &mut self, name: &str, mutable: bool, annotation: Option<&TypeRef>, init: &Expr, span: Span,
     ) -> bool {
@@ -402,12 +430,13 @@ impl Checker {
         let stock = false;
         let module = self.current_module;
         let int_kind = TypedTaskKind::Int32;
+        let cold = self.nominates_cold_join_all();
         let sites = &self.typed_tasks;
         let ordered = matches!((&left.kind, &right.kind),
             (ExprKind::Ident(a), ExprKind::Ident(b)) if a != b
                 && sites.ticket.as_ref() == Some(a)
                 && sites.queued.front().is_some_and(|(name, row)| name == b && row.result == int_kind));
-        if !stock || !sites.in_entry || sites.helper || mutable || self.scopes.len() != 2
+        if (!stock && !cold) || !sites.in_entry || sites.helper || mutable || self.scopes.len() != 2
             || !sites.grouped || sites.queued.len() != 1 || !sites.prior.is_empty()
             || sites.wait.is_some() || sites.join.is_some() || sites.join_all.is_some()
             || !sites.alternatives.is_empty() || !ordered
@@ -451,8 +480,10 @@ impl Checker {
         let allow_serial = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         let allow_serial = false;
+        let cold_second = serial && self.typed_tasks.queued.is_empty()
+            && self.typed_tasks.prior.is_empty() && self.nominates_cold_join_all();
         let group = !self.typed_tasks.helper
-            && !in_owner_block && serial && allow_serial && self.typed_tasks.wait.is_none()
+            && !in_owner_block && serial && (allow_serial || cold_second) && self.typed_tasks.wait.is_none()
             && (self.typed_tasks.prior.is_empty() || self.typed_tasks.grouped) && self.modules.len() == 1
             && self.typed_tasks.launch.as_ref().is_some_and(|l| l.result == TypedTaskKind::Int32);
         if group && self.typed_tasks.prior.len() + self.typed_tasks.queued.len() + 1 >= MAX_STOCK_TYPED_GROUP {
@@ -467,7 +498,7 @@ impl Checker {
         }
         if !self.typed_tasks.in_entry || (depth != 2 && !in_owner_block) || mutable
             || self.typed_tasks.join_all.is_some()
-            || (serial && (!allow_serial
+            || (serial && (!(allow_serial || (group && cold_second))
                 || (!group && (self.typed_tasks.grouped || self.typed_tasks.wait.is_none())) || self.typed_tasks.join.is_some()
                 || self.typed_tasks.ticket.as_deref() == Some(name)
                 || self.typed_tasks.queued.iter().any(|(ticket, _)| ticket == name)))
@@ -622,11 +653,17 @@ impl Checker {
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.typed_tasks.grouped {
+            let shape = project.main_key().and_then(|key| project.functions.get(&key))
+                .and_then(|main| crate::ir::CheckedRootTasks::ordinary(project, main));
+            let proved = match shape {
+                Some(crate::ir::CheckedRootTasks::JoinAll(_)) => {
+                    self.profile != ExecutorProfile::ColdTypedDeadline || self.nominates_cold_join_all()
+                }
+                Some(crate::ir::CheckedRootTasks::Group(_)) => self.profile != ExecutorProfile::ColdTypedDeadline,
+                _ => false,
+            };
             if self.typed_tasks.queued.is_empty()
-                && (self.typed_tasks.wait.is_some() || self.typed_tasks.join_all.is_some())
-                && project.main_key().and_then(|key| project.functions.get(&key))
-                    .is_some_and(|main| matches!(crate::ir::CheckedRootTasks::ordinary(project, main),
-                        Some(crate::ir::CheckedRootTasks::Group(_) | crate::ir::CheckedRootTasks::JoinAll(_))))
+                && (self.typed_tasks.wait.is_some() || self.typed_tasks.join_all.is_some()) && proved
             { return Vec::new(); }
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
                 "E_TYPED_TASK_CONTEXT", "expected ordered int32 group observations and a bounded return; group cancellation requires exactly two launches, cancel-and-join of the first, and await of the second")];
@@ -1223,6 +1260,10 @@ mod tests {
         assert_eq!(project.typed_task_pairs().count(), 0, "not two fake waits");
         assert!(group.row.binds(&project, group.originals[2]));
         assert!(crate::ir::CheckedRootTasks::deadline(&project, main).is_none());
+        let cold = checked(source.into(), ExecutorProfile::ColdTypedDeadline).unwrap();
+        assert!(matches!(cold.main_key().and_then(|key| cold.functions.get(&key))
+            .and_then(|main| crate::ir::CheckedRootTasks::ordinary(&cold, main)),
+            Some(crate::ir::CheckedRootTasks::JoinAll(_))));
 
         for bad in [
             source.replace("JoinAll(a, b)", "JoinAll(b, a)"),
@@ -1236,10 +1277,11 @@ mod tests {
             source.replace("return all", "all[1] = 7; return all"),
             source.replace("let all:", "let c: Task<int32> = Task.Launch(worker, 10); let all:"),
         ] {
+            assert!(checked(bad.clone(), ExecutorProfile::ColdTypedDeadline).is_err(), "{bad}");
             assert!(checked(bad.clone(), stock).is_err(), "{bad}");
         }
         for profile in [ExecutorProfile::Ordinary, ExecutorProfile::FreshSourceTyped,
-            ExecutorProfile::ColdTypedRoot, ExecutorProfile::ColdTypedDeadline, ExecutorProfile::FreestandingWin64Typed,
+            ExecutorProfile::ColdTypedRoot, ExecutorProfile::FreestandingWin64Typed,
             ExecutorProfile::FreestandingWin64StockDeadline]
         { assert!(checked(source.into(), profile).is_err()); }
     }

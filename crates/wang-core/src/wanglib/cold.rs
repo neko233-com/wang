@@ -33,6 +33,7 @@ pub(crate) enum Opened {
     Legacy(LibPackage),
     Cold(ColdRoot),
     ColdDeadline(ColdRoot),
+    ColdJoinAll(ColdRoot),
 }
 
 #[doc(hidden)]
@@ -117,7 +118,18 @@ fn verify(bytes: &[u8], host: &BTreeSet<String>, allow_deadline: bool) -> Result
     // Only the freshly checked executable decides the lane. The envelope
     // carries neither an executor choice nor transferable Task authority.
     let version = h.package_version.as_deref().unwrap_or(&h.version);
-    let opened = if crate::driver::checked_deadline_entry(&program) {
+    let opened = if program.typed_task_join_all.is_some() {
+        if h.name.chars().chain(version.chars()).any(char::is_control) {
+            return Err(OpenFailure::typed("E_ARCHIVE_TYPED_FORMAT", "invalid JoinAll archive display metadata"));
+        }
+        // Neither the header, a detached caller, nor the ordinary cold
+        // role can mint a two-observer runtime owner. Require the freshly
+        // lowered original pair and the real stock-only opener.
+        if !allow_deadline || !Vm::<StdHost>::eligible_cold_join_all_root(&program) {
+            return Err(OpenFailure::typed("E_TYPED_TASK_EXECUTOR", "ineligible checked JoinAll cold root"));
+        }
+        Opened::ColdJoinAll(ColdRoot { program, allowed })
+    } else if crate::driver::checked_deadline_entry(&program) {
         if h.name.chars().chain(version.chars()).any(char::is_control) {
             return Err(OpenFailure::typed("E_ARCHIVE_TYPED_FORMAT", "invalid deadline archive display metadata"));
         }

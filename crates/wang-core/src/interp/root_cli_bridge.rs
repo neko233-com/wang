@@ -52,6 +52,8 @@ enum TypedRootOrigin<'a> {
     Existing,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     StockSource(Option<Unretired<'a>>),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    StockColdJoinAll(Unretired<'a>),
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
     _Unsupported(std::marker::PhantomData<&'a ()>),
 }
@@ -188,6 +190,13 @@ impl Vm<StdHost> {
                 let (program, allowed) = root.into_parts();
                 Self::dispatch_checked_deadline(program, Some(allowed), args, on_unretired)
             }
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            crate::wanglib::Opened::ColdJoinAll(root) => {
+                let (program, allowed) = root.into_parts();
+                let mut once = Some(on_unretired);
+                let mut terminal = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
+                Self::run_typed_root(program, Some(allowed), args, TypedRootOrigin::StockColdJoinAll(&mut terminal))
+            }
             crate::wanglib::Opened::Legacy(package) => {
                 let mut once = Some(on_unretired);
                 let mut terminate = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
@@ -211,6 +220,10 @@ impl Vm<StdHost> {
                 None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
                 "cold deadline execution requires the stock Windows x64 MSVC one-shot route",
             )])),
+            Opened::ColdJoinAll(_) => Err(FreshCliFailure::Load(vec![Diagnostic::error_code(
+                None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
+                "cold JoinAll execution requires the stock Windows x64 MSVC one-shot route",
+            )])),
         }
     }
 
@@ -224,6 +237,13 @@ impl Vm<StdHost> {
     pub(crate) fn eligible_cold_root(program: &Arc<CheckedProject>) -> bool {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         { super::typed_task::Grant::eligible_root(program) }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { let _ = program; false }
+    }
+
+    pub(crate) fn eligible_cold_join_all_root(program: &Arc<CheckedProject>) -> bool {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        { super::typed_task::Grant::eligible_cold_join_all(program) }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         { let _ = program; false }
     }
@@ -244,10 +264,16 @@ impl Vm<StdHost> {
                 TypedRootOrigin::StockSource(terminal) => {
                     (if grant.allows_detached_shape() { typed_scalar_frame::Plan::prove(&project) } else { None }, terminal)
                 }
+                TypedRootOrigin::StockColdJoinAll(terminal) => {
+                    if !requires_stock_terminal || !Self::eligible_cold_join_all_root(&project) { return Err(denied()); }
+                    // The original command owns the non-returning terminal.
+                    // Never enter the detached scalar/host executor.
+                    (None, Some(terminal))
+                }
                 TypedRootOrigin::Existing => (None, None),
             };
-            // Serial pairs, branch joins, helper calls, owned text, records and wide results require the real stock source
-            // owner and its unretired-debt terminal, never a reopen or lower-level executor.
+            // Stock shapes need the existing CLI-owned terminal. Only the separately sealed cold JoinAll is admitted here.
+            // Other stock source-only shapes never gain authority via a reopen or lower-level executor.
             if requires_stock_terminal && terminal.is_none() { return Err(denied()); }
             let mut vm = Vm::new(StdHost::with_args(args));
             vm.set_allowed_modules(allowed.as_ref());

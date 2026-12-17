@@ -249,6 +249,10 @@ impl Grant {
             if !site.wait().mode.requires_stock() && !matches!(site.launch().result, TypedTaskKind::TextCapture | TypedTaskKind::Record))
     }
 
+    pub(super) fn eligible_cold_join_all(program: &Arc<CheckedProject>) -> bool {
+        has_root_role() && matches!(Self::prove_ordinary_root(program), Some(CheckedRootTasks::JoinAll(_)))
+    }
+
     fn next_owner_action(&mut self) {
         let actions = self.actions.as_mut().expect("owned conditional plan");
         self.sites = if matches!(actions.front(), Some(OwnerAction::Pair(_))) {
