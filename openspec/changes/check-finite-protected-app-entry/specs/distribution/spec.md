@@ -2,15 +2,7 @@
 
 ### Requirement: Private finite protected App entry
 
-The opt-in Windows x64 MSVC publisher archive implementation SHALL keep this finite entry private to the exclusive protected App owner. It SHALL authenticate and commit the exact eligible App before invoking its checked Wang `main`.
-
-The entry admits only one zero-argument Int32 main over one hot Int32
-slot. Its executable frame adds a small positive literal and returns the
-slot. No transaction lease is held through execution. The current-record
-observation is not check-and-dispatch atomicity or a durable execution
-counter across owners. An unresolved frame quarantines the existing owner.
-The experiment does not authorize enrolled restart execution, rollback,
-external effects, or any public or native entry.
+The opt-in Win64/MSVC publisher archive SHALL authenticate and commit the exact eligible App before executing its checked Wang `main`. Entry stays private to the exclusive owner and admits only a zero-argument Int32 frame that increments its sole hot Int32 slot by a small literal and returns it. Release the short transaction lease before dispatch. Unresolved execution quarantines the owner. Record observation is not atomic with dispatch or a durable execution counter.
 
 #### Scenario: Execute the first package and hot replacement
 

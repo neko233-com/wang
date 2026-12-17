@@ -2,4 +2,5 @@
 
 - [ ] Independently review the exact checked source/IR proof and durable owner boundary.
 - [ ] Strictly validate this scoped change locally.
-- [ ] Run the two exact bounded Win64 fixture phases with held inputs, pinned digests, cleanup, and independently observed natural retirement.
+- [x] Run the two exact bounded Win64 fixture phases with held inputs, independently retained pins, and natural retirement.
+- [ ] Confirm the scoped fixture scratch retirement separately.

@@ -519,6 +519,8 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 
   W183 只验证了测试专用的加密包安装、空闲更新和进程间重开：A/B 密文各 547 字节，最终逻辑文件账本为 1,206 字节。未执行任一 App 的游戏入口，不等同于本项真实客户端闭环，也不证明生产可信存储或断电恢复。大容量只测内存逻辑偏移与小样本，不创建实际或稀疏 GB/TB 数据。
 
+- [x] **Win64/MSVC 私有加密 App 入口（局部）。** [Foshan 实测](openspec/changes/check-finite-protected-app-entry/verification.md)：显式启用 `publisher-archives`，两次独立小样进程分别准备和执行。A 冷启动实际 Wang `main` 得 `42`，B 热换同一热槽后得 `47`，认证重发同一 B 镜像（序号 43）后得 `52`，当前认证记录 112 字节。同一序号重复执行、旧包、篡改及已签名但热槽不匹配的更新均被拒绝，原记录保持。只验私有受控所有者，不是默认入口、生产信任存储、跨进程执行原子性、原生 ROLE/ON 或正式签收。
+
 #### D08 大型游戏项目
 
 - [x] **Win64 显式增量打包入口（W185 局部）。** [命令文档](docs/resource-pack.md)：2,132 字节 A/B 夹具验证分片复用与错误拒绝，两项虚拟容量边界测试通过；尚未实测物理临时盘峰值或大型项目吞吐。
@@ -673,7 +675,7 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 | P0 类型化任务与生命周期 | `37a47612` 的两槽 FIFO 中取消一项后，另一项仍可等待；`ebe09a18` 普通 ABI 2 在途热换有拒绝、保状态提交和旧代退出证据。 [353eaa52](crates/wang-cli/tests/typed_cold_join_all.rs) 在 Foshan 实测 Windows x64/MSVC 正式 CLI 的 ABI 2 Server 一次性入口：仅从归档运行（目录内无外部 .wang 或侧件），两个原始 Task<int32> 的 JoinAll 按原顺序交付（预期退出码 2，双流为空）；任务硬失败返回 1，仅有一条 E_TYPED_TASK_FAILED、无标准输出。交换票据或策略拒绝 Task 时拒绝打包，旧归档及侧件逐字节不变。该变更的严格规范通过；不涵盖通用任务组、其他宿主／原生 PE 或 Linux。 | 公开结果、超时与取消交错、失败资源释放和父子排空，同一生产入口在源码 VM、归档及真实独立 Win64 分开留证。默认 FS 的 OFF 对拍不能替代 ON 角色证书。 |
 | D08/G01 增量 | [Win64 对象缓存](docs/native-object-cache.md)按已检查的根复用 COFF；仍重查、重链，不是模块级。Foshan 定向后端样本中，Win64/MSVC 可选缓存对普通单块、固定栈帧 Int64 叶函数的重新生成数从 2 降到 1、复用数从 0 到 1；同一更改后的输入有缓存／无缓存的 COFF、链接后的 PE 及其既有异常目录逐字节一致，缓存损坏则重新生成。用的是隔离测试认证存储；未实跑正式 CLI、DPAPI 或 PE。V2 小分片有真实打包与证明读取，TiB 为虚拟边界。 | 真正按受影响模块检查/生成，统计未受影响代码生成次数；另用不超过 4 MiB 双分片 A/B 量化一字节更新的写入放大、未改文件和峰值临时盘，不造真实或稀疏大文件。 |
 | F04 包与锁 | `81de1c49` 同仓依赖源码与独立 PE 同输出 `42`；`b2fcceb9` 验本地无根 Git 首装、断网重开及失败保旧锁。 | 获准真实 HTTPS 源从空缓存开始，验证锁定复建、显式升级和旧锁回滚；本地 `file://` 不算 HTTPS。自动选版及 23 项外部库剩余证据不自动关闭。 |
-| D07 客户端首包与热更 | [普通 C 宿主小样](crates/wang-embed/tests/fixtures/ordinary_app_rollback.md)验过首包、状态保留和初始化失败回滚。Foshan / Windows x64 的[独立进程恢复小样](crates/wang-embed/tests/fixtures/ordinary_app_restart.md#observed-windows-restart-receipt)在实测源码 `35270a97` 上由两个 C 宿主进程完成：A 执行到 `42`，热换 B 后保留原状态并执行到 `47`；新进程只冷开 B（初值 `900`），显式恢复读入的 `47` 后实际执行 Wang `main` / `frame` 得 `52` / `57`。截断存档及旧 A 的应用代号拒绝不改状态；两个 52 字节记录读后原样并清理。 | 已验证普通未签名 App 的显式恢复小闭环；受保护首包、可信存储、防降级／授权回滚、自动恢复及正式发布仍未签收。 |
+| D07 客户端首包与热更 | [普通 C 宿主小样](crates/wang-embed/tests/fixtures/ordinary_app_rollback.md)验过首包、状态保留和初始化失败回滚。Foshan / Windows x64 的[独立进程恢复小样](crates/wang-embed/tests/fixtures/ordinary_app_restart.md#observed-windows-restart-receipt)在实测源码 `35270a97` 上由两个 C 宿主进程完成：A 执行到 `42`，热换 B 后保留原状态并执行到 `47`；新进程只冷开 B（初值 `900`），显式恢复读入的 `47` 后实际执行 Wang `main` / `frame` 得 `52` / `57`。截断存档及旧 A 的应用代号拒绝不改状态；两个 52 字节记录读后原样并清理。 [私有加密 App 定向](openspec/changes/check-finite-protected-app-entry/verification.md)独立准备密文后，实际 Wang 入口得到 `42 → 47 → 52`，当前认证记录 112 字节。 | 普通显式恢复和私有有限受保护入口已有小样；生产信任提供者、持久防降级／授权回滚、自动恢复、原生 ROLE/ON 及正式发布仍未签收。 |
 | G02 Agent 重构 | `f57a1461` 的重命名预览及 `c5b81a46` 的查找引用，两者在普通本地包且仅针对受检自由函数/直接调用。 | 显式应用及失败保留原内容另验；跨包、方法、动态引用等未签收。先不扩低价值辅助命令。 |
 | 正式 Windows／Linux | 当前主要是定向本机证据，没有同一冻结树上的 Windows 全量、长稳或客机 MSI 证据；本轮 Linux x64 0/2。 | Windows 功能齐后做一次整仓、独立长稳和 MSI 安装/升级/回滚；Windows 正式签收后才执行 §5 H。 |
 
