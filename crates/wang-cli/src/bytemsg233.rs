@@ -3,7 +3,7 @@
 //! Compatibility source: neko233-com/bytemsg233 @ db7f9cf221cc10c3cad22632b0abbb1ba3451d0e.
 //! Uses Wang's canonical varint decoder; overlong encodings are refused.
 use serde::{de::{self, MapAccess, SeqAccess, Visitor}, Deserialize, Deserializer};
-use std::{collections::BTreeSet, fmt::{self, Write as _}, fs::File, io::{self, Read, Write}, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, fmt::{self, Write as _}, fs::File, io::{self, Read, Write}, path::Path};
 
 const MAX_SCHEMA: usize = 32 * 1024;
 const MAX_FIELDS: usize = 32;
@@ -81,10 +81,10 @@ impl Repeated {
 }
 
 #[derive(Clone, Copy)]
-enum Kind { Bool, Signed, Unsigned, Signed64, Unsigned64, Float32, Float64, Text, Bytes, List(Repeated), Nested(usize) }
+enum Kind { Bool, Signed, OpenEnum(i32), Unsigned, Signed64, Unsigned64, Float32, Float64, Text, Bytes, List(Repeated), Nested(usize) }
 
 impl Kind {
-    fn parse(name: String, enums: &BTreeSet<String>, messages: &[String]) -> Result<Self, &'static str> {
+    fn parse(name: String, enums: &BTreeMap<String, i32>, messages: &[String]) -> Result<Self, &'static str> {
         if let Some(inner) = name.strip_prefix("list<").and_then(|rest| rest.strip_suffix('>')) {
             return Repeated::parse(inner).map(Self::List);
         }
@@ -93,15 +93,17 @@ impl Kind {
             "int64" => Ok(Self::Signed64), "uint64" => Ok(Self::Unsigned64),
             "float32" => Ok(Self::Float32), "float64" => Ok(Self::Float64),
             "string" => Ok(Self::Text), "bytes" => Ok(Self::Bytes),
-            _ if enums.contains(&name) => Ok(Self::Signed), // Open int32 enum, same ZigZag as Go.
-            _ => messages.binary_search(&name).map(Self::Nested)
-                .map_err(|_| "unsupported ByteMsg233 type (expected a covered scalar, list, named enum or bounded child message)"),
+            _ => {
+                if let Some(&default) = enums.get(&name) { return Ok(Self::OpenEnum(default)); }
+                messages.binary_search(&name).map(Self::Nested)
+                    .map_err(|_| "unsupported ByteMsg233 type (expected a covered scalar, list, named enum or bounded child message)")
+            }
         }
     }
 
     fn ty(self) -> &'static str {
         match self {
-            Self::Bool => "bool", Self::Signed => "int32", Self::Unsigned => "uint32",
+            Self::Bool => "bool", Self::Signed | Self::OpenEnum(_) => "int32", Self::Unsigned => "uint32",
             Self::Signed64 => "int64", Self::Unsigned64 => "uint64",
             Self::Float32 => "float32", Self::Float64 => "float64",
             Self::Text => "string", Self::Bytes => "bytes", Self::List(item) => item.ty(),
@@ -113,7 +115,8 @@ impl Kind {
         match self {
             Self::Bool => "false", Self::Text => "\"\"",
             Self::Bytes => "Bytes.New(0)", Self::Float32 | Self::Float64 => "0.0",
-            Self::List(_) | Self::Nested(_) => unreachable!("typed default prepared separately"), _ => "0",
+            Self::OpenEnum(_) | Self::List(_) | Self::Nested(_) =>
+                unreachable!("typed default prepared separately"), _ => "0",
         }
     }
 
@@ -142,7 +145,7 @@ fn number(value: Json) -> Result<u64, &'static str> {
     if let Json::Number(value) = value { Ok(value) } else { Err("expected an unsigned integer") }
 }
 
-fn field(name: String, value: Json, enums: &BTreeSet<String>, messages: &[String]) -> Result<Field, &'static str> {
+fn field(name: String, value: Json, enums: &BTreeMap<String, i32>, messages: &[String]) -> Result<Field, &'static str> {
     if !identifier(&name) { return Err("unsupported ByteMsg233 field identifier"); }
     let mut tag = 0;
     let kind = match value {
@@ -227,7 +230,7 @@ fn parse_enums(value: Json) -> Result<Vec<EnumDef>, &'static str> {
     let mut symbols = BTreeSet::new();
     let mut enums = Vec::new();
     for (name, value) in rows {
-        if !identifier(&name) || Kind::parse(name.clone(), &BTreeSet::new(), &[]).is_ok() {
+        if !identifier(&name) || Kind::parse(name.clone(), &BTreeMap::new(), &[]).is_ok() {
             return Err("invalid or reserved ByteMsg233 enum identifier");
         }
         let mut values = enum_values(value, true)?;
@@ -253,7 +256,12 @@ fn schema(value: Json) -> Result<Schema, &'static str> {
     } else {
         Vec::new()
     };
-    let enum_names = enums.iter().map(|definition| definition.name.clone()).collect::<BTreeSet<_>>();
+    // Pinned Go DefaultEnumValue chooses the first numerically sorted
+    // declaration, both for reset after decode and for omission on write.
+    // parse_enums already rejects empty sets and sorts the declared values.
+    let enum_defaults = enums.iter()
+        .map(|definition| (definition.name.clone(), definition.values[0].1))
+        .collect::<BTreeMap<_, _>>();
     // Use the same stable name order as the final message vector. This is
     // only name admission, not graph acceptance or codec generation.
     let mut message_names: Vec<_> = rows.iter()
@@ -272,8 +280,8 @@ fn schema(value: Json) -> Result<Schema, &'static str> {
             "package" => { name_value(value)?; }
             "$schema" | "namespace" | "messages" => return Err("unsupported schema metadata or layout"),
             _ => {
-                if !identifier(&key) || enum_names.contains(&key)
-                    || message_names.len() > 1 && Kind::parse(key.clone(), &BTreeSet::new(), &[]).is_ok()
+                if !identifier(&key) || enum_defaults.contains_key(&key)
+                    || message_names.len() > 1 && Kind::parse(key.clone(), &BTreeMap::new(), &[]).is_ok()
                 {
                     return Err("invalid or colliding ByteMsg233 message identifier");
                 }
@@ -291,7 +299,7 @@ fn schema(value: Json) -> Result<Schema, &'static str> {
                         "comment" => { name_value(value)?; }
                         "description" | "fields" => return Err("unsupported message metadata or layout"),
                         _ => {
-                            let field = field(key, value, &enum_names, &message_names)?;
+                            let field = field(key, value, &enum_defaults, &message_names)?;
                             if fields.len() >= MAX_FIELDS || field.tag != 0 && !used.insert(field.tag) {
                                 return Err("duplicate field tag or too many fields");
                             }
@@ -353,6 +361,7 @@ fn scalar_write(kind: Kind, field: &str) -> (String, String) {
     match kind {
         Kind::Bool => ("1 as uint64".to_owned(), field.to_owned()),
         Kind::Signed => (format!("bmsg_zigzag({field})"), format!("{field} != 0")),
+        Kind::OpenEnum(default) => (format!("bmsg_zigzag({field})"), format!("{field} != {default}")),
         Kind::Unsigned | Kind::Unsigned64 => (format!("{field} as uint64"), format!("{field} != 0")),
         Kind::Signed64 | Kind::Float32 | Kind::Float64 | Kind::Text | Kind::Bytes | Kind::List(_) | Kind::Nested(_) =>
             unreachable!("separately lowered field"),
@@ -491,6 +500,7 @@ fn generate_message(out: &mut String, message: &Message, named: bool, all: &[Mes
                 writeln!(out, "        Has_{}: false,", f.name).unwrap();
                 format!("empty_message_{}()", all[child].name)
             }
+            Kind::OpenEnum(default) => default.to_string(),
             _ => f.kind.zero().to_owned(),
         };
         writeln!(out, "        v_{}: {default},", f.name).unwrap();
@@ -538,7 +548,7 @@ fn generate_message(out: &mut String, message: &Message, named: bool, all: &[Mes
         }
         let (reader, limit, result) = match f.kind {
             Kind::Bool => ("read_uvarint_window", "", "item.value != 0"),
-            Kind::Signed => ("read_varint_window", " || item.value < -2147483648 || item.value > 2147483647", "item.value as int32"),
+            Kind::Signed | Kind::OpenEnum(_) => ("read_varint_window", " || item.value < -2147483648 || item.value > 2147483647", "item.value as int32"),
             Kind::Unsigned => ("read_uvarint_window", " || item.value > 4294967295", "item.value as uint32"),
             Kind::Signed64 => ("read_varint_window", "", "item.value"),
             Kind::Unsigned64 => ("read_uvarint_window", "", "item.value"),

@@ -56,13 +56,15 @@ fn run_vectors(native: bool) {
       "schema":"bymsg/v1","package":"demo","protocolVersion":7,
       "PlayerMove":{"packetId":9,"Delta":"int32","Moving":{"type":"bool","tag":1},"Tick":"uint32","Name":"string","Blob":"bytes","Wide":"int64","Serial":"uint64","Single":"float32","Double":"float64"},
       "Ping":{"packetId":5,"Sequence":"uint32","Phase":"Phase","Result":"Result",
-          "Flags":"list<bool>","Samples":{"list":"uint32"},"Deltas":{"type":"list<int32>"}
+          "Flags":"list<bool>","Samples":{"list":"uint32"},"Deltas":{"type":"list<int32>"},
+          "Stage":"PositiveOnly"
       },
       "Stamp":{"packetId":12,"Tick":"uint32","Rate":"float32"},
       "Wrapped":{"packetId":13,"Child":"Stamp","Nonce":"uint32"},
       "enums":{
           "Phase":["START","MOVING"],
-          "Result":{"DENIED":-7,"OK":0},
+          "Result":{"OK":0,"TRANSIENT":-3,"DENIED":-7},
+          "PositiveOnly":{"RUNNING":6,"READY":4},
           "Damage":{"comment":"wrapped ordinal form","values":["NONE","HIT"]}
       }
     }"#).unwrap();
@@ -85,26 +87,32 @@ fn main() {
     let samples: List<uint32> = List.New();
     let deltas: List<int32> = List.New();
     let ping = new codec.ByteMsg_Ping {
-        v_Sequence: 300, v_Phase: 0, v_Result: 0, v_Flags: flags, v_Samples: samples, v_Deltas: deltas
+        v_Sequence: 300, v_Phase: 0, v_Result: codec.Enum_Result_DENIED,
+        v_Flags: flags, v_Samples: samples, v_Deltas: deltas, v_Stage: codec.Enum_PositiveOnly_READY
     };
     let tiny = Bytes.New(3);
     if (codec.Append_Ping(tiny, 0, ping) != 3 || Crypto.HexEncode(tiny) != "08ac02") { Panic("second message vector"); }
     let pong = codec.Decode_Ping(tiny, 0, tiny.Len());
     if (!pong.ok || pong.value.v_Sequence != 300 || pong.value.v_Phase != 0
-        || pong.value.v_Result != 0) { Panic("second message typed decode and enum defaults"); }
+        || pong.value.v_Result != -7 || pong.value.v_Stage != 4) { Panic("second message typed decode and enum defaults"); }
     if (codec.Enum_Phase_START != 0 || codec.Enum_Damage_HIT != 1 || codec.Enum_Result_OK != 0) { Panic("enum ordinals"); }
     ping.v_Phase = codec.Enum_Phase_MOVING;
-    ping.v_Result = codec.Enum_Result_DENIED;
+    ping.v_Result = codec.Enum_Result_OK;
     let enumOut = Bytes.New(7);
-    // Go-generated enum values are signed ZigZag wire 0, omit zero. Ordinal
-    // 1 -> 02 and explicit -7 -> 0d; tags 2 and 3 follow sequence tag 1.
-    if (codec.Append_Ping(enumOut, 0, ping) != 7 || Crypto.HexEncode(enumOut) != "08ac021002180d") { Panic("enum exact bytes"); }
+    // Pinned Go omits the smallest declared enum value, not numeric zero.
+    // Phase=1 -> 02; Result=0 -> 00 because the declared default is -7.
+    if (codec.Append_Ping(enumOut, 0, ping) != 7 || Crypto.HexEncode(enumOut) != "08ac0210021800") { Panic("explicit zero enum wire"); }
     let enumRead = codec.Decode_Ping(enumOut, 0, enumOut.Len());
-    if (!enumRead.ok || enumRead.value.v_Phase != 1 || enumRead.value.v_Result != -7) { Panic("enum signed decode"); }
+    if (!enumRead.ok || enumRead.value.v_Phase != 1 || enumRead.value.v_Result != 0
+        || enumRead.value.v_Stage != 4) { Panic("explicit zero decode"); }
+    ping.v_Result = codec.Enum_Result_TRANSIENT;
+    if (codec.Append_Ping(enumOut, 0, ping) != 7 || Crypto.HexEncode(enumOut) != "08ac0210021805") { Panic("negative nondefault enum wire"); }
+    let negative = codec.Decode_Ping(enumOut, 0, enumOut.Len());
+    if (!negative.ok || negative.value.v_Result != -3) { Panic("negative enum decode"); }
     let unknown = Crypto.HexDecodeBytes("1051");
     let unknownRead = codec.Decode_Ping(unknown, 0, unknown.Len());
     let retained = Bytes.New(2);
-    if (!unknownRead.ok || unknownRead.value.v_Phase != -41
+    if (!unknownRead.ok || unknownRead.value.v_Phase != -41 || unknownRead.value.v_Result != -7
         || codec.Append_Ping(retained, 0, unknownRead.value) != 2
         || Crypto.HexEncode(retained) != "1051") { Panic("unknown enum lost"); }
 
@@ -121,7 +129,7 @@ fn main() {
     deltas.Push(1);
     ping.v_Sequence = 0;
     ping.v_Phase = 0;
-    ping.v_Result = 0;
+    ping.v_Result = codec.Enum_Result_DENIED;
     let lists = Bytes.New(24);
     if (codec.Append_Ping(lists, 0, ping) != 24
         || Crypto.HexEncode(lists) != "2204030100012a090300ac02ffffffff0f32050381010002") { Panic("counted lists wire"); }
