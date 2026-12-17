@@ -2,14 +2,13 @@
 
 ### Requirement: Explicitly install an exact Git member source from an empty cache
 
-The package manager MUST accept an explicit request selecting one direct named
-Git member source and an expected full commit. It MUST verify the fetched
-branch or tag identity, the selected commit and the installed member graph
-before publishing a new application lock. It SHALL NOT require a synthetic
-repository-root Wang package, advance an existing pin, or replace an existing
-checkout to satisfy an install. A supported installer MUST expose a
-complete checkout generation with a no-replace same-volume operation and
-refuse a changed application manifest before replacing its lock.
+The package manager MUST accept an explicit choice of one direct named Git
+member source and its expected full commit. Before publishing the application
+lock, it MUST verify the fetched branch or tag identity, commit and installed
+member graph, publish the complete checkout generation on the same volume
+without replacement, and refuse a changed application manifest. It SHALL NOT
+require a repository-root Wang package, advance an existing pin, or replace
+an existing checkout.
 
 #### Scenario: Install separate packages in a rootless repository
 
