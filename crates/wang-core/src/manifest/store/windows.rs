@@ -210,7 +210,7 @@ fn require_physically_disjoint<'a>(
     // Neither a directory path nor this overlap check is an ACL or project
     // identity grant: the caller retains its independently admitted scope.
     for part in &project { part.check()?; }
-    for part in chain {
+    for part in &chain {
         part.check()?;
         if part.id.volume != store.id.volume { return Err(invalid(PRIVATE_RACE)); }
     }

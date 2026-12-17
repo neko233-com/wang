@@ -6,7 +6,7 @@ use std::{
     ffi::{c_void, OsString},
     fs::File,
     io::{Read, Seek, SeekFrom},
-    os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::{AsRawHandle, FromRawHandle, OwnedHandle}},
+    os::windows::{ffi::{OsStrExt, OsStringExt}, fs::OpenOptionsExt, io::{AsRawHandle, FromRawHandle, OwnedHandle}},
     path::{Component, Path, PathBuf, Prefix},
     ptr::{null, null_mut},
 };
