@@ -35,7 +35,7 @@ DLL. Do not relabel it as this App check or skip the App assertions.
    proof of its own binary provenance. On failure keep any partial owned
    artifacts with the failed receipt; never reuse that directory.
 3. In the pinned x64 MSVC environment compile
-   "ordinary_app_rollback.c" as C11 with "/nologo /std:c11 /W4 /WX /MT",
+   "ordinary_app_rollback.c" as C11 with "/nologo /std:c11 /utf-8 /W4 /WX /MT",
    "/I<owned-SDK>", "/Fo<owned-object>" and "/Fe<owned-executable>",
    and the absolute SDK import-library path. Keep one copy of the pinned
    "wang_embed.dll" beside the executable in the owned output directory.
@@ -78,7 +78,6 @@ DLL. Do not relabel it as this App check or skip the App assertions.
    members. "scripts/lib/windows-job-evidence.psm1" validates the receipt;
    it does not launch the process. The adapter removes only its own empty
    cwd after confirmed retirement and never cleans the held producer inputs.
-   The adapter and separate producer still require grouped qualification.
 
 The third archive must be a valid ordinary App archive, not a corrupted
 file: its initializer reads the already prepared local module value and
@@ -87,4 +86,30 @@ failed "poisoned" global, verifies the old code and hot value after refusal
 both before and after B commits, replays B once, and shuts down the engine.
 The deliberate malformed cold candidate separately checks compile refusal.
 This is not a signed/encrypted update, a DLL-unload certificate, or platform
-sign-off. Source only until the grouped Windows run produces a receipt.
+sign-off.
+
+## Observed Windows x64 receipt (2026-12-17)
+
+One local run verified source `5cba242b6bb90c53115f88492e82f09c7370ed31`,
+tree `e6c175b7801e9ddef831fd76ea0def794f1550e9`. The ignored Rust producer
+staged three ordinary ABI 2 App archives of 578, 579 and 814 bytes. MSVC
+initially refused the UTF-8 header under the host code page; the successful
+compile used `/utf-8 /W4 /WX` without changing the header, warning policy or
+global configuration. The client imported the checked Embed API from the
+matching sibling DLL.
+
+Prepared-only verified the held inputs without starting the client. The
+separate live run started the client under its Job before execution, closed
+stdin, and exited 0 naturally. It printed exactly
+`ordinary-app-c/1 ticks=42,44,49,54,59` and one LF, with empty stderr, both
+streams at EOF, zero remaining Job members and an empty scratch directory
+removed. The client checked compile refusal for malformed input, initializer
+failure rollback before and after committing B, and identical image replay.
+The successful Cargo and C compiler roots returned 0; separately identified
+Visual Studio ancillary processes were reaped during preparation. That
+cleanup was not part of the natural client run.
+
+This is evidence for that ordinary, unsigned Win64 fixture only. It does
+not qualify signed or encrypted archives, a protected or native runtime
+role, DLL unload, production readiness, full Windows acceptance or another
+platform. It does not change the public `build-lib` target policy.
