@@ -1,10 +1,12 @@
-//! One prepared local WANGTR01 bundle. The opener touches only the index;
-//! the same held handle supplies payload bytes after policy and store lease.
-//! No archive consumer, filesystem search, activation or trust is minted here.
+//! Explicit native custody for local offline inputs. A WANGTR01 importer
+//! reads only the index before policy and store lease; a resolver capsule
+//! reads only bounded request bytes. No activation or trust is minted here.
 
 use super::{
     account_policy::{AccountPolicyLease, VerifiedAccountPolicyRead},
     offline_store::{prepare_offline_import, ImportOutcome, OfflineStoreRefusal, PreparedOfflineImport},
+    range_plan::{plan_approved_installed, ApprovedInstalledRange, InstalledPreviewError,
+        preview::{CandidateIntent, PreviewIntent, MAX_RESOLVE_CAPSULE_BYTES}},
     exact_git_object, GitModuleRoute, GitReleaseClaims, PortableHttpsOrigin,
 };
 use crate::{
@@ -12,6 +14,7 @@ use crate::{
     project::LocalWorkspaceRoot,
 };
 use std::{
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs::File,
     io::{self, Read, Seek},
@@ -159,6 +162,12 @@ impl HeldBundleFile {
     // Establish physical custody before reading even the index. The
     // normalized handle names must equal the explicit drive spelling.
     fn open(request: &Path) -> io::Result<Self> {
+        Self::open_bounded(request, 10, MAX_BUNDLE_BYTES)
+    }
+
+    // Same existing native handle/ancestry/NO_RECALL checks for a
+    // role-specific fixed bound. The importer retains its old wire limits.
+    fn open_bounded(request: &Path, min_bytes: u64, max_bytes: u64) -> io::Result<Self> {
         let path = explicit_path(request)?;
         let boundary = path.parent().ok_or_else(refused)?;
         let Some(Component::Prefix(prefix)) = boundary.components().next() else { return Err(refused()); };
@@ -184,7 +193,7 @@ impl HeldBundleFile {
         let held = Held::open(path, false)?;
         if held.id.volume != directories.first().ok_or_else(refused)?.id.volume { return Err(refused()); }
         let length = held.file.metadata()?.len();
-        if length < 10 || length > MAX_BUNDLE_BYTES { return Err(refused()); }
+        if !(min_bytes..=max_bytes).contains(&length) { return Err(refused()); }
         let bundle = Self { directories, held, length };
         bundle.check()?;
         Ok(bundle)
@@ -336,5 +345,151 @@ fn import_error(error: OfflineStoreRefusal) -> ModuleImportError {
         OfflineStoreRefusal::Approval(_) => ModuleImportError::Approval,
         OfflineStoreRefusal::Content => ModuleImportError::Bundle,
         _ => ModuleImportError::Store,
+    }
+}
+
+/// Native local preview failures. Only a complete admitted result can reach
+/// the sink; an I/O failure at the sink may truncate the delivery.
+#[derive(Debug)]
+pub(crate) enum LocalRangePreviewError {
+    Input,
+    Claims(String),
+    Approval,
+    Store,
+    Resolve(String),
+    Output,
+}
+
+struct HeldPreviewCapsule {
+    source: HeldBundleFile,
+    bytes: Vec<u8>,
+}
+
+impl HeldPreviewCapsule {
+    fn open(request: &Path) -> io::Result<Self> {
+        let mut source = HeldBundleFile::open_bounded(request, 1, MAX_RESOLVE_CAPSULE_BYTES as u64)?;
+        let mut bytes = Vec::with_capacity(source.length as usize);
+        (&mut source.held.file).take(source.length + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != source.length { return Err(refused()); }
+        source.check()?;
+        Ok(Self { source, bytes })
+    }
+
+    fn parent(&self) -> io::Result<&Held> { self.source.parent() }
+
+    fn check(&self) -> io::Result<()> { self.source.check() }
+}
+
+/// Resolve only an explicit readonly installed snapshot. No default search,
+/// speculative store reads before account admission, real authoring/import,
+/// network, lock or activation. The capsule's parent is a physical exclusion,
+/// not an application manifest or grant. Call only with a bounded output sink.
+pub(crate) fn plan_local_range_preview(
+    request: &Path, emit: impl FnOnce(&[u8]) -> io::Result<()>,
+) -> Result<(), LocalRangePreviewError> {
+    use LocalRangePreviewError as Error;
+    let capsule = HeldPreviewCapsule::open(request).map_err(|_| Error::Input)?;
+    let intent = PreviewIntent::parse(&capsule.bytes).map_err(Error::Claims)?;
+    let (scope, intents) = intent.into_parts();
+    let folder = capsule.parent().map_err(|_| Error::Input)?;
+    let boundary = LocalWorkspaceRoot::open(&folder.path).map_err(|_| Error::Input)?;
+    if boundary.path() != folder.path.as_path() { return Err(Error::Input); }
+    folder.check().map_err(|_| Error::Input)?;
+
+    // One separately verified existing lease per exact canonical route/version.
+    // The request, ContentId/configuration cannot manufacture account authority.
+    let leases = intents.iter().map(|candidate| AccountPolicyLease::open_current_route(&candidate.route))
+        .collect::<Result<Vec<_>, _>>().map_err(|_| Error::Approval)?;
+    let first = leases.iter().map(AccountPolicyLease::observe)
+        .collect::<Result<Vec<_>, _>>().map_err(|_| Error::Approval)?;
+    for observed in &first {
+        observed.require_separate_bundle_parent(&folder.file).map_err(|_| Error::Approval)?;
+    }
+    let mut pending = Vec::with_capacity(intents.len());
+    let mut content_ids = Vec::with_capacity(intents.len());
+    for (CandidateIntent { content_id, claims, .. }, observed) in intents.into_iter().zip(&first) {
+        pending.push(observed.check_claims(claims).map_err(|_| Error::Approval)?);
+        content_ids.push(content_id);
+    }
+
+    // All independent claim checks succeed before any candidate metadata is
+    // inspected. Store opening has no acquisition/publish/fallback mode here.
+    let config = StoreRootConfig::capture().map_err(|_| Error::Store)?;
+    let store = StoreNamespace::open_prepared_private(&config, &boundary).map_err(|_| Error::Store)?;
+    store.require_disjoint_directory(&folder.file).map_err(|_| Error::Store)?;
+    for observed in &first {
+        observed.require_separate_store(&store).map_err(|_| Error::Approval)?;
+    }
+    let distinct = content_ids.iter().copied().collect::<BTreeSet<_>>();
+    let mut metadata = BTreeMap::new();
+    for content in distinct {
+        // Same physically held tree can supply more than one independent
+        // release, but account proof is not deduplicated by content hash.
+        metadata.insert(content, store.hold_range_inputs(content).map_err(|_| Error::Store)?);
+    }
+    let fresh = leases.iter().map(AccountPolicyLease::observe)
+        .collect::<Result<Vec<_>, _>>().map_err(|_| Error::Approval)?;
+    for observed in &fresh {
+        observed.require_separate_bundle_parent(&folder.file).map_err(|_| Error::Approval)?;
+    }
+    let sources = pending.iter().zip(&fresh).zip(content_ids)
+        .map(|((pending, fresh), content)| {
+            let metadata = metadata.get(&content).ok_or(Error::Store)?;
+            Ok(ApprovedInstalledRange { pending, fresh, metadata })
+        }).collect::<Result<Vec<_>, Error>>()?;
+
+    // Source tree, policy, and capsule handles through recheck and output.
+    plan_approved_installed(&capsule.bytes, &scope, &sources, |response| {
+        capsule.check().map_err(|_| Error::Input)?;
+        emit(response).map_err(|_| Error::Output)
+    }).map_err(|error| match error {
+        InstalledPreviewError::Approval => Error::Approval,
+        InstalledPreviewError::Store => Error::Store,
+        InstalledPreviewError::Resolve(detail) => Error::Resolve(detail),
+    })?
+}
+
+#[cfg(test)]
+mod native_range_preview_input_tests {
+    use super::*;
+    use std::{fs, sync::atomic::{AtomicUsize, Ordering}};
+
+    struct OwnedCapsule(PathBuf);
+
+    impl Drop for OwnedCapsule {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0.join("Range.toml"));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn held_capsule_refusals_do_not_reach_account_store_or_output() {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let temporary = std::env::temp_dir();
+        let scratch = (0..16).find_map(|_| {
+            let slot = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = temporary.join(format!("wang-range-input-{}-{slot}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => Some(OwnedCapsule(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => None,
+                Err(error) => panic!("cannot reserve owned fixture: {error}"),
+            }
+        }).expect("owned fixture");
+        let path = scratch.0.join("Range.toml");
+        let malformed = b"version=2\n";
+        fs::write(&path, malformed).unwrap();
+        {
+            let held = HeldPreviewCapsule::open(&path).unwrap();
+            assert_eq!(held.bytes, malformed);
+            let writer = fs::OpenOptions::new().write(true).open(&path).unwrap_err();
+            assert_eq!(writer.raw_os_error(), Some(32), "expected held native write-share refusal");
+            held.check().unwrap();
+        }
+        assert!(matches!(plan_local_range_preview(&path, |_| panic!("malformed result escaped")),
+            Err(LocalRangePreviewError::Claims(_))));
+        fs::write(&path, vec![b'x'; MAX_RESOLVE_CAPSULE_BYTES + 1]).unwrap();
+        assert!(matches!(plan_local_range_preview(&path, |_| panic!("oversized result escaped")),
+            Err(LocalRangePreviewError::Input)));
     }
 }

@@ -196,6 +196,10 @@ pub(crate) struct ApprovedInstalledRange<'a, 'lease, 'store> {
     pub(crate) metadata: &'a HeldRangeInputs<'store>,
 }
 
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Debug)]
+pub(crate) enum InstalledPreviewError { Approval, Store, Resolve(String) }
+
 /// No path or metadata can become release authority here. Each candidate
 /// consumes a fresh verified same-session account observation. Exact index
 /// and manifest custody survive the successful callback; no source payload
@@ -203,31 +207,28 @@ pub(crate) struct ApprovedInstalledRange<'a, 'lease, 'store> {
 /// The supplied snapshot is finite; it makes no claim over all upstream tags.
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) fn plan_approved_installed<T>(
-    request: &[u8], sources: &[ApprovedInstalledRange<'_, '_, '_>],
-    previous: Option<&OfflineRangePlan>, update: bool,
-    emit: impl FnOnce(&OfflineRangePlan) -> Result<T, String>,
-) -> Result<T, String> {
-    if sources.is_empty() || sources.len() > MAX_CANDIDATES {
-        return Err("approved offline release count out of range".into());
+    request: &[u8], scope: &preview::PreviewScope, sources: &[ApprovedInstalledRange<'_, '_, '_>],
+    emit: impl FnOnce(&[u8]) -> T,
+) -> Result<T, InstalledPreviewError> {
+    use InstalledPreviewError as Error;
+    if sources.is_empty() || sources.len() > MAX_CANDIDATES || scope.roots.is_empty() {
+        return Err(Error::Resolve("approved offline release or root count out of range".into()));
     }
-    // Reject malformed caller constraints before accessing any store member.
-    let root = parse_ranges(request)?;
-    if root.is_empty() { return Err("offline range request declares no dependencies".into()); }
     let mut catalog = CandidateCatalog::new();
     for source in sources {
-        source.fresh.require_separate_range_inputs(source.metadata)
-            .map_err(|_| "approved release authority and held store are not separate")?;
-        let approved = source.pending.recheck(source.fresh)
-            .map_err(|_| "approved release was not freshly verified")?;
+        source.fresh.require_separate_range_inputs(source.metadata).map_err(|_| Error::Approval)?;
+        let approved = source.pending.recheck(source.fresh).map_err(|_| Error::Approval)?;
         let actual = source.metadata.content_id();
-        let (key, candidate) = admit_member(approved.pin(), actual.as_bytes(), source.metadata.manifest_bytes())?;
+        let (key, candidate) = admit_member(approved.pin(), actual.as_bytes(), source.metadata.manifest_bytes())
+            .map_err(Error::Resolve)?;
         catalog.entry(key).or_default().push(candidate);
     }
-    let plan = solve_parsed(request, &root, &catalog, previous, update)?;
+    let plan = solve_parsed(request, &scope.roots, &catalog, None, false).map_err(Error::Resolve)?;
+    let bytes = scope.encode_response(&plan).map_err(Error::Resolve)?;
     for source in sources {
-        source.metadata.check().map_err(|_| "held offline range metadata changed before output")?;
+        source.metadata.check().map_err(|_| Error::Store)?;
     }
-    emit(&plan)
+    Ok(emit(&bytes))
 }
 
 #[cfg(test)]
