@@ -313,9 +313,11 @@ impl<'p> CheckedRootTasks<'p> {
         };
         match &shape {
             Self::Single(site) if exact_leaf(site)
-                && (!site.wait().recoverable || Self::recoverable_result(project, main, site).is_some()) => Some(shape),
+                && (!site.wait().recoverable || Self::recoverable_region(project, main, std::slice::from_ref(site)).is_some()) => Some(shape),
             Self::Group(sites) if sites.iter().all(|s| exact_leaf(&s.handoff)) => Some(shape),
-            Self::Serial(sites) if sites.iter().all(exact_leaf) => Some(shape),
+            Self::Serial(sites) if sites.iter().all(exact_leaf)
+                && (!project.has_recoverable_typed_join()
+                    || Self::recoverable_region(project, main, sites).is_some()) => Some(shape),
             Self::Join([yes, _]) if exact_leaf(yes) => Some(shape),
             _ => None,
         }
@@ -340,7 +342,7 @@ impl<'p> CheckedRootTasks<'p> {
     fn main_pairs(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
         if project.typed_helper_key().is_some() { return None; }
         if project.has_recoverable_typed_join()
-            && (project.uses_serial_typed_pair() || project.typed_task_join().is_some() || project.typed_task_group)
+            && (project.typed_task_join().is_some() || project.typed_task_group)
         { return None; }
         if project.typed_task_group { return Self::group(project, main); }
         let serial = project.uses_serial_typed_pair();
@@ -396,42 +398,66 @@ impl<'p> CheckedRootTasks<'p> {
         }
     }
 
-    fn recoverable_result(
-        project: &CheckedProject, main: &FnDef, site: &CheckedTypedHandoff<'_>,
+    // The serial custody machine sees a linear sequence of original
+    // offers/observations. Ordinary finite branch control may occur only at
+    // an idle point; both arms preserve that empty custody state. A normal
+    // return must not skip a later phase; runtime errors still close the root.
+    fn recoverable_region(
+        project: &CheckedProject, main: &FnDef, sites: &[CheckedTypedHandoff<'_>],
     ) -> Option<()> {
-        use crate::types::InlineVariant;
-        use super::{MatchPlan, PatternPlan};
         let [module] = project.modules.as_slice() else { return None; };
         let i32_ty = TypedTaskKind::Int32.value_type();
-        if site.launch().result != TypedTaskKind::Int32 || !module.aliases.is_empty()
-            || !module.package_imports.is_empty() || module.is_dep
+        if !module.aliases.is_empty() || !module.package_imports.is_empty() || module.is_dep
             || main.ret != i32_ty || main.is_async || main.is_extern || main.dll.is_some()
             || !main.params.is_empty() || !main.type_params.is_empty()
             || !main.annotations.is_empty() || main.generic_instance.is_some()
+            || !sites.iter().all(|site| site.launch().result == TypedTaskKind::Int32)
         { return None; }
-        let body = executable_body(project, main).ok()??;
-        let [start, observe, ret] = body.instructions.as_ref() else { return None; };
-        let Statement::Bind { init: launch, .. } = &start.op else { return None; };
-        let Statement::Bind { name, init: wait } = &observe.op else { return None; };
-        let Statement::Return(Some(choice)) = &ret.op else { return None; };
-        if launch.id != site.launch().site || wait.id != site.wait().site
-            || project.types.get(choice.id as usize) != Some(&i32_ty)
-            || !matches!(checked_int32_leaf(project, site.capture(), "", 2, &mut 2)?, Int32LeafValue::Constant(_))
-        { return None; }
-        let m = MatchPlan::checked(choice, &project.resolutions)?;
-        let local = |expr: &Expr, name: &str, ty: &Type| matches!(&expr.kind, ExprKind::Ident(written) if written == name)
-            && matches!(project.resolutions.get(expr.id as usize), Some(Res::None))
-            && project.types.get(expr.id as usize) == Some(ty);
-        if !local(m.subject, name, &TYPED_JOIN_RESULT_LAYOUT.ty()) { return None; }
-        let mut arms = m.arms();
-        for expected in [InlineVariant::Ok, InlineVariant::Err] {
-            let arm = arms.next()?;
-            let PatternPlan::InlineSum(tag, Some(binding)) = arm.pattern else { return None; };
-            if arm.guard.is_some() || tag != expected || !local(arm.result, binding, &i32_ty) {
-                return None;
+
+        fn idle(project: &CheckedProject, instruction: &Statement, can_exit: bool, depth: usize) -> bool {
+            if depth == 0 { return false; }
+            let region = |body: &super::Body| body.executable_prefix().iter()
+                .all(|instruction| idle(project, &instruction.op, can_exit, depth - 1));
+            match instruction {
+                Statement::Bind { init, .. } => project.typed_task_launch(init).is_none()
+                    && project.typed_task_await(init).is_none(),
+                Statement::Evaluate(_) | Statement::Assign(_) => true,
+                Statement::Scope(body) => region(body),
+                Statement::Branch { if_true, if_false, .. } =>
+                    region(if_true) && if_false.as_ref().is_none_or(region),
+                Statement::Return(Some(_)) => can_exit,
+                _ => false,
             }
         }
-        arms.next().is_none().then_some(())
+        let body = executable_body(project, main).ok()??;
+        let mut completed = 0;
+        let mut held = false;
+        for instruction in body.executable_prefix() {
+            if let Statement::Bind { init, .. } = &instruction.op {
+                if let Some(row) = project.typed_task_launch(init) {
+                    let site = sites.get(completed)?;
+                    if held || !std::ptr::eq(row, site.launch()) { return None; }
+                    let capture = site.capture();
+                    let ready = match &capture.kind {
+                        ExprKind::Ident(_) =>
+                            matches!(project.resolutions.get(capture.id as usize), Some(Res::None)),
+                        _ => matches!(checked_int32_leaf(project, capture, "", 2, &mut 2)?,
+                            Int32LeafValue::Constant(_)),
+                    };
+                    if !ready { return None; }
+                    held = true;
+                    continue;
+                }
+                if let Some(row) = project.typed_task_await(init) {
+                    if !held || !std::ptr::eq(row, sites.get(completed)?.wait()) { return None; }
+                    completed += 1;
+                    held = false;
+                    continue;
+                }
+            }
+            if held || !idle(project, &instruction.op, completed == sites.len(), 32) { return None; }
+        }
+        (!held && completed == sites.len()).then_some(())
     }
 
     // A closed, bounded window. Rebind all launches and waits, including

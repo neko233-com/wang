@@ -62,6 +62,23 @@ fn git_lock_selection_is_unambiguous_before_cache_access() {
     }
     assert_eq!(watcher.check_stats().checks, 0, "bad lock reached the checker");
 
+    // A unique row for a different selector is still stale: don't touch cache.
+    for stale in [&b, &a.replace("tag='v1'\n", "")] {
+        let lock = format!("version = 1\n{stale}");
+        fs::write(&lock_path, &lock).unwrap();
+        let expected = "wang.lock reference does not match dependency sample";
+        let error = resolve_all(&project, false).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        for error in [
+            build_project(&project, None).err().unwrap(),
+            watcher.build_project(&project, None).err().unwrap(),
+        ] {
+            assert!(error.iter().any(|d| d.message.contains(expected)), "{error:?}");
+        }
+        assert_eq!(fs::read_to_string(&lock_path).unwrap(), lock);
+    }
+    assert_eq!(watcher.check_stats().checks, 0, "stale pin reached the checker");
+
     // Neither a different name nor a different origin is a duplicate.
     let other_name = row("other", "../local-only.git", "v1", &"c".repeat(40));
     let other_git = row("sample", "../different.git", "v1", &"d".repeat(40));

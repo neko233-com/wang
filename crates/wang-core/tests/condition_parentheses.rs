@@ -99,6 +99,44 @@ fn missing_control_openers_do_not_absorb_else_or_following_statements() {
 }
 
 #[test]
+fn incomplete_condition_operand_keeps_following_statement_tokens() {
+    use wang_core::ast::{Item, Stmt};
+    let src = concat!(
+        "\u{feff}fn main() {\r\n",
+        "    if (true && /* \u{5165}\u{53e3} */ let retained = 1;\r\n",
+        "    while (false || return;\r\n",
+        "    if false {}\r\n",
+        "}\r\n",
+        "fn tail() {}\r\n",
+    );
+    let (ast, errors) = parse_file(SourceFile::new("main.wang", src));
+    assert_eq!(errors.len(), 7, "{errors:?}");
+    for (index, marker, width) in [(0, "let retained", 3), (3, "return", 6)] {
+        let at = src.find(marker).unwrap();
+        assert_eq!(errors[index].code.as_deref(), Some("E_CONDITION_EXPR"));
+        assert_eq!(errors[index].span, Some(Span::new(at, at + width)));
+        assert!(errors[index + 1].message.contains("expected `)` after expression"));
+        assert_eq!(errors[index + 2].code.as_deref(), Some("E_CONTROL_BLOCK"));
+        assert_eq!(errors[index + 2].span, Some(Span::new(at, at)));
+    }
+    let bare = src.rfind("false").unwrap();
+    assert_eq!(errors[6].code.as_deref(), Some("E_CONDITION_PARENS"));
+    assert_eq!(errors[6].span, Some(Span::new(bare, bare + 5)));
+    let [Item::Fn(main), Item::Fn(tail)] = ast.items.as_slice() else { panic!("{ast:?}"); };
+    assert_eq!(tail.name, "tail");
+    assert!(matches!(main.body.as_ref().unwrap().stmts.as_slice(),
+        [Stmt::If { then_block, .. }, Stmt::Let { name, .. }, Stmt::While { body, .. },
+         Stmt::Return { value: None, .. }, Stmt::If { .. }]
+         if then_block.stmts.is_empty() && name == "retained" && body.stmts.is_empty()));
+
+    let repaired = src
+        .replace("&& /* \u{5165}\u{53e3} */ let", "&& /* \u{5165}\u{53e3} */ true) {} let")
+        .replace("|| return", "|| true) {} return")
+        .replace("if false {}", "if (false) {}");
+    assert!(parse(&repaired).is_empty());
+}
+
+#[test]
 fn nested_delimiters_comments_and_strings_do_not_end_the_condition() {
     let src = r#"fn main() {
         if /* ) */ (ok && probe(")(", true)) /* ( */ {

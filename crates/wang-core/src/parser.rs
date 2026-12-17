@@ -1542,9 +1542,13 @@ impl Parser {
 
     fn parse_primary(&mut self) -> Expr {
         if let Some(keyword) = self.condition_header {
-            if matches!(self.peek(), TokenKind::RParen | TokenKind::LBrace
-                | TokenKind::RBrace | TokenKind::Else | TokenKind::Eof)
-            {
+            if matches!(
+                self.peek(),
+                TokenKind::RParen | TokenKind::LBrace | TokenKind::RBrace | TokenKind::Else
+                    | TokenKind::Semi | TokenKind::Let | TokenKind::Var | TokenKind::Return
+                    | TokenKind::If | TokenKind::While | TokenKind::For | TokenKind::Break
+                    | TokenKind::Continue | TokenKind::Wang | TokenKind::Eof
+            ) {
                 let token = self.peek_span();
                 if !self.depth_error() {
                     self.diagnostics.push(Diagnostic::error_code(

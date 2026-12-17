@@ -48,6 +48,21 @@ pub(super) fn select<'a>(
     Ok(row)
 }
 
+/// Lock v1 stores the selector spelling for both tags and branches. A
+/// different spelling (or pinned default HEAD vs named ref) is stale, even
+/// if the origin, dependency alias or commit happens to be unchanged.
+pub(super) fn check_reference(
+    name: &str, selected: Option<&LockPackage>, dependency: &Dependency,
+) -> Result<(), String> {
+    let reference = dependency.tag.as_deref().or(dependency.branch.as_deref());
+    if selected.is_some_and(|pin| pin.tag.as_deref() != reference) {
+        return Err(format!(
+            "wang.lock reference does not match dependency {name}; align its declaring lock or explicitly update the application lock"
+        ));
+    }
+    Ok(())
+}
+
 impl Selections {
     /// The loader supplies the same validated snapshots it uses for watch
     /// baselines. An edge from the application has no separate parent lock.
@@ -77,7 +92,12 @@ impl Selections {
         };
         // Select both exact keys before any access to this dependency cache.
         let project = select(app, name, origin)?;
-        let owner = select(parent, name, origin)?.and_then(|p| p.commit.as_deref());
+        let declaring = select(parent, name, origin)?;
+        check_reference(name, declaring, dep)?;
+        if mode != Mode::Update {
+            check_reference(name, project, dep)?;
+        }
+        let owner = declaring.and_then(|p| p.commit.as_deref());
         let old = project.and_then(|p| p.commit.as_deref());
         if mode != Mode::Update && owner.is_some() && old.is_some() && owner != old {
             return Err(conflict(name));

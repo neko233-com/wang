@@ -201,7 +201,7 @@ impl Checker {
             #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
             let admitted = false;
             if !admitted || kind != TypedTaskKind::Int32 || self.typed_tasks.grouped
-                || !self.typed_tasks.prior.is_empty() || self.typed_tasks.helper.is_some()
+                || self.typed_tasks.helper.is_some()
                 || self.typed_tasks.checking_arm.is_some() || self.is_local("Task")
                 || self.lookup_global(module, "Task").is_some() || self.modules[module].aliases.contains_key("Task")
             {
@@ -259,7 +259,6 @@ impl Checker {
         if !self.typed_tasks.in_entry || self.scopes.len() != 2 || mutable
             || (serial && (!allow_serial || self.typed_tasks.helper.is_some()
                 || (!group && (self.typed_tasks.grouped || self.typed_tasks.wait.is_none())) || self.typed_tasks.join.is_some()
-                || self.typed_tasks.wait.as_ref().is_some_and(|wait| wait.recoverable)
                 || self.typed_tasks.ticket.as_deref() == Some(name)
                 || self.typed_tasks.queued.iter().any(|(ticket, _)| ticket == name)))
         {
@@ -398,10 +397,10 @@ impl Checker {
         if project.has_recoverable_typed_join() {
             if project.main_key().and_then(|key| project.functions.get(&key))
                 .is_some_and(|main| matches!(crate::ir::CheckedRootTasks::ordinary(project, main),
-                    Some(crate::ir::CheckedRootTasks::Single(site)) if site.wait().recoverable))
+                    Some(crate::ir::CheckedRootTasks::Single(_) | crate::ir::CheckedRootTasks::Serial(_))))
             { return Vec::new(); }
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
-                "E_TYPED_TASK_CONTEXT", "Task.JoinResult requires a direct return selecting the Ok and Err payloads")];
+                "E_TYPED_TASK_CONTEXT", "Task.JoinResult requires serial custody and closes all observers before conditional code or exit")];
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.typed_tasks.grouped {
@@ -677,7 +676,7 @@ mod tests {
         for bad in [
             src.replace("Result<int32, int32>", "Result<int32, int64>"),
             src.replace("Result.Ok(value) => value,", ""),
-            src.replace("Result.Err(code) => code", "Result.Err(code) if (code > 0) => code"),
+            src.replace("let r:", "if (true) { Assert(true); } let r:"),
             src.replace("Task.JoinResult(t)", "await t"),
             src.replace("let r:", "let alias = t; let r:").replace("Task.JoinResult(t)", "Task.JoinResult(alias)"),
             src.replace("return match", "let extra: Task<int32> = Task.Launch(worker, 1); return match"),
@@ -685,6 +684,37 @@ mod tests {
         for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
             ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
         { assert!(checked(src.into(), profile).is_err()); }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_join_results_compose_between_proved_idle_control_regions() {
+        let src = r#"
+            async fn reject(n: int32) -> int32 { Assert(false); return n; }
+            async fn use_value(n: int32) -> int32 { return n * 2; }
+            fn main() -> int32 {
+                let first: Task<int32> = Task.Launch(reject, 12);
+                let a: Result<int32, int32> = Task.JoinResult(first);
+                var seed: int32 = match (a) { Result.Ok(value) => value, Result.Err(reason) => reason };
+                if (seed == 1) { seed = seed + 5; } else { seed = 0; }
+                let next: Task<int32> = Task.Launch(use_value, seed);
+                let b: Result<int32, int32> = Task.JoinResult(next);
+                return match (b) { Result.Ok(value) => value, Result.Err(reason) => reason };
+            }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(src.into(), stock).unwrap();
+        let main = &project.functions[&project.main_key().unwrap()];
+        assert!(matches!(crate::ir::CheckedRootTasks::ordinary(&project, main),
+            Some(crate::ir::CheckedRootTasks::Serial(sites))
+                if sites.len() == 2 && sites.iter().all(|site| site.wait().recoverable)));
+        for bad in [
+            src.replace("seed = seed + 5;", "return 1;"),
+            src.replace("let a:", "if (true) { Assert(true); } let a:"),
+            src.replace("Task.JoinResult(next)", "Task.JoinResult(first)"),
+            src.replace("let b: Result<int32, int32> = Task.JoinResult(next);",
+                "if (true) { let b = Task.JoinResult(next); return 3; } let b = Task.JoinResult(next);"),
+        ] { assert!(checked(bad, stock).is_err()); }
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
