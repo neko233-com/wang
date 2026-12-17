@@ -199,6 +199,28 @@ array once; a surviving reference MUST NOT keep that array live or access it.
 - **THEN** outstanding backing bytes return to zero after each frame and the
   allocator-level peak does not increase with the number of repetitions.
 
+### Requirement: Win64 immutable local Arena owner copies
+
+The ordinary self-linked Windows x64 MSVC backend SHALL allow an immutable
+checked local Arena binding to copy another live immutable local Arena
+owner, rooted in a resolved Arena.Begin binding. Each successful copy MUST
+hold one frame-owner count and release it exactly once on lexical exit,
+including break, continue and return. The copy only admits another such
+binding and resolved Arena Alloc, Len and End receiver uses. Unsupported
+uses MUST remain explicit refusals.
+
+#### Scenario: Nonfinal local owner leaves
+
+- **WHEN** an inner copy or copy chain leaves its scope without End
+- **THEN** an outer owner and its existing slots stay live, without copying any slot data
+- **AND** final owner release returns current backing once; weak slot references do not keep the backing alive
+
+#### Scenario: Explicit End is shared without invalidating the owners
+
+- **WHEN** one owner calls End while another alias exists
+- **THEN** all owners observe an ended frame and backing is returned once
+- **AND** the checked ended-frame refusal remains, and all existing references and owner descriptors can still retire
+
 ### Requirement: Local scalar and strong-member record
 
 A private non-generic local record (uint32 or Arc<int64>, then Arc<int64>) MUST own one strong reference per strong field per live copy. Acquire in declaration order and publish the complete value before releasing old fields, including self-copy. On recoverable failure release only the acquired prefix of the new value. Lexical exit MUST release each current strong field once in reverse order. Unproved uses MUST fail before execution.

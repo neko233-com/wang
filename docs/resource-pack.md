@@ -382,7 +382,7 @@ assets, read a selection implicitly, or change V2, config or a current
 pointer. No actual large-disk throughput, crash durability or production
 qualification is claimed.
 
-## Separate ordinary striped asset receipt (Win64 Rust opt-in)
+## Separate ordinary striped asset receipt (Win64 opt-in)
 
 The Rust `prepare_local_striped_asset` route takes one direct ordinary source
 file and 2–16 nonempty ordered stripe lengths and SHA-256 fingerprints. It
@@ -405,5 +405,87 @@ of that asset only. All ordered segments and exact summed rounded-chunk and
 sibling-proof costs are checked before opening data or sidecars. Only touched
 stripes are opened, one sidecar/payload pair at a time, and the entire result
 is private until every proof verifies. There is no legacy or whole-shard
-fallback. No cross-page/cross-asset semantics, new CLI, V2 format migration,
+fallback. No cross-page/cross-asset semantics, V2 format migration,
 power-loss durability or large-platform qualification is implied.
+
+### Explicit striped CLI (Windows x64 MSVC)
+
+Use `resource-striped-pack` and `resource-striped-read` only for this format.
+Supply the plan inline: repeat `--stripe <sha256>:<length>` in source byte order
+for 2–16 nonempty stripe entries. Digests and the 16-byte asset ID are lowercase
+hex; lengths, offsets, and byte ceilings are canonical decimal u64. The
+producer validates the plan before accessing input or the store. Give one
+exact absolute source directory, one plain direct leaf, one absolute
+provisioned store, a namespace and asset ID, and three explicit ceilings:
+`--max-source-bytes` for source length, `--max-stage-bytes` for any live stage,
+and `--max-publication-bytes` for all possible newly written payloads, proof
+indexes and the receipt before reuse. `--prior-receipt-sha256` is optional and
+is used only if supplied through the caller's independent custody.
+
+Successful pack stdout is one `wang.resource-striped-pack.result/1` JSON row.
+All byte counts are decimal strings. `exported_receipt_sha256` is a candidate
+for independent approval and retention, not a trusted pointer or an
+activation instruction. The reader accepts only an explicitly supplied
+`--receipt-sha256`, expected namespace and asset, and separate
+`--max-verify-bytes` (rounded touched chunks) and `--max-proof-bytes` (sibling
+digests) ceilings. It does not discover or adopt any pin. Only successful
+verification of every segment returns raw stdout; missing, malformed,
+wrong-scope, corrupt or over-budget reads return no asset bytes. A pipe error
+after verification is a separate output failure, not an integrity failure.
+
+#### Tiny two-file A/B acceptance fixture
+
+Use a fresh disposable, already provisioned private store (plain
+`writer.lock`, `shards/`, `catalog/`) and a disjoint sibling source directory
+on the same local fixed drive, never an existing game store. Set `$wang` to
+the exact newly built Win64 CLI and `$src`, `$store` to those absolute paths.
+The controlled fixture generator is the pin authority for this smoke:
+retain A/B pins separately in the process; applications need their own
+independent handoff. Use PowerShell 7, and write exact bytes with no newline.
+
+```powershell
+$PSNativeCommandUseErrorActionPreference = $false
+$asset = '11111111111111111111111111111111'
+$ns = 'studio.game'
+$srcFile = Join-Path $src 'fixture.bin'
+$a0 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+$peer = 'ade099751d2ea9f3393f0f32d20c6b980dd5d3b0989dea599b966ae0d3cd5a1e'
+$b0 = '4c8a43980498636e9c1d1595fa5d115af7937c2422dfe68a2520a52b7a5fb4de'
+$packArgs = @('--source-root', $src, '--source-leaf', 'fixture.bin',
+  '--store', $store, '--namespace', $ns, '--asset', $asset,
+  '--max-source-bytes', '7', '--max-stage-bytes', '512', '--max-publication-bytes', '1024')
+[IO.File]::WriteAllBytes($srcFile, [Text.Encoding]::ASCII.GetBytes('abcXYZ'))
+$row = @(& $wang resource-striped-pack @packArgs --stripe "${a0}:3" --stripe "${peer}:3")
+if ($LASTEXITCODE -ne 0 -or $row.Count -ne 1) { throw 'striped A pack' }
+$a = $row | ConvertFrom-Json
+
+[IO.File]::WriteAllBytes($srcFile, [Text.Encoding]::ASCII.GetBytes('defgXYZ'))
+$row = @(& $wang resource-striped-pack @packArgs --stripe "${b0}:4" --stripe "${peer}:3" --prior-receipt-sha256 $a.exported_receipt_sha256)
+if ($LASTEXITCODE -ne 0 -or $row.Count -ne 1) { throw 'striped B pack' }
+$b = $row | ConvertFrom-Json
+if ($b.exported_receipt_sha256 -ceq $a.exported_receipt_sha256 -or
+    $b.reused_stripes -ne 1 -or $b.newly_published_shard_bytes -cne '4') { throw 'striped A/B identity' }
+
+$readArgs = @('--store', $store, '--namespace', $ns, '--asset', $asset,
+  '--length', '4', '--max-proof-bytes', '0')
+$got = @(& $wang resource-striped-read @readArgs --receipt-sha256 $a.exported_receipt_sha256 --offset 2 --max-verify-bytes 6)
+if ($LASTEXITCODE -ne 0 -or $got.Count -ne 1 -or $got[0] -cne 'cXYZ') { throw 'striped A bytes' }
+$got = @(& $wang resource-striped-read @readArgs --receipt-sha256 $b.exported_receipt_sha256 --offset 3 --max-verify-bytes 7)
+if ($LASTEXITCODE -ne 0 -or $got.Count -ne 1 -or $got[0] -cne 'gXYZ') { throw 'striped B bytes' }
+$got = @(& $wang resource-striped-read @readArgs --receipt-sha256 $b.exported_receipt_sha256 --offset 3 --max-verify-bytes 6)
+if ($LASTEXITCODE -eq 0 -or $got.Count -ne 0) { throw 'striped budget did not refuse without stdout' }
+
+# Deliberately corrupt only the second three-byte shard of this disposable fixture.
+$peerFile = Join-Path $store "shards\$peer.bin"
+[IO.File]::WriteAllBytes($peerFile, [Text.Encoding]::ASCII.GetBytes('X!Z'))
+$got = @(& $wang resource-striped-read @readArgs --receipt-sha256 $b.exported_receipt_sha256 --offset 3 --max-verify-bytes 7)
+if ($LASTEXITCODE -eq 0 -or $got.Count -ne 0) { throw 'striped corruption leaked stdout' }
+```
+
+Both examples touch two ordinary shard files; each is shorter than a chunk,
+so the sibling proof budget is zero. For byte-exact raw capture use the
+attached verifier's binary stdout capture. The held-handle Rust fixture also
+checks exact unchanged peer file IDs and sidecar bytes across A/B. Preserve
+receipts as required and clean only the owned fixture files and directories
+after all processes exit. This does not test huge/sparse files, the OS cache,
+other platforms, encrypted content, multi-asset or cross-page reads.

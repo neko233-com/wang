@@ -29,10 +29,15 @@ pub(super) fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-pub(super) fn checked_layout(namespace: &str, stripes: &[ShardObject]) -> io::Result<(u64, usize)> {
+pub(super) fn checked_namespace(namespace: &str) -> io::Result<()> {
     if namespace.len() > 255 || !crate::hot_schema::valid_id(namespace) {
         return Err(invalid("striped asset requires a stable resource namespace"));
     }
+    Ok(())
+}
+
+pub(super) fn checked_layout(namespace: &str, stripes: &[ShardObject]) -> io::Result<(u64, usize)> {
+    checked_namespace(namespace)?;
     if !(MIN_STRIPES..=MAX_STRIPES).contains(&stripes.len()) {
         return Err(invalid("striped asset requires between 2 and 16 physical stripes"));
     }

@@ -2,12 +2,12 @@
 
 use super::{file_options, identify, invalid, publish_with, shard_name, verify_content,
     FilePolicy, HeldDir, Identity, LocalPackStore, Stage, CATALOG, FILE_SHARE_READ, PACK_BUFFER_BYTES, SHARDS,
-    product::{canonical_root_argument, contains_physical, source_key},
+    product::{canonical_root_argument, contains_physical, exact_hex, exact_len, source_key},
 };
 use crate::project_shards::pack::{
     chunks::{chunk_range_cost, AuthenticatedRange, ChunkReadLimits, MAX_RANGE_BYTES,
         persisted::{chunk_index_leaf, chunk_index_storage_bytes, PersistedChunkIndex}},
-    striped::{checked_layout, decode, encode, Receipt, Row, MAX_RECEIPT_BYTES},
+    striped::{checked_layout, checked_namespace, decode, encode, Receipt, Row, MAX_RECEIPT_BYTES, MAX_STRIPES, MIN_STRIPES},
     AssetId, ShardObject,
 };
 use sha2::{Digest, Sha256};
@@ -126,8 +126,10 @@ pub fn prepare_local_striped_asset(
         return Err(invalid("striped asset would exceed an explicit staging or publication budget"));
     }
 
-    let source_dir = HeldDir::open(canonical_root_argument(source_root)?)?;
-    let store_dir = HeldDir::open(canonical_root_argument(store)?)?;
+    let source_root = canonical_root_argument(source_root)?;
+    let store_root = canonical_root_argument(store)?;
+    let source_dir = HeldDir::open(source_root)?;
+    let store_dir = HeldDir::open(store_root)?;
     if contains_physical(&source_dir, &store_dir)? || contains_physical(&store_dir, &source_dir)? {
         return Err(invalid("striped source and store must occupy disjoint held roots"));
     }
@@ -194,6 +196,64 @@ pub fn prepare_local_striped_asset(
     })
 }
 
+/// Parse the canonical inline plan independently of local filesystem state.
+fn parse_inline_plan(entries: &[String]) -> io::Result<Vec<ShardObject>> {
+    if !(MIN_STRIPES..=MAX_STRIPES).contains(&entries.len()) {
+        return Err(invalid("striped asset requires between 2 and 16 physical stripes"));
+    }
+    entries.iter().map(|entry| {
+        let (digest, len) = entry.split_once(':')
+            .ok_or_else(|| invalid("stripe must be exact lowercase SHA256:LENGTH"))?;
+        Ok(ShardObject { digest: exact_hex(digest)?, len: exact_len(len)? })
+    }).collect()
+}
+
+/// String-facing ordinary writer. No plan file, source scan or receipt discovery.
+/// This exact ordered plan and its byte ceilings are admitted before file access.
+pub fn prepare_local_striped_asset_from_plan(
+    source_root: &Path, source_leaf: &str, store: &Path, namespace: &str, asset: &str,
+    entries: &[String], prior_receipt_sha256: Option<&str>, max_source_bytes: &str,
+    max_stage_bytes: &str, max_publication_bytes: &str,
+) -> io::Result<LocalStripedAssetInstall> {
+    let asset = exact_hex(asset)?;
+    let expected = parse_inline_plan(entries)?;
+    let prior = prior_receipt_sha256.map(exact_hex::<32>).transpose()?;
+    let limits = LocalStripedAssetLimits {
+        source_bytes: exact_len(max_source_bytes)?,
+        stage_bytes: exact_len(max_stage_bytes)?,
+        publication_bytes: exact_len(max_publication_bytes)?,
+    };
+    prepare_local_striped_asset(source_root, source_leaf, store, namespace, asset, &expected, prior, limits)
+}
+
+fn checked_output_range(offset: u64, length: u64) -> io::Result<()> {
+    if length == 0 || length > MAX_RANGE_BYTES || offset.checked_add(length).is_none() {
+        return Err(invalid("striped resource requires a bounded nonempty output range"));
+    }
+    Ok(())
+}
+
+/// String-facing ordinary reader. Only the independently authorized .stripes
+/// receipt is considered; no V2 reader or ambient pointer is consulted.
+pub fn read_local_striped_asset_range(
+    store: &Path, namespace: &str, receipt_sha256: &str, asset: &str, offset: &str,
+    length: &str, max_verify_bytes: &str, max_proof_bytes: &str,
+) -> io::Result<AuthenticatedRange> {
+    let receipt = exact_hex(receipt_sha256)?;
+    let asset = exact_hex(asset)?;
+    let (offset, length) = (exact_len(offset)?, exact_len(length)?);
+    checked_output_range(offset, length)?;
+    let limits = ChunkReadLimits {
+        payload_bytes: exact_len(max_verify_bytes)?,
+        proof_bytes: exact_len(max_proof_bytes)?,
+    };
+    if limits.payload_bytes < length {
+        return Err(invalid("striped range exceeds an aggregate verification budget"));
+    }
+    LocalStripedAssetReader::open(store, namespace, asset, receipt)?.read_range(offset, length, limits)
+}
+
+
 /// One caller-pinned ordinary striped asset. The exact .stripes handle
 /// and its parent identities remain held through each read.
 pub struct LocalStripedAssetReader {
@@ -210,6 +270,7 @@ impl LocalStripedAssetReader {
     pub fn open(store: &Path, namespace: &str, asset: AssetId, independent_receipt_sha256: [u8; 32])
         -> io::Result<Self>
     {
+        checked_namespace(namespace)?;
         let root = HeldDir::open(canonical_root_argument(store)?)?;
         let catalog = HeldDir::open(root.path.join(CATALOG))?;
         let shards = HeldDir::open(root.path.join(SHARDS))?;
@@ -232,9 +293,7 @@ impl LocalStripedAssetReader {
     /// file. Only one proof/data handle pair is live at a time. A failed later
     /// stripe discards the private prefix; no bytes from it are returned.
     pub fn read_range(&self, offset: u64, length: u64, limits: ChunkReadLimits) -> io::Result<AuthenticatedRange> {
-        if length == 0 || length > MAX_RANGE_BYTES || offset.checked_add(length).is_none() {
-            return Err(invalid("striped resource requires a bounded nonempty output range"));
-        }
+        checked_output_range(offset, length)?;
         self.check()?;
         let segments = self.receipt.page.striped_asset_segments(self.asset, offset, length)?;
         let mut plan = Vec::with_capacity(segments.len());
@@ -267,5 +326,54 @@ impl LocalStripedAssetReader {
         if bytes.len() != length as usize { return Err(invalid("striped output length did not reconcile")); }
         self.check()?;
         Ok(AuthenticatedRange { bytes, verified_payload_bytes: payload_bytes, verified_proof_bytes: proof_bytes })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn striped_inline_plan_is_ordered_bounded_and_canonical() {
+        let first = format!("{}:65539", "aa".repeat(32));
+        let second = format!("{}:4", "bb".repeat(32));
+        assert_eq!(parse_inline_plan(&[first.clone(), second.clone()]).unwrap(), [
+            ShardObject { digest: [0xaa; 32], len: 65539 },
+            ShardObject { digest: [0xbb; 32], len: 4 },
+        ]);
+        assert!(parse_inline_plan(std::slice::from_ref(&first)).is_err());
+        assert!(parse_inline_plan(&vec![first.clone(); MAX_STRIPES + 1]).is_err());
+        for malformed in [
+            format!("{}:4", "BB".repeat(32)),
+            format!("{}:04", "bb".repeat(32)),
+            format!("{}:18446744073709551616", "bb".repeat(32)),
+            format!("{}:4:5", "bb".repeat(32)),
+            format!(" {}:4", "bb".repeat(32)),
+        ] {
+            assert!(parse_inline_plan(&[first.clone(), malformed]).is_err());
+        }
+
+        // Invalid goal or caps must fail before this deliberately invalid root
+        // can reach any path operations.
+        let root = Path::new("not-an-absolute-root");
+        let asset = "19".repeat(16);
+        let plan = [first, second];
+        let error = prepare_local_striped_asset_from_plan(
+            root, "one.bin", root, "studio.game", &asset, &plan,
+            None, "65543", "65538", "100000",
+        ).unwrap_err();
+        assert_eq!(error.to_string(), "striped asset would exceed an explicit staging or publication budget");
+        let error = prepare_local_striped_asset_from_plan(
+            Path::new(r"A:\not-opened-source"), "one.bin", root, "studio.game", &asset, &plan,
+            None, "65543", "65539", "100000",
+        ).unwrap_err();
+        assert_eq!(error.to_string(), "resource root must be a dedicated absolute ordinary local directory");
+        let pin = "ab".repeat(32);
+        let error = read_local_striped_asset_range(root, "studio.game", &pin, &asset,
+            "18446744073709551615", "1", "1", "0").unwrap_err();
+        assert_eq!(error.to_string(), "striped resource requires a bounded nonempty output range");
+        let error = read_local_striped_asset_range(root, "studio.game", &pin, &asset,
+            "1", "3", "2", "0").unwrap_err();
+        assert_eq!(error.to_string(), "striped range exceeds an aggregate verification budget");
     }
 }

@@ -144,7 +144,50 @@ static void boundaries(void) {
     CHECK(!descriptors && allocations == 5 && releases == 5 && failures == 4);
 }
 
-int main(void) {
+static void alias_lifetime(void) {
+    slot_t frame = op(228, 0);
+    slot_t ref = wang_ownership(229, frame, 41);
+    slot_t alias = op(235, frame);
+    OwnFrame *owner = (OwnFrame *)(intptr_t)frame;
+    CHECK(ref && alias == frame && owner->owners == 2);
+    CHECK(descriptors == 2 && live == 1 && bytes == 128 && allocations == 1);
+    op(234, alias);
+    CHECK(owner->owners == 1 && !releases && op(232, ref) == 41);
+    op(234, frame);
+    CHECK(descriptors == 2 && !live && !bytes && releases == 1);
+    CHECK(owner->ended && !owner->owners && owner->refs == 1 && !owner->slots);
+    expected = "arena: owner retain rejected";
+    CHECK(!op(235, frame) && !expected);
+    expected = "arena: frame has ended";
+    CHECK(!op(232, ref) && !expected);
+    op(233, ref);
+    CHECK(!descriptors);
+
+    frame = op(228, 0);
+    ref = wang_ownership(229, frame, 19);
+    alias = op(235, frame);
+    CHECK(alias == frame && live == 1 && allocations == 2);
+    op(231, alias);
+    op(231, frame);
+    CHECK(!live && !bytes && releases == 2 && !op(230, frame));
+    const slot_t ended_copy = op(235, alias);
+    CHECK(ended_copy == frame && descriptors == 2);
+    op(233, ref);
+    op(234, alias);
+    op(234, frame);
+    CHECK(descriptors == 1 && !op(230, ended_copy));
+    op(234, ended_copy);
+    CHECK(!descriptors && !live && releases == 2 && failures == 2);
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "aliases")) {
+        alias_lifetime();
+        printf("arena aliases: alloc=%u returned=%u live=%u descriptors=%u refusals=%u\n",
+               allocations, releases, live, descriptors, failures);
+        return 0;
+    }
+    CHECK(argc == 1);
     boundaries();
     CHECK(peak == 1536);
     for (unsigned pass = 0; pass < 256; ++pass) {

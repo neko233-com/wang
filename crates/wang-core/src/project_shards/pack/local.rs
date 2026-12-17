@@ -435,7 +435,10 @@ pub use read::{
 pub use read::{LocalResourceReadKind, LocalResourceReadSession, LocalResourceSessionRange};
 
 mod striped;
-pub use striped::{prepare_local_striped_asset, LocalStripedAssetInstall, LocalStripedAssetLimits, LocalStripedAssetReader};
+pub use striped::{
+    prepare_local_striped_asset, prepare_local_striped_asset_from_plan, read_local_striped_asset_range,
+    LocalStripedAssetInstall, LocalStripedAssetLimits, LocalStripedAssetReader,
+};
 
 mod receipt;
 pub use receipt::LocalReuseReceipt;

@@ -76,7 +76,7 @@ slot_t wang_ownership(int64_t op, slot_t a, slot_t b) {
         return (intptr_t)frame;
     }
     if (!a) {
-        if (op == 227 || op == 232) OWN_FAIL("ownership: empty handle");
+        if (op == 227 || op == 232 || op == 235) OWN_FAIL("ownership: empty handle");
         return 0;
     }
     if (op < 228) {
@@ -129,6 +129,17 @@ slot_t wang_ownership(int64_t op, slot_t a, slot_t b) {
         return (intptr_t)ref;
     }
     if (op == 230) return frame->len;
+    if (op == 235) {
+        /* Only a live lexical owner may be retained. End changes slot
+         * access, not the lifetime of its still-owned descriptor. */
+        const int64_t max_owners = (int64_t)(((uint64_t)-1) >> 1);
+        if (frame->owners <= 0 || frame->owners == max_owners) {
+            OWN_FAIL("arena: owner retain rejected");
+            return 0;
+        }
+        ++frame->owners;
+        return a;
+    }
     if (op == 232) {
         if (frame->ended) { OWN_FAIL("arena: frame has ended"); return 0; }
         return frame->slots[ref->index];

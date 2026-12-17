@@ -37,6 +37,8 @@ mod resource_pack;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod resource_chunk_index;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod resource_striped;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod resource_read;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod resource_partition_index;
@@ -139,6 +141,12 @@ enum Command {
     /// Install one immutable ordinary chunk sidecar for an independently pinned shard.
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     ResourceChunkIndex(resource_chunk_index::Options),
+    /// Seal one ordinary striped asset from an exact ordered plan; does not activate it.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ResourceStripedPack(resource_striped::PackOptions),
+    /// Read an ordinary striped asset by independently approved receipt digest.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ResourceStripedRead(resource_striped::ReadOptions),
     /// Enroll one exact pinned immutable resource partition index.
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     ResourcePartitionIndex(resource_partition_index::Options),
@@ -518,6 +526,10 @@ fn main() {
         Command::ResourceRead(input) => resource_read::run(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         Command::ResourceChunkIndex(input) => resource_chunk_index::run(input),
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        Command::ResourceStripedPack(input) => resource_striped::run_pack(input),
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        Command::ResourceStripedRead(input) => resource_striped::run_read(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         Command::ResourcePartitionIndex(input) => resource_partition_index::run(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

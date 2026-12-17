@@ -12,6 +12,8 @@ pub(super) enum Cleanup {
     PackedList { owner: PackedPlace, handle: Value },
     DenseList { declaration: wang_core::ast::ExprId, handle: Value },
     LocalStrong { declaration: u32, variable: Variable },
+    // An immutable Begin or alias contributes exactly one frame owner.
+    LocalArena { variable: Variable, handle: Value, alias: bool },
     // A replacement can occur on just one CFG edge. Read the current value at
     // the exit, never the SSA value that happened to initialize this binding.
     Record { declaration: u32, variable: Variable, paired: bool },
@@ -68,6 +70,9 @@ impl AotCompiler<'_> {
         for &entry in state.drops[start..].iter().rev() {
             match entry {
                 Cleanup::Fixed(value, op) => { self.own(builder, op, value, None); }
+                Cleanup::LocalArena { handle, .. } => {
+                    self.own(builder, local_arena::RELEASE, handle, None);
+                }
                 Cleanup::TemporaryText(value) => self.free_rt(builder, value),
                 Cleanup::PackedList { handle, .. } => self.free_rt(builder, handle),
                 Cleanup::DenseList { handle, .. } => self.drop_dense_list(builder, handle),

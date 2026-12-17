@@ -7,5 +7,5 @@ End updates all in-scope origins of that frame. A join combines possible End fac
 ## Limits and validation
 
 - Negative cases stop at build_sources diagnostics, including receiver spans. Do not generate images for those sources.
-- Live copies use the source VM and a fresh archive-only VM run. Win64 own_result still declines arena identifier copies; record that limitation using a healthy copy only, and retain the previous direct-frame fixture as a native control.
+- Original validation used the source and fresh archive-only VM, an explicit Win64 rejection of alias copies, and the existing native direct-frame control. The separate `admit-win64-local-arena-copies` change only adds immutable direct strong-owner copies; the original fixture's weak copies and reassignments are not admitted by that change.
 - Existing runtime guards remain necessary. This is a lexical check, not a general lifetime or escape proof. No editor changes: syntax, diagnostics transport and codes are unchanged.

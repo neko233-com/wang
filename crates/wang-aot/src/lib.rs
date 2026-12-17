@@ -88,6 +88,7 @@ mod package_pruning;
 mod packed_local;
 mod packed_list;
 mod dense_list;
+mod local_arena;
 mod local_strong;
 mod numeric_pow;
 mod fma32;
@@ -366,7 +367,7 @@ fn drop_op(ty: &Type) -> Option<i64> {
         Type::InlineSum(layout) if layout.owns_rc() => Some(222),
         Type::Weak(_) => Some(224),
         Type::ArenaRef(_) => Some(233),
-        Type::Arena => Some(234),
+        Type::Arena => Some(local_arena::RELEASE),
         _ => None,
     }
 }
@@ -1062,6 +1063,7 @@ struct FnState {
     unique_strings: HashMap<u32, Variable>,
     drops: Vec<Cleanup>,
     local_strong: Option<Box<local_strong::Plan>>,
+    local_arena: Option<Box<local_arena::Plan>>,
     loops: Vec<(LoopId, LoopTargets)>,
     cancel_block: Option<Block>,
     test_init_exit: Option<Block>,
@@ -1104,6 +1106,7 @@ impl FnState {
             unique_strings: HashMap::new(),
             drops: Vec::new(),
             local_strong: None,
+            local_arena: None,
             loops: Vec::new(),
             cancel_block: None,
             test_init_exit: None,
@@ -1938,6 +1941,9 @@ impl<'a> AotCompiler<'a> {
                 && !self.test_mode && !state.fallible_task_frame
             {
                 state.local_strong = local_strong::Plan::checked(self.program, f, body);
+            }
+            if state.ordinary_invocation_rollback && !self.test_mode && !state.fallible_task_frame {
+                state.local_arena = local_arena::Plan::checked(self.program, f);
             }
             self.compile_block(builder, state, body)?;
             if matches!(state.typed_phase,
@@ -2983,6 +2989,9 @@ impl<'a> AotCompiler<'a> {
                 if state.local_strong.as_ref().is_some_and(|plan| plan.owns(init.id)) {
                     return self.bind_local_strong(builder, state, name, init);
                 }
+                if self.bind_local_arena(builder, state, name, init)? {
+                    return Ok(());
+                }
                 if let Some(module) = state.source_module {
                     if state.dense_i32 {
                         if let Some(plan) = wang_core::ir::dense_list_binding(self.program, module, init)? {
@@ -3399,6 +3408,9 @@ impl<'a> AotCompiler<'a> {
                 if let Some(var) = state.lookup(name) {
                     // A read may escape through a copy, object, collection or
                     // call. The special append LHS bypasses this read.
+                    if state.is_local_arena_alias(var) {
+                        return Err(local_arena::ESCAPING_ALIAS.into());
+                    }
                     state.mark_unique(builder, var, false);
                     return Ok(builder.use_var(var));
                 }
@@ -4432,7 +4444,17 @@ impl<'a> AotCompiler<'a> {
                         builder, state, receiver, key, &key_ty, &value_ty, access.op, key_temporary,
                     );
                 }
-                let receiver = self.expr(builder, state, base)?;
+                let receiver = if recv_ty == Type::Arena && matches!(name, "Alloc" | "Len" | "End") {
+                    if let Some(alias) = self.local_arena_variable(state, base)
+                        .filter(|&variable| state.is_local_arena_alias(variable))
+                    {
+                        builder.use_var(alias)
+                    } else {
+                        self.expr(builder, state, base)?
+                    }
+                } else {
+                    self.expr(builder, state, base)?
+                };
                 match recv_ty {
                     ref ty if drop_op(ty).is_some() => {
                         let op = match (ty, name) {

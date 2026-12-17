@@ -1,0 +1,38 @@
+fn early(exit_now:bool)->int64 {
+    let frame = Arena.Begin();
+    let first:arenaref<int64> = frame.Alloc(42);
+    {
+        let alias = frame;
+        let copy = alias;
+        let second:arenaref<int64> = copy.Alloc(19);
+        if (exit_now) { return first.Get() + second.Get(); }
+    }
+    AssertEq(frame.Len(), 2);
+    return first.Get();
+}
+
+fn main() {
+    AssertEq(early(false), 42);
+    AssertEq(early(true), 61);
+    let frame = Arena.Begin();
+    let first:arenaref<int64> = frame.Alloc(17);
+    var step:int64 = 0;
+    while (step < 3) {
+        let alias = frame;
+        let slot:arenaref<int64> = alias.Alloc(step + 1);
+        AssertEq(slot.Get(), step + 1);
+        step += 1;
+        if (step == 1) { continue; }
+        if (step == 2) { break; }
+    }
+    AssertEq(first.Get(), 17);
+    AssertEq(frame.Len(), 3);
+    {
+        let alias = frame;
+        alias.End();
+        AssertEq(frame.Len(), 0);
+    }
+    frame.End();
+    AssertEq(frame.Len(), 0);
+    Io.Println("arena local strong copy: ok");
+}
