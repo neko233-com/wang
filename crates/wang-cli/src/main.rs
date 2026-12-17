@@ -271,12 +271,6 @@ enum Command {
         /// Publish a fresh Win64 server or app generation with --no-plugins and a new direct-child --out.
         #[arg(long)]
         publish_new: bool,
-        /// Publish one dependency-free Win64 server with separately authenticated provider COFF reuse.
-        #[arg(long, requires_all = ["publish_new", "no_plugins", "out"], conflicts_with_all = [
-            "private_symbols", "derive_selector", "runtime", "vm", "target", "backend",
-            "fast_compile", "incremental", "session", "prune", "profile"
-        ])]
-        module_partition: bool,
         /// Exclude native module stems or builtin namespaces, or pkg:KEY for the exact
         /// direct dependency's own files. Other packages remain. Never falls back to VM.
         #[arg(long, value_delimiter = ',')]
@@ -641,19 +635,11 @@ fn main() {
             incremental,
             session,
             publish_new,
-            module_partition,
             prune,
             profile,
             derive_selector,
             derive_selector_sha256,
         } => {
-            if module_partition {
-                let defaults = publish_new && no_plugins && !session && !vm && runtime.is_none()
-                    && target.is_none() && backend.is_none() && !fast_compile && !incremental
-                    && prune.is_empty() && profile.is_none() && derive_selector.is_none()
-                    && derive_selector_sha256.is_none() && mode.eq_ignore_ascii_case("server");
-                exit(native_release_publish::run_partition(&path, out.as_deref(), defaults));
-            }
             if publish_new {
                 let defaults = no_plugins && !session && !vm && runtime.is_none()
                     && target.is_none() && backend.is_none()

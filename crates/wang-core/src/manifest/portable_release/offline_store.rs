@@ -90,7 +90,7 @@ impl PreparedOfflineImport<'_> {
 
 /// Explicit claims only; nothing here substitutes for an actual account
 /// approval, a verified immutable store member or an admitted local project.
-pub struct ModuleEnablePlan<'a> {
+pub(crate) struct ModuleEnablePlan<'a> {
     pub project: &'a std::path::Path,
     pub alias: &'a str,
     pub profile: Option<&'a str>,
@@ -105,14 +105,14 @@ pub struct ModuleEnablePlan<'a> {
 }
 
 #[derive(Debug)]
-pub enum ModuleEnablePlanError {
+pub(crate) enum ModuleEnablePlanError {
     Claims, Approval, Store, Project(Vec<Diagnostic>), Output,
 }
 
 /// Check one explicitly selected, already imported leaf and render a portable
 /// V5 candidate. No policy, store or project mutation, fetch, execution or
 /// activation; the sink runs while audited input custody remains live.
-pub fn plan_local_module_enable(
+pub(crate) fn plan_local_module_enable(
     request: ModuleEnablePlan<'_>, output: impl FnOnce(&str) -> std::io::Result<()>,
 ) -> Result<(), ModuleEnablePlanError> {
     use ModuleEnablePlanError as Error;
@@ -210,4 +210,24 @@ pub(crate) fn check_locked_offline_project<'lease>(
         pending.recheck(&latest).map_err(denied)?;
         Ok(())
     }).map_err(OfflineStoreRefusal::Check)
+}
+
+#[cfg(test)]
+mod held_enable_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn private_enable_preview_rejects_wrong_transcript_before_any_path() {
+        let raw_tag = "1".repeat(40);
+        let commit = "2".repeat(40);
+        let content_id = "3".repeat(64);
+        let release_sha256 = "4".repeat(64);
+        let request = ModuleEnablePlan { project: std::path::Path::new("not-opened"),
+            alias: "example", profile: None, origin: "https://example.org/studio/mods",
+            subdir: "libs/example", module: "example", version: "1.2.3",
+            raw_tag: &raw_tag, commit: &commit, content_id: &content_id,
+            release_sha256: &release_sha256 };
+        assert!(matches!(plan_local_module_enable(request, |_| panic!("must not emit a refusal")),
+            Err(ModuleEnablePlanError::Claims)));
+    }
 }

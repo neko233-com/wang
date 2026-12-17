@@ -7487,8 +7487,7 @@ pub enum NativeInput<'a> {
     Incremental(&'a wang_core::driver::CheckedNativeSource, &'a NativeObjectCache),
 }
 
-#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
-pub use native_cache::module_root::{build_native_scalar_partition, NativeScalarPartition};
+
 
 /// Additional exclusions are exact directly imported package keys. They
 /// are never folded into the checker's policy or the legacy stem namespace.

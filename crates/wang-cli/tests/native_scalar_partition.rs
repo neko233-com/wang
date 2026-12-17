@@ -64,7 +64,7 @@ fn receipt(dir: &Path, expected_reuse: bool) -> serde_json::Value {
 }
 
 #[test]
-#[ignore = "requires an isolated real current-user DPAPI profile with owned scratch and Windows Jobs"]
+#[ignore = "requires a separately reviewed candidate with the D08 CLI route admitted and an isolated real Win64 DPAPI profile"]
 fn stock_partition_reuses_provider_and_publishes_both_coffs() {
     // Merely setting LOCALAPPDATA does not isolate the actual KnownFolder.
     // Run only in an independently admitted disposable Windows account/VM.

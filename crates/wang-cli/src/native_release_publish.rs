@@ -29,7 +29,7 @@ pub(crate) fn run(path: &Path, out: Option<&Path>, mode: &str, defaults: bool) -
 }
 
 // A separate versioned receipt: the root COFF is not the complete link input.
-#[cfg(any(test, all(windows, target_arch = "x86_64", target_env = "msvc")))]
+#[cfg(test)]
 fn partition_receipt(
     fingerprint: &[u8; 32], root: &[u8], provider: &[u8], pe: &[u8], reused: bool,
 ) -> Result<Vec<u8>, String> {
@@ -82,21 +82,6 @@ mod partition_receipt_tests {
     }
 }
 
-pub(crate) fn run_partition(path: &Path, out: Option<&Path>, defaults: bool) -> i32 {
-    let usage = "E_NATIVE_PARTITION_OPTIONS: use build-bin PACKAGE --no-plugins --publish-new --module-partition -o NEW_LEAF on local Win64 server";
-    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
-    let result = match (defaults, out) {
-        (true, Some(leaf)) => win64::publish_partition(path, leaf, usage),
-        _ => Err(usage.to_owned()),
-    };
-    #[cfg(not(all(windows, target_arch = "x86_64", target_env = "msvc")))]
-    let result: Result<(), String> = { let _ = (path, out, defaults); Err(usage.to_owned()) };
-    match result {
-        Ok(()) => 0,
-        Err(error) => { eprintln!("{error}"); 1 }
-    }
-}
-
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 use win64::publish;
 
@@ -114,7 +99,7 @@ mod win64 {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use wang_core::driver::{build_native_partition_source, SourceWatchSession};
+    use wang_core::driver::SourceWatchSession;
     use wang_core::project::LocalWorkspaceRoot;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, MoveFileExW, BY_HANDLE_FILE_INFORMATION,
@@ -188,7 +173,6 @@ mod win64 {
         directory: Directory,
         image: PathBuf,
         object: PathBuf,
-        provider: Option<PathBuf>,
         pack: PathBuf,
     }
 
@@ -207,7 +191,7 @@ mod win64 {
                         })?;
                         return Ok(Self {
                             directory, image: path.join(format!("{stem}.exe")),
-                            object: path.join(format!("{stem}.obj")), provider: None, pack: path.join(PACK),
+                            object: path.join(format!("{stem}.obj")), pack: path.join(PACK),
                         });
                     }
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -228,9 +212,8 @@ mod win64 {
             Ok(())
         }
 
-        fn expected_paths(&self) -> Vec<&Path> {
-            [&self.image, &self.object, &self.pack].into_iter().map(PathBuf::as_path)
-                .chain(self.provider.as_deref()).collect()
+        fn expected_paths(&self) -> [&Path; 3] {
+            [&self.image, &self.object, &self.pack]
         }
 
         fn inspect_files(&self, root: &Directory, complete: bool) -> io::Result<Vec<PathBuf>> {
@@ -257,9 +240,7 @@ mod win64 {
                 files.push(path);
             }
             if complete && files.len() != expected.len() {
-                return Err(io::Error::other(if self.provider.is_some() {
-                    "native partition generation must have both objects, its image and its receipt"
-                } else { "native generation does not have exactly image, object and pack" }));
+                return Err(io::Error::other("native generation does not have exactly image, object and pack"));
             }
             Ok(files)
         }
@@ -344,82 +325,6 @@ mod win64 {
         {
             return Err(invalid());
         }
-        Ok(())
-    }
-
-    pub(super) fn publish_partition(path: &Path, leaf: &Path, usage: &str) -> Result<(), String> {
-        if !default_self_link() || !leaf.to_str().is_some_and(ordinary_stem) { return Err(usage.into()); }
-        let boundary = LocalWorkspaceRoot::open(path)?;
-        let volume = boundary.path().ancestors().last().ok_or_else(|| usage.to_owned())?;
-        let wide = volume.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        // DRIVE_FIXED. A drive letter alone can name a redirected volume.
-        // SAFETY: the terminated wide path lives through the synchronous call.
-        if unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide.as_ptr()) } != 3 {
-            return Err(usage.into());
-        }
-        let root = Directory::open(boundary.path(), false).map_err(|e| format!("cannot identify release root: {e}"))?;
-        root.check().map_err(|e| format!("cannot verify release root: {e}"))?;
-        let output = boundary.admit_direct_child(leaf)?;
-        if plain_metadata(&output).map_err(|e| format!("cannot inspect release destination: {e}"))?.is_some() {
-            return Err("E_NATIVE_PUBLISH_OCCUPIED: the generation directory must not already exist".into());
-        }
-
-        // This check holds only the three admitted files, with no read
-        // pointer/cache authority from a prior generation or its receipt.
-        let source = build_native_partition_source(&boundary)
-            .map_err(|diags| wang_core::source::render_diagnostics(&diags))?;
-        let build = wang_aot::build_native_scalar_partition(&source)
-            .map_err(|err| format!("E_NATIVE_PARTITION_BUILD: {err}"))?;
-        let pack = super::partition_receipt(source.checked().fingerprint(), &build.root_object,
-            &build.provider_object, &build.image, build.provider_reused)?;
-        let mut stage = Stage::reserve(&root, &boundary, "program")?;
-        stage.provider = Some(stage.directory.path.join("provider.obj"));
-        let result = (|| {
-            let provider = stage.provider.as_deref().expect("partition provider slot");
-            let artifacts: [(&Path, &[u8], usize); 3] = [
-                (&stage.object, &build.root_object, 64 * 1024),
-                (provider, &build.provider_object, 64 * 1024),
-                (&stage.image, &build.image, 16 * 1024 * 1024),
-            ];
-            for (path, bytes, cap) in artifacts.into_iter().chain([(stage.pack.as_path(), pack.as_slice(), 16 * 1024)]) {
-                stage.check(&root).map_err(|e| format!("cannot verify native stage: {e}"))?;
-                if bytes.is_empty() || bytes.len() > cap { return Err("native partition artifact exceeds its bound".into()); }
-                write_partition_artifact(path, bytes).map_err(|e| format!("cannot verify staged partition artifact: {e}"))?;
-            }
-            source.verify_current()?;
-            stage.commit(&root, &output).map_err(|e| format!("E_NATIVE_PUBLISH_COMMIT: {e}"))
-        })();
-        if let Err(error) = result {
-            return match stage.cleanup(&root) {
-                Ok(()) => Err(error),
-                Err(cleanup) => Err(format!("{error}; private stage not fully cleaned: {cleanup}")),
-            };
-        }
-        println!("wang-aot: published scalar module partition {}", output.display());
-        Ok(())
-    }
-
-    fn write_partition_artifact(path: &Path, bytes: &[u8]) -> io::Result<()> {
-        // Verify the exact original create-new file, never reopen by pathname
-        // to read arbitrary bytes. Close verified child handles before the
-        // existing checked same-parent/no-replace directory publication.
-        let mut file = File::options().read(true).write(true).create_new(true).share_mode(0)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        let info = information(&file)?;
-        let meta = file.metadata()?;
-        if !meta.is_file() || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            || info.nNumberOfLinks != 1 || meta.len() != bytes.len() as u64
-        { return Err(io::Error::other("staged partition artifact identity or size changed")); }
-        file.rewind()?;
-        let mut block = [0; 16 * 1024];
-        for item in bytes.chunks(block.len()) {
-            let actual = &mut block[..item.len()];
-            file.read_exact(actual)?;
-            if &*actual != item { return Err(io::Error::other("staged partition artifact bytes differ")); }
-        }
-        if file.read(&mut block[..1])? != 0 { return Err(io::Error::other("staged partition artifact trailing bytes")); }
         Ok(())
     }
 

@@ -256,3 +256,62 @@ fn native_publish_new_app_generations_are_gui_and_can_relaunch_the_original() {
         entry.unwrap().file_name().to_string_lossy().starts_with(".wang-release-stage-")
     }));
 }
+
+#[test]
+fn stock_release_fence_keeps_three_file_publish_and_refuses_unqualified_routes() {
+    let f = Fixture(support::exclusive_temp_dir("stock-release-fence"));
+    let root = &f.0;
+    let environment = f.environment("first");
+    let cli = Path::new(env!("CARGO_BIN_EXE_wang"));
+    let invoke = |executable: &Path, cwd: &Path, tail: &str, code: i32| {
+        let mut image = windows_job::Image::new(executable);
+        image.cwd = Some(cwd);
+        image.tail = tail;
+        image.environment = Some(&environment);
+        let out = image.capture_native_test(Duration::from_secs(20)).unwrap();
+        assert!(out.issues.is_empty(), "{tail}: {:?}", out.issues);
+        assert_eq!(out.status.and_then(|s| s.code()), Some(code),
+            "{tail}: {}", String::from_utf8_lossy(&out.stderr));
+        out
+    };
+
+    for (tail, expected, absent) in [
+        ("build-bin --help", &["--publish-new", "--derive-selector"][..], "--module-partition"),
+        ("module --help", &["setup", "import", "trust", "export-range"][..], "plan-enable"),
+        ("module trust approve --help", &["approve"][..], "plan-enable"),
+        ("--help", &["bytemsg233"][..], "plan-enable"),
+    ] {
+        let out = invoke(cli, root, tail, 0);
+        let help = String::from_utf8(out.stdout).unwrap();
+        for word in expected { assert!(help.contains(*word), "{tail}: missing {word}"); }
+        assert!(!help.contains(absent), "{tail}: unexpected {absent}");
+    }
+
+    // No valid project yet. Stock parsing must refuse the routes before it
+    // reaches package discovery, DPAPI, project locks or account policy.
+    let out = invoke(cli, root, "build-bin . --no-plugins --publish-new --module-partition -o blocked", 2);
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--module-partition"));
+    assert!(!root.join("blocked").exists());
+    let out = invoke(cli, root, "module plan-enable missing-project --alias test", 2);
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("plan-enable"));
+    assert!(!root.join("missing-project").exists());
+    assert!(!root.join("wang.lock").exists());
+
+    fs::write(root.join("wang.toml"), MANIFEST).unwrap();
+    fs::write(root.join("main.wang"), V1).unwrap();
+    let out = invoke(cli, root, "build-bin . --publish-new --no-plugins -o release-v1", 0);
+    assert!(out.stderr.is_empty());
+    assert!(String::from_utf8_lossy(&out.stdout).trim_end().ends_with("release-v1"));
+    let generation = root.join("release-v1");
+    Generation::read(&generation).validate("server", b"terrain generation 31", b"terrain generation 53");
+    let out = invoke(&generation.join(PRODUCT[0]), &generation, "", 0);
+    assert_eq!(out.stdout, b"terrain generation 31\n");
+    assert!(out.stderr.is_empty());
+    assert!(!root.join("wang.lock").exists());
+    assert!(!fs::read_dir(root).unwrap().any(|entry| {
+        entry.unwrap().file_name().to_string_lossy().starts_with(".wang-release-stage-")
+    }));
+    assert!(fs::read_dir(root.join("home-first")).unwrap().next().is_none());
+}
