@@ -56,6 +56,8 @@ enum TypedRootOrigin<'a> {
     StockColdJoinAll(Unretired<'a>),
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     StockColdCancelFirst(Unretired<'a>),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    StockColdJoinResult(Unretired<'a>),
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
     _Unsupported(std::marker::PhantomData<&'a ()>),
 }
@@ -206,6 +208,13 @@ impl Vm<StdHost> {
                 let mut terminal = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
                 Self::run_typed_root(program, Some(allowed), args, TypedRootOrigin::StockColdCancelFirst(&mut terminal))
             }
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            crate::wanglib::Opened::ColdJoinResult(root) => {
+                let (program, allowed) = root.into_parts();
+                let mut once = Some(on_unretired);
+                let mut terminal = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
+                Self::run_typed_root(program, Some(allowed), args, TypedRootOrigin::StockColdJoinResult(&mut terminal))
+            }
             crate::wanglib::Opened::Legacy(package) => {
                 let mut once = Some(on_unretired);
                 let mut terminate = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
@@ -236,6 +245,10 @@ impl Vm<StdHost> {
             Opened::ColdCancelFirst(_) => Err(FreshCliFailure::Load(vec![Diagnostic::error_code(
                 None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
                 "cold CancelAndJoin execution requires the stock Windows x64 MSVC one-shot route",
+            )])),
+            Opened::ColdJoinResult(_) => Err(FreshCliFailure::Load(vec![Diagnostic::error_code(
+                None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
+                "cold JoinResult execution requires the stock Windows x64 MSVC one-shot route",
             )])),
         }
     }
@@ -268,6 +281,13 @@ impl Vm<StdHost> {
         { let _ = program; false }
     }
 
+    pub(crate) fn eligible_cold_join_result_root(program: &Arc<CheckedProject>) -> bool {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        { super::typed_task::Grant::eligible_cold_join_result(program) }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { let _ = program; false }
+    }
+
     fn run_typed_root(
         project: Arc<CheckedProject>, allowed: Option<BTreeSet<String>>, args: Vec<String>,
         _origin: TypedRootOrigin<'_>,
@@ -292,6 +312,10 @@ impl Vm<StdHost> {
                 }
                 TypedRootOrigin::StockColdCancelFirst(terminal) => {
                     if !requires_stock_terminal || !Self::eligible_cold_cancel_first_root(&project) { return Err(denied()); }
+                    (None, Some(terminal))
+                }
+                TypedRootOrigin::StockColdJoinResult(terminal) => {
+                    if !requires_stock_terminal || !Self::eligible_cold_join_result_root(&project) { return Err(denied()); }
                     (None, Some(terminal))
                 }
                 TypedRootOrigin::Existing => (None, None),

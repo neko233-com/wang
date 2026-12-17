@@ -35,6 +35,7 @@ pub(crate) enum Opened {
     ColdDeadline(ColdRoot),
     ColdJoinAll(ColdRoot),
     ColdCancelFirst(ColdRoot),
+    ColdJoinResult(ColdRoot),
 }
 
 #[doc(hidden)]
@@ -140,6 +141,14 @@ fn verify(bytes: &[u8], host: &BTreeSet<String>, allow_deadline: bool) -> Result
             return Err(OpenFailure::typed("E_TYPED_TASK_EXECUTOR", "ineligible checked CancelAndJoin cold root"));
         }
         Opened::ColdCancelFirst(ColdRoot { program, allowed })
+    } else if program.has_stock_typed_observation() {
+        if h.name.chars().chain(version.chars()).any(char::is_control) {
+            return Err(OpenFailure::typed("E_ARCHIVE_TYPED_FORMAT", "invalid JoinResult archive display metadata"));
+        }
+        if !allow_deadline || !Vm::<StdHost>::eligible_cold_join_result_root(&program) {
+            return Err(OpenFailure::typed("E_TYPED_TASK_EXECUTOR", "ineligible checked JoinResult cold root"));
+        }
+        Opened::ColdJoinResult(ColdRoot { program, allowed })
     } else if crate::driver::checked_deadline_entry(&program) {
         if h.name.chars().chain(version.chars()).any(char::is_control) {
             return Err(OpenFailure::typed("E_ARCHIVE_TYPED_FORMAT", "invalid deadline archive display metadata"));
@@ -325,6 +334,35 @@ fn main() -> int32 {
             original.replace("CancelAndJoin(a)", "CancelAndJoin(b)"),
             original.replace("let stopped: bool = Task.CancelAndJoin(a);", "let first: int32 = await a;")
                 .replace("match (stopped) { true => kept + 100, false => kept }", "kept - first"),
+        ] {
+            h.files[0].source = invalid;
+            assert!(verify(&encode(&h).unwrap(), &host, true).is_err());
+        }
+    }
+
+    #[test]
+    fn cold_join_result_requires_one_original_retired_result_and_stock_origin() {
+        let mut h = fixture();
+        h.required = vec!["Task".into()];
+        h.files[0].source = r#"
+async fn echo(n: int32) -> int32 { return n; }
+fn main() -> int32 {
+    let ticket: Task<int32> = Task.Launch(echo, 7);
+    let result = Task.JoinResult(ticket);
+    return match (result) { Result.Ok(value) => value, Result.Err(code) => code + 50 };
+}
+"#.into();
+        let checked = encode(&h).unwrap();
+        let host = ceiling();
+        assert!(matches!(verify(&checked, &host, true).unwrap().into_opened(), Opened::ColdJoinResult(_)));
+        assert!(verify(&checked, &host, false).is_err());
+
+        let source = h.files[0].source.clone();
+        for invalid in [
+            source.replace("let result = Task.JoinResult(ticket);",
+                "let alias = ticket; let result = Task.JoinResult(alias);"),
+            source.replace("Result.Err(code) => code + 50", "Result.Err(code) => 51"),
+            source.replace("Result.Err(code) => code + 50", "Result.Err(code) => code + 25 + 25"),
         ] {
             h.files[0].source = invalid;
             assert!(verify(&encode(&h).unwrap(), &host, true).is_err());

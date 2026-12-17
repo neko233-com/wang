@@ -352,7 +352,11 @@ impl Checker {
                 && self.typed_tasks.prior.is_empty() && self.typed_tasks.queued.len() == 1;
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             let admitted = self.profile == ExecutorProfile::FreshSourceTypedDeadline
-                || (group_cancel && self.typed_tasks.grouped && self.nominates_cold_cancel_first());
+                || (group_cancel && self.typed_tasks.grouped && self.nominates_cold_cancel_first())
+                || (mode == crate::ir::TypedObservation::JoinResult && kind == TypedTaskKind::Int32
+                    && !self.typed_tasks.grouped && !self.typed_tasks.helper
+                    && self.typed_tasks.prior.is_empty() && self.typed_tasks.queued.is_empty()
+                    && self.cold_stock_main_body().is_some());
             #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
             let admitted = false;
             if !admitted || (self.typed_tasks.grouped && !group_cancel)
@@ -702,6 +706,13 @@ impl Checker {
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if project.has_stock_typed_observation() {
+            if self.profile == ExecutorProfile::ColdTypedDeadline {
+                if project.main_key().and_then(|key| project.functions.get(&key))
+                    .is_some_and(|main| crate::ir::CheckedRootTasks::cold_join_result_for_check(project, main).is_some())
+                { return Vec::new(); }
+                return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
+                    "E_TYPED_TASK_CONTEXT", "cold JoinResult requires one original int32 task and a bounded direct Result match")];
+            }
             if project.main_key().and_then(|key| project.functions.get(&key))
                 .is_some_and(|main| matches!(crate::ir::CheckedRootTasks::ordinary(project, main),
                     Some(crate::ir::CheckedRootTasks::Single(_) | crate::ir::CheckedRootTasks::Serial(_)

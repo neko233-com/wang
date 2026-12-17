@@ -213,3 +213,91 @@ fn main() -> int32 {
     assert_eq!(read(&ok, "app.wanglib"), original);
     assert_eq!(read(&failed, "app.wanglib"), negative);
 }
+
+#[test]
+fn stock_cold_server_join_result_keeps_authored_rejection_recoverable() {
+    const RESULT_MANIFEST: &str = "[package]\nname='typed-cold-join-result'\nversion='1.0.0'\nentry='main.wang'\n";
+    const RESULT_SOURCE: &str = r#"
+async fn worker(n: int32) -> int32 { return n; }
+fn main() -> int32 {
+    let ticket: Task<int32> = Task.Launch(worker, 7);
+    let result: Result<int32, int32> = Task.JoinResult(ticket);
+    return match (result) {
+        Result.Ok(value) => value,
+        Result.Err(code) => code + 50,
+    };
+}
+"#;
+    let fixture = Fixture(support::exclusive_temp_dir("cold-typed-join-result"));
+    for slot in ["pack", "ok", "failed"] { fs::create_dir(fixture.0.join(slot)).unwrap(); }
+    let pack = fixture.0.join("pack");
+    let source = pack.join("main.wang");
+    let manifest = pack.join("wang.toml");
+    for (number, (body, code)) in [
+        ("return n;", 7),
+        ("Assert(false); return n;", 51),
+        ("Assert(n == 8); return n;", 1),
+    ].into_iter().enumerate() {
+        let text = RESULT_SOURCE.replace("return n;", body);
+        fs::write(&source, &text).unwrap();
+        fs::write(&manifest, RESULT_MANIFEST).unwrap();
+        let packed = stock(&pack, PACK, 0);
+        assert!(packed.stderr.is_empty());
+        let archive = read(&pack, "app.wanglib");
+        assert!(archive.len() < 8192);
+        let header: serde_json::Value = serde_json::from_slice(archive.strip_prefix(b"WANGLIB\x02").unwrap()).unwrap();
+        assert_eq!(header["abi"], 2);
+        assert_eq!(header["target"], "server");
+        let required = if number == 0 {
+            serde_json::json!(["Task"])
+        } else {
+            serde_json::json!(["Assert", "Task"])
+        };
+        assert_eq!(header["required"], required);
+        assert_eq!(header["files"].as_array().unwrap().len(), 1);
+        assert_eq!(header["files"][0]["source"], text.as_str());
+        assert_eq!(header["links"], serde_json::json!([]));
+
+        if number == 0 {
+            let report = read(&pack, "app.pack.json");
+            assert!(report.len() < 8192);
+            fs::write(&source, text.replace("let result:", "let other: Task<int32> = Task.Launch(worker, 8);\n    let result:")).unwrap();
+            let wrong = stock(&pack, PACK, 1);
+            assert!(wrong.stdout.is_empty()
+                && String::from_utf8_lossy(&wrong.stderr).contains("E_TYPED_TASK_CONTEXT"));
+            assert_eq!(read(&pack, "app.wanglib"), archive);
+            assert_eq!(read(&pack, "app.pack.json"), report);
+
+            fs::write(&source, &text).unwrap();
+            fs::write(&manifest, format!("{RESULT_MANIFEST}[modules]\ndeny=['Task']\n")).unwrap();
+            let denied = stock(&pack, PACK, 1);
+            assert!(denied.stdout.is_empty()
+                && String::from_utf8_lossy(&denied.stderr).contains("E_MODULE_DENIED"));
+            assert_eq!(read(&pack, "app.wanglib"), archive);
+            assert_eq!(read(&pack, "app.pack.json"), report);
+        }
+        fs::remove_file(&source).unwrap();
+        fs::remove_file(&manifest).unwrap();
+        let run = fixture.0.join(if number == 2 { "failed" } else { "ok" });
+        let product = run.join("app.wanglib");
+        fs::rename(pack.join("app.wanglib"), &product).unwrap();
+        only_archive(&run);
+        assert_eq!(read(&run, "app.wanglib"), archive);
+
+        let output = stock(&run, RUN, code);
+        assert!(output.stdout.is_empty());
+        if number == 2 {
+            let err = std::str::from_utf8(&output.stderr).unwrap();
+            let line = err.strip_suffix('\n').expect("one newline terminated JSON diagnostic");
+            assert!(!line.contains('\n'), "{err}");
+            let record: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(record["code"], "E_TYPED_TASK_FAILED");
+            assert_eq!(record["severity"], "error");
+        } else {
+            assert!(output.stderr.is_empty());
+        }
+        only_archive(&run);
+        assert_eq!(read(&run, "app.wanglib"), archive);
+        fs::remove_file(product).unwrap();
+    }
+}

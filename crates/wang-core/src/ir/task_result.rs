@@ -723,6 +723,73 @@ impl<'p> CheckedRootTasks<'p> {
             .then_some(())
     }
 
+    // Filesystem packaging may prove its selected dependent entry; virtual
+    // reopen and the stock terminal must prove the canonical non-dependent root.
+    pub(crate) fn cold_join_result_for_check(project: &'p CheckedProject, main: &'p FnDef) -> Option<()> {
+        Self::cold_join_result(project, main, true)
+    }
+
+    pub(crate) fn cold_join_result_for_run(project: &'p CheckedProject, main: &'p FnDef) -> Option<()> {
+        Self::cold_join_result(project, main, false)
+    }
+
+    fn cold_join_result(project: &'p CheckedProject, main: &'p FnDef, cold_entry_check: bool) -> Option<()> {
+        Self::check_root(project, main)?;
+        let [module] = project.modules.as_slice() else { return None; };
+        if module.id != project.entry || main.module != project.entry
+            || module.ambiguous_link_target || !module.source_file_aliases.is_empty()
+            || project.typed_task_group || !project.has_stock_typed_observation()
+            || project.has_typed_helpers() || project.typed_task_join_all.is_some()
+        { return None; }
+        let body = Self::group_body(project, main, cold_entry_check)?;
+        let [begin, observe, finish] = body.instructions.as_ref() else { return None; };
+        let Statement::Bind { name: ticket, init: launch } = &begin.op else { return None; };
+        let Statement::Bind { name: observed, init: join } = &observe.op else { return None; };
+        let Statement::Return(Some(result)) = &finish.op else { return None; };
+        let handoff = CheckedTypedHandoff::checked_ordered_bindings(project, main,
+            (ticket, launch), (observed, join))?;
+        let mut rows = project.typed_task_pairs();
+        let (recorded_launch, recorded_wait) = rows.next()?;
+        if rows.next().is_some() || !std::ptr::eq(handoff.launch(), recorded_launch)
+            || !std::ptr::eq(handoff.wait(), recorded_wait)
+            || handoff.wait().mode != TypedObservation::JoinResult
+            || handoff.wait().result != TypedTaskKind::Int32
+            || !handoff.matches_generation(project)
+            || !leaf(project, handoff.worker(), TypedTaskKind::Int32)
+        { return None; }
+        let (target, capture) = launch_operands(launch)?;
+        if !matches!(checked_int32_leaf(project, capture, "", 2, &mut 2)?,
+            Int32LeafValue::Constant(_))
+        { return None; }
+        let mut ids = vec![launch.id, target.id, capture.id, join.id, handoff.wait().task_use];
+        Self::cold_join_result_suffix(project, result, ticket, observed, &mut ids)
+    }
+
+    fn cold_join_result_suffix(project: &CheckedProject, expr: &Expr, ticket: &str,
+        observed: &str, ids: &mut Vec<ExprId>,
+    ) -> Option<()> {
+        use crate::types::InlineVariant::{Err, Ok};
+        let plan = super::MatchPlan::checked(expr, &project.resolutions)?;
+        let subject = plan.subject;
+        if !matches!(&subject.kind, ExprKind::Ident(name) if name == observed)
+            || project.types.get(subject.id as usize) != Some(&TypedResultShape::I32.layout().ty())
+            || !matches!(project.resolutions.get(subject.id as usize), Some(Res::None))
+            || ids.contains(&subject.id) || ids.contains(&expr.id) || subject.id == expr.id
+            || project.types.get(expr.id as usize) != Some(&Type::Int(IntTy::I32))
+        { return None; }
+        ids.extend([expr.id, subject.id]);
+        let mut covered = 0;
+        for arm in plan.arms() {
+            let super::PatternPlan::InlineSum(variant, Some(binding)) = arm.pattern else { return None; };
+            let bit = match variant { Ok => 1, Err => 2, _ => return None };
+            if covered & bit != 0 || arm.guard.is_some() || binding == ticket || binding == observed
+                || Self::group_result(project, arm.result, &[binding], ids, 2, true)? != 1
+            { return None; }
+            covered |= bit;
+        }
+        (covered == 3).then_some(())
+    }
+
     pub(crate) fn deadline(project: &'p CheckedProject, main: &'p FnDef)
         -> Option<CheckedTypedHandoff<'p>>
     {
@@ -925,7 +992,7 @@ impl<'p> CheckedRootTasks<'p> {
         else { Some(Self::Serial(sites)) }
     }
 
-    // Both group terminals have the same cold/global-free source boundary.
+    // Closed source boundary shared by the group and cold JoinResult proofs.
     fn group_body(project: &'p CheckedProject, main: &'p FnDef, cold_entry_check: bool) -> Option<&'p super::Body> {
         let int = Type::Int(IntTy::I32);
         let [module] = project.modules.as_slice() else { return None; };
@@ -1099,8 +1166,8 @@ impl<'p> CheckedRootTasks<'p> {
         Some(())
     }
 
-    // Finite arithmetic over distinct observed locals. Only cancel-result
-    // arms may combine the sibling's scalar with an exact int32 literal.
+    // Finite arithmetic over distinct observed locals. A proved terminal arm
+    // can also combine its bound scalar with an exact checked int32 literal.
     fn group_result(project: &CheckedProject, expr: &Expr, observed: &[&str],
         visited: &mut Vec<ExprId>, budget: usize, literals: bool,
     ) -> Option<usize> {
