@@ -458,6 +458,12 @@ pub(crate) fn preflight<'a>(
     previous: &'a CheckedProject,
     next: &'a CheckedProject,
 ) -> Result<Reload<'a>, Diagnostic> {
+    for program in [previous, next] {
+        if let Some((module, span)) = program.derive_request_site() {
+            return Err(diag(program, module, span, INCOMPATIBLE,
+                "source derives are not yet admitted for hot replacement"));
+        }
+    }
     let mut reload = Reload {
         modules: identity::Identity::pair(previous, next),
         ..Reload::default()

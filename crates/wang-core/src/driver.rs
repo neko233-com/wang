@@ -30,6 +30,8 @@ mod source_watch;
 pub use native_source::{
     build_freestanding_win64_source, build_native_source, CheckedNativeSource, FreestandingWin64Source,
 };
+#[doc(hidden)]
+pub use native_source::{build_win64_backend_source, Win64BackendSource, DerivedWin64BackendSource};
 pub use source_watch::{
     SourceDependencyImpact, SourceDependencyScope, SourceDependencySnapshot, SourceWatchError,
     SourceWatchSession, SourceWatchSnapshot, WatchCheckStats,
@@ -432,6 +434,24 @@ fn check_loaded_with_stock_branch(
     } else {
         checker::check_with_executor_profile(modules, loaded.entry, allowed, None, executor)?
     };
+    Ok(build_from_loaded(project, loaded, Arc::new(program), policy))
+}
+
+/// Explicit local source analysis. Does not issue a native or VM token.
+#[doc(hidden)]
+pub fn check_local_source_with_builtin_derives(
+    project: &Project, profile: Option<&str>,
+) -> Result<Build, Vec<Diagnostic>> {
+    let loaded = loader::load(project, profile)?;
+    check_loaded_with_builtin_derives(project, profile, loaded)
+}
+
+fn check_loaded_with_builtin_derives(
+    project: &Project, profile: Option<&str>, mut loaded: loader::LoadedProject,
+) -> Result<Build, Vec<Diagnostic>> {
+    let policy = BuildPolicy::for_project(project, profile);
+    let modules = std::mem::take(&mut loaded.modules);
+    let program = checker::check_ordinary_with_derives(modules, loaded.entry, policy.allowed.as_ref())?;
     Ok(build_from_loaded(project, loaded, Arc::new(program), policy))
 }
 

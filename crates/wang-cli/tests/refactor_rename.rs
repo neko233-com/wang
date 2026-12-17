@@ -57,7 +57,13 @@ fn run_rename(fixture: &Fixture, verb: &str, from: &str, offset: usize, name: &s
 
 fn parse(out: Capture, code: i32) -> Value {
     assert!(out.issues.is_empty(), "refactor CLI ownership issues: {:?}", out.issues);
-    assert_eq!(out.status.and_then(|status| status.code()), Some(code), "stderr: {:?}", out.stderr);
+    assert_eq!(
+        out.status.and_then(|status| status.code()),
+        Some(code),
+        "stdout: {}; stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
     assert!(out.stderr.is_empty(), "stderr: {:?}", out.stderr);
     let output = String::from_utf8(out.stdout).unwrap();
     assert_eq!(output.lines().count(), 1);
@@ -151,30 +157,30 @@ fn checked_rename_plan_keeps_aliases_and_unrelated_bindings_across_raw_byte_file
 #[test]
 fn checked_rename_patch_hands_off_exact_bytes_without_touching_sources() {
     const SOURCE: &str = concat!(
-        "// é🌱 Paint stays\r\n", "fn Paint() -> int32 { return 7; }\r\n",
-        "\r\n", "fn main() { Io.Println(Paint()); }\r\n",
+        "// é🌱 Paint stays\r\n", "fn paint() -> int32 { return 7; }\r\n",
+        "\r\n", "fn main() { Io.Println(paint()); }\r\n",
     );
     let fixture = Fixture(support::exclusive_temp_dir("checked-refactor-patch"));
     fs::write(fixture.0.join("wang.toml"), MANIFEST).unwrap();
     fs::write(fixture.0.join("main.wang"), SOURCE).unwrap();
-    let pos = SOURCE.find("fn Paint").unwrap() + 3;
-    let preview = parse(run(&fixture, "main.wang", pos, "Draw", None), 0);
+    let pos = SOURCE.find("fn paint").unwrap() + 3;
+    let preview = parse(run(&fixture, "main.wang", pos, "draw", None), 0);
     let pin = preview["plan"]["snapshot_sha256"].as_str().unwrap();
-    let handed_off = run_rename(&fixture, "rename-patch", "main.wang", pos, "Draw", Some(pin));
+    let handed_off = run_rename(&fixture, "rename-patch", "main.wang", pos, "draw", Some(pin));
     assert!(handed_off.issues.is_empty());
     assert_eq!(handed_off.status.and_then(|status| status.code()), Some(0));
     assert!(handed_off.stderr.is_empty());
     assert_eq!(handed_off.stdout, concat!(
         "diff --git a/main.wang b/main.wang\n--- a/main.wang\n+++ b/main.wang\n",
         "@@ -1,4 +1,4 @@\n // é🌱 Paint stays\r\n",
-        "-fn Paint() -> int32 { return 7; }\r\n+fn Draw() -> int32 { return 7; }\r\n \r\n",
-        "-fn main() { Io.Println(Paint()); }\r\n+fn main() { Io.Println(Draw()); }\r\n",
+        "-fn paint() -> int32 { return 7; }\r\n+fn draw() -> int32 { return 7; }\r\n \r\n",
+        "-fn main() { Io.Println(paint()); }\r\n+fn main() { Io.Println(draw()); }\r\n",
     ).as_bytes());
     assert_eq!(fs::read(fixture.0.join("main.wang")).unwrap(), SOURCE.as_bytes());
 
     let changed = format!("{SOURCE}// stale\r\n");
     fs::write(fixture.0.join("main.wang"), &changed).unwrap();
-    let stale = run_rename(&fixture, "rename-patch", "main.wang", pos, "Draw", Some(pin));
+    let stale = run_rename(&fixture, "rename-patch", "main.wang", pos, "draw", Some(pin));
     assert!(stale.issues.is_empty());
     assert_eq!(stale.status.and_then(|status| status.code()), Some(1));
     assert!(stale.stdout.is_empty());

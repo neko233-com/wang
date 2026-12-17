@@ -251,6 +251,9 @@ fn ordinary_header(build: &Build, target: ArchiveTarget) -> Result<LibHeader, St
 }
 
 fn build_header(build: &Build, target: ArchiveTarget, names: &[String]) -> Result<LibHeader, String> {
+    if build.program.uses_source_derives() {
+        return Err("E_DERIVE_ARCHIVE: source archives do not support compiler derives".into());
+    }
     if build.program.is_hosted_source_only() {
         return Err("hosted VM source programs cannot be packed as archives".to_string());
     }

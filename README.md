@@ -54,7 +54,7 @@ The long-term goal is not “a scripting language attached to Unity”. It is a 
 
 1. **Small grammar, high readability.** Prefer one obvious way to write a declaration. Avoid C#-level ceremony.
 2. **Make copying explicit in the type.** Classes carry identity and methods. Value structs have read-only fields. Both use `new T { ... }`; there are no `partial` declarations.
-3. **Annotations are metadata, not macros.** `@name(key = value)` can decorate classes, fields, methods, and globals; `reflect.*` reads the metadata. No compile-time code generation.
+3. **Annotations can carry metadata.** `@Name(key = value)` can decorate classes, fields, methods, and globals; `reflect.*` reads the metadata. Ordinary metadata does not generate code. The built-in `@Equals` and `@ToString(type = text|json)` are a separate opt-in static feature.
 4. **Open Git dependencies, no private registry required.** A dependency is any Git repository reachable by the machine: public GitHub, internal GitLab, Gitea, or a local path. Tags, branches, and paths are supported.
 5. **Multiple execution backends, one semantics.** The interpreter is the reference. AOT and Wasm must match it; differences are bugs, not “backend-specific behavior”.
 6. **Explicit platform boundaries.** Unsupported language features fail the build. Native build failures never produce VM bundles. Use `build-bin --backend vm` explicitly when you want an interpreter bundle.
@@ -193,22 +193,24 @@ Known language gaps:
 Annotations are stored as metadata and read at runtime. They are intended for game-object registration, route tables, serialization hints, editor tooling, and backend handlers.
 
 ```wang
-@route("/player")
+@Route("/player")
 class Player {
-    @column("player_id")
+    @Column("player_id")
     id: int64;
 
-    @json("display_name")
+    @Json("display_name")
     name: string;
 }
 
 fn main() {
-    io.println(reflect.get("Player", "route", "value")); // /player
+    io.println(reflect.get("Player", "Route", "value")); // /player
     io.println(reflect.field_type("Player", "id"));       // int64
 }
 ```
 
-`reflect.get(type, annotation, key)` accepts named keys and the Java-style `"value"` fallback for the first positional argument.
+`reflect.get(type, annotation, key)` accepts named keys and the Java-style `"value"` fallback for the first positional argument. Annotation names are case-sensitive. Prefer PascalCase names in business code (for example, `@Route` and `DemoController.wang`); keep conventional project entry files such as `src/main.wang` and `src/lib.wang`.
+
+The initial static derives are supported only in local standalone Win64 MSVC server AOT (`wang build-bin . --backend native --mode server --no-plugins`). They generate ordinary `Equals` or `ToString` methods for concrete classes with direct `bool` or integer fields. An exact handwritten method wins; these derives do not redefine `==`. VM, archives and client hot reload do not support this initial feature.
 
 ## Open Git packages
 
@@ -259,7 +261,7 @@ The standard library is intentionally split by platform. See `docs/stdlib.md` fo
 
 ### Test and mock
 
-`wang test <dir>` recursively discovers `*.test.wang` files (skipping `target`, `build`, `build-*`, `dist`, `node_modules`, `.git`, `.worktrees`) and runs their `@test`-annotated functions in parallel; passing a file keeps the historical single-file shape. `@skip` excludes a test without failing the run. The assertion surface is `assert`, `assert_eq`, `assert_ne`, and `panic`. `mock.set/get/has/clear` provides a per-VM value registry; interface substitution covers behavioral doubles. Automatic mock generation is `[planned]` because it needs function values/closures.
+`wang test <dir>` recursively discovers `*.test.wang` files (skipping `target`, `build`, `build-*`, `dist`, `node_modules`, `.git`, `.worktrees`) and runs their `@Test`-annotated functions in parallel; passing a file keeps the historical single-file shape. `@Skip` excludes a test without failing the run. The assertion surface is `assert`, `assert_eq`, `assert_ne`, and `panic`. `mock.set/get/has/clear` provides a per-VM value registry; interface substitution covers behavioral doubles. Automatic mock generation is `[planned]` because it needs function values/closures.
 
 `wang test --native` compiles and runs the same `*.test.wang` files with Cranelift. Files that cannot be lowered count as `unsupported`, never as passing tests or interpreter runs.
 
@@ -274,7 +276,7 @@ class FakeGreeter implements Greeter {
     fn greet(name: string) -> string { return "fake:{name}"; }
 }
 
-@test
+@Test
 fn mock_replaces_dependency() {
     let greeter: Greeter = new FakeGreeter {};
     assert_eq(greeter.greet("wang"), "fake:wang");
@@ -570,7 +572,7 @@ Use the type key, not the display name, to distinguish same-named declarations i
 | `wang build-lib [PATH]` | `.wanglib` archive; `--target server\|android\|ios` | `[implemented]` |
 | `wang pprof [PATH]` | function profile; `--json` | `[implemented]` |
 | `wang analysis [PATH]` | heap/stack/profile/errors; `--serve` | `[implemented]` |
-| `wang test [PATH] [FILTER]` | recursive `*.test.wang` discovery; `@test` functions; `-j`, `--all`, `--native` (unsupported counted, no VM fallback) | `[implemented]` |
+| `wang test [PATH] [FILTER]` | recursive `*.test.wang` discovery; `@Test` functions; `-j`, `--all`, `--native` (unsupported counted, no VM fallback) | `[implemented]` |
 | `wang task [NAME]` | `wang.tasks.toml` runner | `[implemented]` |
 | `wang new PATH` | scaffold a package; `--template default\|plugin`, `--lib` | `[implemented]` |
 | `wang new PATH --template extension` | [Wang source extensions](docs/language-extensions.md) for typed methods; no runtime host required | pending verification |
@@ -602,7 +604,7 @@ wang/
 │   │       ├── profiler.rs     # pprof sampler
 │   │       ├── analysis.rs     # runtime analysis sink
 │   │       ├── formatter.rs    # wang format
-│   │       ├── testing.rs      # parallel @test runner
+│   │       ├── testing.rs      # parallel @Test runner
 │   │       ├── tasks.rs        # wang.tasks.toml
 │   │       └── wasm_bundle.rs  # Wasm web bundle
 │   ├── wang-cli/src/main.rs    # CLI entry
@@ -624,7 +626,7 @@ wang/
 ## Minimal example
 
 ```wang
-@version("1")
+@Version("1")
 class Player {
     name: string;
     hp: int;

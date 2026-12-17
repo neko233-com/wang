@@ -1702,7 +1702,8 @@ fn check_one(
 ) -> Result<(), CheckFailure> {
     let project = Project::discover(path).map_err(CheckFailure::Setup)?;
     validate_profile(&project, module_profile).map_err(CheckFailure::Setup)?;
-    let build = build_project(&project, module_profile).map_err(|diagnostics| CheckFailure::Checked {
+    let build = wang_core::driver::check_local_source_with_builtin_derives(&project, module_profile)
+        .map_err(|diagnostics| CheckFailure::Checked {
         diagnostics,
         summary: "check failed".to_string(),
     })?;
@@ -1933,7 +1934,7 @@ fn cmd_build_bin_inner(
         && !incremental_requested && cache.is_none() && prune.is_empty()
         && wang_aot::native_object_cache_supported(false, None)
     {
-        Some(wang_core::driver::build_freestanding_win64_source(path, module_profile)
+        Some(wang_core::driver::build_win64_backend_source(path, module_profile)
             .map_err(|diags| {
                 print_diagnostics(&diags);
                 "build failed".to_string()
@@ -1959,9 +1960,12 @@ fn cmd_build_bin_inner(
         } else {
             wang_aot::WindowsSubsystem::Console
         };
-        let input = if build.program.uses_typed_tasks() {
-            let origin = freestanding.as_ref().ok_or_else(||
-                "E_TYPED_TASK_EXECUTOR: typed source requires the freestanding Win64 token".to_string())?;
+        let input = if let Some(wang_core::driver::Win64BackendSource::Derived(origin)) = freestanding.as_ref() {
+            wang_aot::NativeInput::DerivedWin64(origin)
+        } else if build.program.uses_typed_tasks() {
+            let Some(wang_core::driver::Win64BackendSource::Stock(origin)) = freestanding.as_ref() else {
+                return Err("E_TYPED_TASK_EXECUTOR: typed source requires the freestanding Win64 token".to_string());
+            };
             wang_aot::NativeInput::FreestandingWin64(origin)
         } else {
             match (checked.as_ref(), cache) {
@@ -2010,6 +2014,9 @@ fn cmd_build_bin_inner(
                     return Err(format!(
                         "AOT cannot build this program for the requested target: {error}"
                     ));
+                }
+                if build.program.uses_source_derives() {
+                    return Err(format!("E_DERIVE_NATIVE: native AOT backend failed: {error}"));
                 }
                 return Err(format!(
                     "native AOT backend failed: {error}\n  hint: use `--backend vm` only if you want an interpreter bundle"

@@ -104,6 +104,14 @@ impl FreestandingWin64Source {
 pub fn build_freestanding_win64_source(
     path: &Path, profile: Option<&str>,
 ) -> Result<FreestandingWin64Source, Vec<Diagnostic>> {
+    let (project, loaded, executor) = prepare_freestanding_source(path, profile)?;
+    let build = check_loaded_with_stock_ordinary_branch(&project, profile, loaded, executor)?;
+    Ok(FreestandingWin64Source { build })
+}
+
+fn prepare_freestanding_source(
+    path: &Path, profile: Option<&str>,
+) -> Result<(Project, loader::LoadedProject, ExecutorProfile), Vec<Diagnostic>> {
     if !cfg!(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
         || std::env::var_os("WANG_AOT_CC").is_some()
     {
@@ -123,8 +131,44 @@ pub fn build_freestanding_win64_source(
         ExecutorProfile::Ordinary
     };
     let loaded = loader::load(&project, profile)?;
-    let build = check_loaded_with_stock_ordinary_branch(&project, profile, loaded, executor)?;
-    Ok(FreestandingWin64Source { build })
+    Ok((project, loaded, executor))
+}
+
+/// Only the exact ordinary cold Win64 backend may consume this checked role.
+#[doc(hidden)]
+pub struct DerivedWin64BackendSource { build: Build }
+
+impl DerivedWin64BackendSource {
+    pub fn build(&self) -> &Build { &self.build }
+}
+
+#[doc(hidden)]
+pub enum Win64BackendSource {
+    Stock(FreestandingWin64Source),
+    Derived(DerivedWin64BackendSource),
+}
+
+impl Win64BackendSource {
+    pub fn build(&self) -> &Build {
+        match self { Self::Stock(source) => source.build(), Self::Derived(source) => source.build() }
+    }
+}
+
+#[doc(hidden)]
+pub fn build_win64_backend_source(path: &Path, profile: Option<&str>)
+    -> Result<Win64BackendSource, Vec<Diagnostic>> {
+    let (project, loaded, executor) = prepare_freestanding_source(path, profile)?;
+    if crate::checker::has_builtin_derive_request(&loaded.modules) {
+        let build = super::check_loaded_with_builtin_derives(&project, profile, loaded)?;
+        if !build.program.uses_source_derives() || build.program.uses_typed_tasks() {
+            return Err(vec![Diagnostic::error_code(None, crate::Span::default(),
+                "E_DERIVE_NATIVE", "source derives require ordinary freestanding Win64 AOT")]);
+        }
+        Ok(Win64BackendSource::Derived(DerivedWin64BackendSource { build }))
+    } else {
+        let build = check_loaded_with_stock_ordinary_branch(&project, profile, loaded, executor)?;
+        Ok(Win64BackendSource::Stock(FreestandingWin64Source { build }))
+    }
 }
 
 fn canonicalize_module_policy(policy: &mut ModulePolicy) {

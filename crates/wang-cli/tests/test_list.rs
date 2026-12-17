@@ -70,7 +70,10 @@ entry = "unit/a.test.wang"
 before = "hook.wang"
 after = "hook.wang"
 on_fail = "hook.wang"
+[modules]
+allow = ["Panic"]
 [modules.profiles.local]
+allow = ["Panic"]
 deny = ["Net"]
 "#,
     );

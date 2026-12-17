@@ -19,6 +19,7 @@ mod payload_enum;
 mod patterns;
 mod generic_class;
 mod specialization;
+mod derive;
 mod nominal_bound;
 mod sum;
 
@@ -468,6 +469,7 @@ impl ArcTaskHandoffSite {
 
 #[derive(Clone, Debug)]
 pub struct CheckedProject {
+    derive_requests: std::collections::BTreeMap<String, derive::Origin>,
     // The profile travels with every Arc or cloned checked snapshot.
     hosted_source_only: bool,
     typed_task_sources: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
@@ -510,6 +512,15 @@ pub struct CheckedProject {
 }
 
 impl CheckedProject {
+    #[doc(hidden)]
+    pub fn uses_source_derives(&self) -> bool { !self.derive_requests.is_empty() }
+
+    pub(crate) fn derive_request_site(&self) -> Option<(usize, Span)> {
+        self.derive_requests.values().find(|origin| origin.generated)
+            .or_else(|| self.derive_requests.values().next())
+            .map(|origin| (origin.module, origin.annotation))
+    }
+
     /// Whether this check is authorized solely for the Rust hosted-source VM.
     pub fn is_hosted_source_only(&self) -> bool {
         self.hosted_source_only
@@ -824,7 +835,7 @@ pub(crate) fn check_with_executor_profile(
     watch: Option<&mut WatchBodyCheck<'_>>,
     profile: ExecutorProfile,
 ) -> Result<CheckedProject, Vec<Diagnostic>> {
-    check_profile(modules, entry, allowed, watch, profile, false)
+    check_profile(modules, entry, allowed, watch, profile, false, false)
 }
 
 /// Exactly the stock filesystem run/build preflights that can later choose
@@ -834,7 +845,17 @@ pub(crate) fn check_with_stock_ordinary_branch(
     modules: Vec<ModuleUnit>, entry: usize,
     allowed: Option<&std::collections::BTreeSet<String>>, profile: ExecutorProfile,
 ) -> Result<CheckedProject, Vec<Diagnostic>> {
-    check_profile(modules, entry, allowed, None, profile, true)
+    check_profile(modules, entry, allowed, None, profile, true, false)
+}
+
+pub(crate) fn has_builtin_derive_request(modules: &[ModuleUnit]) -> bool {
+    derive::present(modules)
+}
+
+pub(crate) fn check_ordinary_with_derives(
+    modules: Vec<ModuleUnit>, entry: usize, allowed: Option<&std::collections::BTreeSet<String>>,
+) -> Result<CheckedProject, Vec<Diagnostic>> {
+    check_profile(modules, entry, allowed, None, ExecutorProfile::Ordinary, false, true)
 }
 
 fn check_profile(
@@ -844,8 +865,11 @@ fn check_profile(
     mut watch: Option<&mut WatchBodyCheck<'_>>,
     profile: ExecutorProfile,
     stock_ordinary_branch: bool,
+    filesystem_derives: bool,
 ) -> Result<CheckedProject, Vec<Diagnostic>> {
     debug_assert!(watch.is_none() || profile == ExecutorProfile::Ordinary);
+    let requests = derive::expand(&mut modules, entry, filesystem_derives)?;
+    debug_assert!(requests.is_empty() || watch.is_none());
     let mut next_id: ExprId = 0;
     for m in &mut modules {
         if let Some(session) = watch.as_deref_mut() {
@@ -925,6 +949,7 @@ fn check_profile(
     let byte_growth_requests = std::mem::take(&mut checker.byte_growth_requests);
     let tcp_send_window_requests = std::mem::take(&mut checker.tcp_send_window_requests);
     let mut project = checker.finish();
+    project.derive_requests = requests;
     let mut diagnostics = checker.async_views.check_erased(&project);
     if diagnostics.is_empty() {
         diagnostics = checker.prove_typed_task_sites(&project);
@@ -2229,6 +2254,7 @@ impl Checker {
             })
             .collect();
         CheckedProject {
+            derive_requests: Default::default(),
             hosted_source_only: self.profile == ExecutorProfile::HostedHotPod,
             typed_task_sources: self.typed_tasks.launch.clone().zip(self.typed_tasks.wait.clone()),
             typed_task_group: self.typed_tasks.grouped,

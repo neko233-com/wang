@@ -7482,6 +7482,7 @@ pub fn native_object_cache_supported(plugins: bool, target: Option<&str>) -> boo
 /// the same checked origin. Caller-constructed builds cannot enter the cache.
 pub enum NativeInput<'a> {
     FreestandingWin64(&'a wang_core::driver::FreestandingWin64Source),
+    DerivedWin64(&'a wang_core::driver::DerivedWin64BackendSource),
     Ordinary { build: &'a Build, plugins: bool },
     Incremental(&'a wang_core::driver::CheckedNativeSource, &'a NativeObjectCache),
 }
@@ -7500,6 +7501,15 @@ pub fn build_bin_selected(
         NativeInput::FreestandingWin64(source) => {
             return build_bin_impl(source.build(), out, false, target, fast_compile, None,
                 subsystem, packages, Some(source));
+        }
+        NativeInput::DerivedWin64(source) => {
+            if !source.build().program.uses_source_derives() || source.build().program.uses_typed_tasks()
+                || target.is_some() || fast_compile || subsystem != WindowsSubsystem::Console || !packages.is_empty()
+            {
+                return Err(AotError::unsupported("E_DERIVE_NATIVE: source derives require ordinary freestanding Win64 AOT"));
+            }
+            return build_bin_impl_symbols(source.build(), out, false, None, false, None, subsystem,
+                packages, None, private_symbols::Policy::Preserve, LinkRequirement::DerivedWin64);
         }
         NativeInput::Ordinary { build, plugins } => (build, plugins, None),
         NativeInput::Incremental(origin, cache) => {
@@ -7542,10 +7552,14 @@ pub fn build_staged_win64_app(build: &Build, stage: &Path) -> Result<NativeBuild
 enum LinkRequirement {
     Configured,
     StagedWin64,
+    DerivedWin64,
 }
 
 impl LinkRequirement {
     fn check(self, self_link_win64: bool) -> Result<(), AotError> {
+        if matches!(self, Self::DerivedWin64) && !self_link_win64 {
+            return Err(AotError::unsupported("E_DERIVE_NATIVE: source derives require the actual Win64 self-linker"));
+        }
         if matches!(self, Self::StagedWin64) && !self_link_win64 {
             return Err(AotError::unsupported("staged publication requires Windows x64 MSVC self-link"));
         }
@@ -7566,6 +7580,9 @@ fn build_bin_impl_symbols(
     symbols: private_symbols::Policy,
     requirement: LinkRequirement,
 ) -> Result<NativeBuild, AotError> {
+    if build.program.uses_source_derives() && !matches!(&requirement, LinkRequirement::DerivedWin64) {
+        return Err(AotError::unsupported("E_DERIVE_NATIVE: source derives require a checked backend source token"));
+    }
     if build.program.is_hosted_source_only() {
         return Err(AotError::unsupported("hosted VM source programs cannot be built natively"));
     }
