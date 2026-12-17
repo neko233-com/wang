@@ -11,6 +11,9 @@ use wang_core::driver::CheckedNativeSource;
 use super::{AotCompiler, MetadataEvidence};
 
 pub(super) mod fragments;
+// Identity-only until scalar module partition and linker custody are proven.
+#[allow(dead_code)]
+pub(super) mod module_plan;
 
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 mod windows;

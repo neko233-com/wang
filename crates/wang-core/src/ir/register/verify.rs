@@ -21,6 +21,27 @@ struct LoopRegion {
     header: usize,
     check: usize,
     exit: usize,
+    range: Option<(Reg, Reg)>,
+}
+
+impl LoopRegion {
+    fn range_reads(&self, pc: usize, op: &Op) -> u128 {
+        let Some((cursor, limit)) = self.range else { return 0; };
+        if pc == self.header {
+            return bit(cursor) | bit(limit); // this range's checked guard
+        }
+        if !(self.header + 1..self.exit).contains(&pc) {
+            return 0;
+        }
+        // The limit is private to the guard. The only source-visible
+        // cursor access is a snapshot into an ordinary register inside
+        // this exact loop body, including a lexically nested body.
+        match op {
+            Op::Copy(_, source) if *source == cursor => bit(cursor),
+            Op::LoopNext { header } if *header == self.header => bit(cursor),
+            _ => 0,
+        }
+    }
 }
 
 fn bit(reg: Reg) -> u128 {
@@ -62,6 +83,15 @@ impl Program {
         let mut steps = Vec::with_capacity(self.ops.len());
         for pc in 0..self.ops.len() {
             let step = self.check_op(project, pc, hidden)?;
+            let range_reads = step.reads & hidden;
+            if range_reads != 0 {
+                let allowed = regions.iter().fold(0, |bits, region| {
+                    bits | region.range_reads(pc, &self.ops[pc])
+                });
+                if range_reads & !allowed != 0 {
+                    return None;
+                }
+            }
             for next in step.successors(pc) {
                 if next >= self.ops.len()
                     || (next <= pc && !matches!(self.ops[pc], Op::LoopNext { .. }))
@@ -122,7 +152,7 @@ impl Program {
         let mut nesting = Vec::new();
         let mut hidden = 0;
         for (pc, op) in self.ops.iter().enumerate() {
-            let (check, exit) = match *op {
+            let (check, exit, range) = match *op {
                 Op::RangeStart { cursor, limit, .. } => {
                     if self.kinds.get(cursor.index()) != Some(&Kind::SIGNED64)
                         || self.kinds.get(limit.index()) != Some(&Kind::SIGNED64)
@@ -149,7 +179,7 @@ impl Program {
                     {
                         return None;
                     }
-                    (pc, exit)
+                    (pc, exit, Some((cursor, limit)))
                 }
                 Op::WhileHead { check, exit, .. } => {
                     if check <= pc
@@ -173,7 +203,7 @@ impl Program {
                             return None; // only forward scalar evaluation in a guard
                         }
                     }
-                    (check, exit)
+                    (check, exit, None)
                 }
                 Op::WhileCheck { header, .. } => {
                     if !matches!(self.ops.get(header),
@@ -209,6 +239,7 @@ impl Program {
                 header: pc,
                 check,
                 exit,
+                range,
             });
         }
         Some((regions, hidden))
