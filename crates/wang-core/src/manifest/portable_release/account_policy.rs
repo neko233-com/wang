@@ -7,6 +7,9 @@ use super::{ApprovedGitRelease, GitModuleRoute, GitReleaseClaims, IndependentRel
     PortableHttpsOrigin, Refusal};
 use std::{cell::Cell, collections::BTreeMap};
 
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+mod windows;
+
 const HEADER: &str = "wang-module-approved-git-releases/1\n";
 const MAX_POLICY_BYTES: usize = 128 * 1024;
 const MAX_ROWS: usize = 256;
@@ -55,17 +58,38 @@ impl PolicyRows {
     }
 }
 
-/// Opaque account-policy session, deliberately unissued by production code.
-/// A real issuer must hold the account-approved policy root and ordinary
-/// policy file, verify owner and write/delete authority on the held lineage,
-/// and supply bounded fresh reads from the same authorized session. A
-/// configured directory, lexical path, platform identity string or parsed
-/// policy is not a substitute. The private seal is not an ACL verifier.
+/// Existing-only account-policy session. Win64 may issue it only from
+/// held, independently provisioned operator custody; other hosts remain
+/// unissued. No route, input bytes or store setting substitutes for it.
 pub(crate) struct AccountPolicyLease {
-    // An eventual issuer must also own actual filesystem custody. Each
-    // read attempt advances this sequence before inspecting the held file.
+    // Invalidate old observations even if the next native read is refused.
     // None permanently denies further observations after exhaustion.
     latest_observation: Cell<Option<u64>>,
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    held: windows::HeldPolicySlot,
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+impl AccountPolicyLease {
+    pub(crate) fn open_current_route(route: &GitModuleRoute) -> Result<Self, Refusal> {
+        let held = windows::HeldPolicySlot::open(route)?;
+        Ok(Self { latest_observation: Cell::new(Some(0)), held })
+    }
+
+    pub(crate) fn observe(&self) -> Result<VerifiedAccountPolicyRead<'_>, Refusal> {
+        use sha2::{Digest, Sha256};
+        let next = self.latest_observation.get().and_then(|n| n.checked_add(1));
+        self.latest_observation.set(next);
+        let observation = next.ok_or(Refusal::Approval)?;
+        let raw = self.held.read()?;
+        let rows = PolicyRows::parse(&raw)?;
+        if rows.0.len() != 1 { return Err(Refusal::Approval); }
+        rows.get(self.held.route())?;
+        Ok(VerifiedAccountPolicyRead {
+            lease: self, observation, used_for_recheck: Cell::new(false),
+            fingerprint: Sha256::digest(&raw).into(), rows,
+        })
+    }
 }
 
 /// A bounded snapshot from the held account-policy session. Neither this
@@ -100,9 +124,9 @@ impl<'lease> VerifiedAccountPolicyRead<'lease> {
 
 /// A policy match retained for local staging. Obtaining the approved pin
 /// for use requires a strictly newer, latest, unused observation of the
-/// exact policy in the same session. This source admits no operator-policy
-/// issuer yet. Ordering does not imply live revocation or a
-/// guarantee about the held tree, project/source, permissions or lock.
+/// exact held policy in the same session. This is reader-side issuance
+/// only; ordering does not establish live revocation or prove the held
+/// tree, project/source, permissions or lock.
 pub(crate) struct PendingAccountRelease<'lease> {
     lease: &'lease AccountPolicyLease,
     initial_observation: u64,

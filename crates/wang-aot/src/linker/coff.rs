@@ -14,6 +14,8 @@ use crate::AotError;
 
 mod reach;
 mod relocations;
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(super) mod module_partition;
 
 fn put16(buf: &mut [u8], at: usize, v: u16) {
     buf[at..at + 2].copy_from_slice(&v.to_le_bytes());

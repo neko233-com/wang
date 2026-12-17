@@ -1344,6 +1344,23 @@ impl<'a> AotCompiler<'a> {
         origin: Option<&wang_core::driver::FreestandingWin64Source>,
         symbols: private_symbols::Policy,
     ) -> Result<Self, String> {
+        let mut compiler = Self::with_undeclared_source_symbols(
+            build, plugins, target, test_entries, fast_compile, packages, origin, symbols,
+        )?;
+        compiler.declare_functions()?;
+        Ok(compiler)
+    }
+
+    fn with_undeclared_source_symbols(
+        build: &'a Build,
+        plugins: bool,
+        target: Option<&str>,
+        test_entries: Vec<(String, String)>,
+        fast_compile: bool,
+        packages: &BTreeSet<String>,
+        origin: Option<&wang_core::driver::FreestandingWin64Source>,
+        symbols: private_symbols::Policy,
+    ) -> Result<Self, String> {
         if symbols.enabled() && (plugins || target.is_some() || !test_entries.is_empty()
             || fast_compile || !packages.is_empty() || origin.is_some()
             || !build.pruned_modules.is_empty() || build.program.uses_typed_tasks()
@@ -1531,7 +1548,6 @@ impl<'a> AotCompiler<'a> {
             }
             compiler.private_symbols = private_symbols::Labels::plan(program, &compiler.reachable)?;
         }
-        compiler.declare_functions()?;
         Ok(compiler)
     }
 

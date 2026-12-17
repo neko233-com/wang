@@ -1723,6 +1723,21 @@ impl<H: Host> Vm<H> {
             candidate_console.as_ref().map(Rc::downgrade),
         );
 
+        // At an idle Rust-owner boundary, an ordinary host builtin may
+        // unwind out of an initializer (including through a checked helper).
+        // Keep the owner's scratch apart until the speculative work returns.
+        // An active main or analysis sink has an outer stack not owned here.
+        let unwindable_hot = cfg!(panic = "unwind") && !protective_init && !hosted
+            && self.publication_phase == PublicationPhase::HotInitialization
+            && previous_phase == PublicationPhase::Idle
+            && self.call_depth == 0 && self.analysis.is_none();
+        let prior_scratch = unwindable_hot.then(|| (
+            std::mem::take(&mut self.register_words),
+            std::mem::take(&mut self.packed_local_words),
+            std::mem::take(&mut self.packed_lists),
+            std::mem::take(&mut self.dense_list),
+        ));
+
         let mut initialize = || {
             for global in project.globals_in_initialization_order() {
                 if preserved_keys.contains(&global.key) {
@@ -1749,20 +1764,39 @@ impl<H: Host> Vm<H> {
         let initialized = if protective_init {
             // A panic is not a Wang catchable initializer error. Keep custody
             // of the old state on this frame and quarantine conservatively.
+            Ok(std::panic::catch_unwind(std::panic::AssertUnwindSafe(initialize))
+                .unwrap_or_else(|_| Err((Self::activation_unknown(), true))))
+        } else if unwindable_hot {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(initialize))
-                .unwrap_or_else(|_| Err((Self::activation_unknown(), true)))
         } else {
-            initialize()
+            Ok(initialize())
         };
-        let ready = initialized.and_then(|()| {
-            #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            if self.activation_gate.get() == protected_activation::Gate::Denied {
-                return Err((Diagnostic::error_code(None, Span::default(), "E_PROTECTED_ACTIVATION_EFFECT",
-                    "protected initializer attempted a prohibited effect"), false));
+        if let Some((register_words, packed_local_words, packed_lists, dense_list)) = prior_scratch {
+            self.register_words = register_words;
+            self.packed_local_words = packed_local_words;
+            self.packed_lists = packed_lists;
+            self.dense_list = dense_list;
+            if initialized.is_err() {
+                // Unwound candidate calls may not have decremented their depth.
+                self.call_depth = 0;
             }
-            before_publish()
-        });
-        if let Err((diagnostic, uncertain)) = ready {
+        }
+        enum PrepublishFailure {
+            Rejected(Diagnostic, bool),
+            HostUnwind(Box<dyn std::any::Any + Send>),
+        }
+        let failure = match initialized {
+            Ok(checked) => checked.and_then(|()| {
+                #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                if self.activation_gate.get() == protected_activation::Gate::Denied {
+                    return Err((Diagnostic::error_code(None, Span::default(), "E_PROTECTED_ACTIVATION_EFFECT",
+                        "protected initializer attempted a prohibited effect"), false));
+                }
+                before_publish()
+            }).err().map(|(diagnostic, uncertain)| PrepublishFailure::Rejected(diagnostic, uncertain)),
+            Err(payload) => Some(PrepublishFailure::HostUnwind(payload)),
+        };
+        if let Some(failure) = failure {
             self.candidate_console = previous_console;
             drop(candidate_console);
             self.project = old_project;
@@ -1775,6 +1809,12 @@ impl<H: Host> Vm<H> {
             self.publication_phase = previous_phase;
             #[cfg(target_arch = "wasm32")]
             { self.coroutines = old_coroutines; }
+            let (diagnostic, uncertain) = match failure {
+                PrepublishFailure::Rejected(diagnostic, uncertain) => (diagnostic, uncertain),
+                // Restore VM state without pretending to undo effects outside
+                // it or swallowing the host's original panic.
+                PrepublishFailure::HostUnwind(payload) => std::panic::resume_unwind(payload),
+            };
             if uncertain {
                 self.quarantine_activation();
             }

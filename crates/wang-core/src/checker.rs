@@ -4437,6 +4437,9 @@ impl Checker {
                     }
                 }
             }
+            if base_ty == Type::Arena && name == "Alloc" {
+                return self.check_arena_alloc(call, args, callee.span, expected);
+            }
             if let Some(ret) = self.check_method(base_ty.clone(), name, args, callee.span, call) {
                 return ret;
             }
@@ -4639,6 +4642,69 @@ impl Checker {
         Some(f.ret)
     }
 
+    fn check_arena_alloc(
+        &mut self,
+        call: &Expr,
+        args: &[Expr],
+        span: Span,
+        expected: Option<&Type>,
+    ) -> Type {
+        let [arg] = args else {
+            self.error(self.current_module, span,
+                format!("method `Alloc` expects 1 argument(s), found {}", args.len()));
+            if let Some((first, rest)) = args.split_first() {
+                self.check_slot_expr(first, None);
+                for extra in rest {
+                    self.check_expr(extra, None);
+                }
+            }
+            return Type::Error;
+        };
+
+        let numeric_slot = match expected {
+            Some(Type::ArenaRef(inner))
+                if matches!(inner.as_ref(), Type::Int(_) | Type::UInt(_) | Type::Float(_)) =>
+            {
+                Some(inner.as_ref())
+            }
+            _ => None,
+        };
+        // Keep the argument's independent checked type. Only the bare wide
+        // literal needs a type hint to become a checked value at all.
+        let wide_context = numeric_slot.filter(|target| {
+            **target == Type::UInt(UIntTy::U64) && matches!(arg.kind, ExprKind::WideInt(_))
+        });
+        let actual = self.check_slot_expr(arg, wide_context);
+        if actual.is_error() {
+            return Type::Error;
+        }
+
+        // Convert the value before it goes in the arena. An outer reference
+        // annotation is never evidence about an erased value or an existing slot.
+        let payload = match (actual, numeric_slot) {
+            (actual @ (Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::LitFloat(_)), Some(target)) => {
+                self.coerce(arg, actual, target)
+            }
+            (actual @ Type::LitInt(_), Some(target))
+                if !matches!(target, Type::Float(_)) || matches!(arg.kind, ExprKind::Int(_)) =>
+            {
+                self.coerce(arg, actual, target)
+            }
+            (actual @ (Type::LitInt(_) | Type::LitFloat(_)), _) => {
+                let concrete = settle_literal(actual.clone());
+                self.coerce(arg, actual, &concrete)
+            }
+            (actual @ (Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Bool
+                | Type::Str | Type::Bytes | Type::Json), _) => actual,
+            _ => Type::Any,
+        };
+        if payload.is_error() {
+            return Type::Error;
+        }
+        self.set_res(call.id, Res::Method { name: "Alloc".to_owned() });
+        Type::ArenaRef(Box::new(payload))
+    }
+
     fn check_method(
         &mut self,
         recv: Type,
@@ -4778,7 +4844,6 @@ impl Checker {
                 _ => return None,
             },
             Type::Arena => match name {
-                "Alloc" => (vec![Type::Any], Type::ArenaRef(Box::new(Type::Any))),
                 "End" => (vec![], Type::Void),
                 "Len" => (vec![], Type::Int(IntTy::I64)),
                 _ => return None,
@@ -4905,9 +4970,7 @@ impl Checker {
         }
         for (i, arg) in args.iter().enumerate() {
             if let Some(ty) = param_tys.get(i) {
-                if recv == Type::Arena && name == "Alloc" {
-                    self.check_slot_expr(arg, None);
-                } else if matches!(recv, Type::Channel(_))
+                if matches!(recv, Type::Channel(_))
                     && matches!(name, "Send" | "SendBlocking" | "TrySend")
                 {
                     if type_has_erased_param(ty) {
@@ -6639,7 +6702,9 @@ fn assignable(from: &Type, to: &Type) -> bool {
         (Rc(a), Rc(b)) | (Arc(a), Arc(b)) | (Weak(a), Weak(b)) => {
             assignable(a, b) || matches!(&**a, Type::Any)
         }
-        (ArenaRef(a), ArenaRef(b)) => assignable(a, b) || matches!(&**a, Type::Any),
+        // The referent is already stored; unlike a value, it cannot be
+        // converted at an assignment site. Only erasure changes its type.
+        (ArenaRef(_), ArenaRef(b)) => matches!(b.as_ref(), Any),
         (Int(a), Int(b)) => a.bits() <= b.bits(),
         (UInt(a), UInt(b)) => a.bits() <= b.bits(),
         (Float(FloatTy::F32), Float(FloatTy::F64)) => true,
@@ -6664,6 +6729,13 @@ fn castable(from: &Type, to: &Type) -> bool {
         return false;
     }
     if from.contains_simd128() || to.contains_simd128() || from.contains_inline_sum() || to.contains_inline_sum() {
+        return false;
+    }
+    // The runtime can check an erased arena handle, not its payload type.
+    // Read from an erased reference and explicitly check the value instead.
+    if matches!((from, to), (Type::Any | Type::TypeParam, Type::ArenaRef(inner))
+        if !matches!(inner.as_ref(), Type::Any))
+    {
         return false;
     }
     // Dynamic values do not carry an enum identity. Do not let an

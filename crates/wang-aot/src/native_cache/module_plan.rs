@@ -27,6 +27,26 @@ pub(crate) struct ModuleKey {
 }
 
 impl ModuleKey {
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn identifies(&self, owner: &std::path::Path, source: &std::path::Path) -> bool {
+        self.owner.as_path() == owner && self.source.as_path() == source
+    }
+
+    // Qualified to this exact local checked owner, never the global mN
+    // traversal index or body digest. Still not a published Wang ABI name.
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn plain_symbol(&self, function: &str) -> Option<String> {
+        use std::fmt::Write as _;
+        if !label(function) { return None; }
+        let mut hash = Framed::new(b"wang-local-scalar-coff-owner-symbol/1");
+        self.feed(&mut hash);
+        let mut symbol = String::from("wang_module_v1_");
+        for byte in hash.finish() { write!(&mut symbol, "{byte:02x}").ok()?; }
+        symbol.push_str("__");
+        symbol.push_str(function);
+        Some(symbol)
+    }
+
     fn feed(&self, hash: &mut Framed) {
         hash.field(self.owner.as_os_str().as_encoded_bytes());
         hash.field(self.source.as_os_str().as_encoded_bytes());

@@ -15,6 +15,15 @@ pub(super) mod fragments;
 #[allow(dead_code)]
 pub(super) mod module_plan;
 
+// One exact scalar owner object only; no stock cache consumer is enabled.
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[allow(dead_code)]
+pub(super) mod module_emit;
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[allow(dead_code)]
+pub(super) mod module_root;
+
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 mod windows;
 #[cfg(all(test, target_arch = "x86_64"))]

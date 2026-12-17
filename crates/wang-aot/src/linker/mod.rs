@@ -284,6 +284,19 @@ pub(super) fn write_prepared_pe(
     Ok(Some(prepared.stats))
 }
 
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(super) fn link_plain_scalar_partition(
+    root: &crate::native_cache::module_root::VerifiedRoot<'_, '_>,
+) -> Result<Vec<u8>, AotError> {
+    let mut objects = embedded_objects(root.object())?;
+    coff::module_partition::admit(root, &objects).map_err(AotError::linker_internal)?;
+    // Preserve the existing embedded FS object at index one, and pass the
+    // authored provider only after all stock embedded objects. No fallback.
+    objects.push(root.owner().object());
+    let (image, _) = coff::build_pe32plus(&objects, WindowsSubsystem::Console)?;
+    Ok(image)
+}
+
 fn embedded_objects(code_bytes: &[u8]) -> Result<Vec<&[u8]>, AotError> {
     let runtime = embedded_asset(RUNTIME_X64_WIN_PREFIX)
         .ok_or_else(|| AotError::linker_internal(REPAIR_RUNTIME))?;
