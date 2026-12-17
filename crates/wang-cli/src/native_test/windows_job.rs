@@ -37,6 +37,7 @@ use windows_sys::Win32::System::Threading::{
 
 const CLEANUP: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(2);
+const NATIVE_TEST_STREAM_BYTES: usize = 1024 * 1024;
 
 pub(super) struct Capture {
     pub status: Option<ExitStatus>,
@@ -192,10 +193,13 @@ struct Stream {
     reader: OwnedHandle,
     bytes: Vec<u8>,
     done: bool,
+    name: &'static str,
+    limit: Option<usize>,
+    overflowed: bool,
 }
 
 impl Stream {
-    fn pipe() -> io::Result<(Self, OwnedHandle)> {
+    fn pipe(name: &'static str, limit: Option<usize>) -> io::Result<(Self, OwnedHandle)> {
         let (mut read, mut write) = (null_mut(), null_mut());
         // SAFETY: successful CreatePipe returns two distinct owned handles.
         unsafe {
@@ -205,6 +209,9 @@ impl Stream {
                     reader: OwnedHandle::from_raw_handle(read),
                     bytes: Vec::new(),
                     done: false,
+                    name,
+                    limit,
+                    overflowed: false,
                 },
                 OwnedHandle::from_raw_handle(write),
             ))
@@ -244,7 +251,16 @@ impl Stream {
             self.done = true;
             return Err(io::Error::other("empty read after nonempty pipe peek"));
         }
-        self.bytes.extend_from_slice(&buf[..read as usize]);
+        let count = read as usize;
+        let keep = self.limit.map_or(count, |limit| count.min(limit.saturating_sub(self.bytes.len())));
+        self.bytes.extend_from_slice(&buf[..keep]);
+        if keep < count && !std::mem::replace(&mut self.overflowed, true) {
+            // Refuse this file once. Never mark the pipe closed here: reap
+            // still discards excess bytes and waits for actual EOF on both.
+            return Err(io::Error::other(format!(
+                "native {} capture exceeded {} bytes", self.name, self.bytes.len()
+            )));
+        }
         Ok(true)
     }
 }
@@ -425,20 +441,31 @@ impl<'a> Image<'a> {
         if self.nested_git || self.watch.is_some() || self.cwd.is_none() || self.environment.is_none() {
             return Err(io::Error::other("stock matrix child requires isolated simple ownership"));
         }
-        let result = self.capture_owned(Some(budget), true)?;
+        let result = self.capture_owned(Some(budget), true, None)?;
         let witness = result.matrix_stock
             .ok_or_else(|| io::Error::other(format!("stock child evidence refused: {:?}", result.capture.issues)))?;
         Ok((result.capture, witness))
     }
 
+    #[cfg(test)]
     pub fn capture(self, budget: Option<Duration>) -> io::Result<Capture> {
-        self.capture_owned(budget, false).map(|result| result.capture)
+        self.capture_owned(budget, false, None).map(|result| result.capture)
     }
 
-    fn capture_owned(self, budget: Option<Duration>, matrix_stock: bool) -> io::Result<OwnedCapture> {
+    pub fn capture_native_test(self, budget: Duration) -> io::Result<Capture> {
+        self.capture_native_test_with_limits(budget, NATIVE_TEST_STREAM_BYTES)
+    }
+
+    pub(super) fn capture_native_test_with_limits(self, budget: Duration, stream_bytes: usize) -> io::Result<Capture> {
+        self.capture_owned(Some(budget), false, Some(stream_bytes)).map(|result| result.capture)
+    }
+
+    fn capture_owned(
+        self, budget: Option<Duration>, matrix_stock: bool, stream_bytes: Option<usize>,
+    ) -> io::Result<OwnedCapture> {
         let job = Job::new(matrix_stock)?;
-        let (stdout, out) = Stream::pipe()?;
-        let (stderr, err) = Stream::pipe()?;
+        let (stdout, out) = Stream::pipe("stdout", stream_bytes)?;
+        let (stderr, err) = Stream::pipe("stderr", stream_bytes)?;
         let (process, thread, root_id) = self.create(&job, out, err)?;
         // No parent copy of a write handle survives create(). From this point
         // on every error is a supervised outcome, not a lost partial capture.
@@ -559,9 +586,8 @@ impl Running {
             if member == 0 {
                 return Err(io::Error::other("missing native test Job membership"));
             }
-            start = Instant::now();
             match ResumeThread(thread.as_raw_handle()) {
-                1 => (),
+                1 => start = Instant::now(),
                 u32::MAX => return Err(io::Error::last_os_error()),
                 _ => return Err(io::Error::other("unexpected primary thread suspend count")),
             }
@@ -634,7 +660,7 @@ impl Running {
                 Ok(read) => read,
                 Err(e) => {
                     issues.push(format!("incomplete native capture: {e}"));
-                    true // the failed stream is closed; still service its peer
+                    true // service the peer and drain any retained-prefix overflow
                 }
             };
             if status.is_none() && matches!(self.exited(), Ok(true)) {

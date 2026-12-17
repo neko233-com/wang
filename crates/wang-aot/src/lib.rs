@@ -1275,6 +1275,7 @@ struct AotCompiler<'a> {
     hosted_win64_leaf: bool,
     self_link_win64: bool,
     pruned_names: HashSet<String>,
+    prune_implicit_json_defaults: bool,
     pruned_packages: BTreeSet<String>,
     pruned_modules: HashMap<usize, String>,
     metadata: MetadataEvidence,
@@ -1388,6 +1389,8 @@ impl<'a> AotCompiler<'a> {
         };
         let pruned_names: HashSet<_> = build.pruned_modules.iter()
             .map(|name| name.to_ascii_lowercase()).collect();
+        let prune_implicit_json_defaults = pruned_names.contains("json")
+            && build.explicitly_prunes_module("json");
         let mut pruned_modules = program.modules.iter().filter_map(|module| {
             let name = module.source.path.file_stem()?.to_str()?.to_ascii_lowercase();
             pruned_names.contains(&name).then_some((module.id, name))
@@ -1486,6 +1489,7 @@ impl<'a> AotCompiler<'a> {
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             typed_frame,
             pruned_names,
+            prune_implicit_json_defaults,
             pruned_packages: packages.clone(),
             pruned_modules,
             module,
@@ -1658,10 +1662,7 @@ impl<'a> AotCompiler<'a> {
                 // A default byte buffer uses the same fresh handle as b"".
                 // Earlier initializers can retain it across a later store.
                 Type::Str | Type::Bytes => self.make_string(builder, b"")?,
-                Type::Json => {
-                    let null = builder.ins().iconst(types::I64, 0);
-                    self.json_root(builder, null)?
-                }
+                Type::Json => self.json_default_root(builder, "JSON global default initialization")?,
                 Type::List(_) | Type::ReadOnlyList(_) | Type::Array(_) =>
                     self.call_runtime(builder, self.runtime.list_new, &[]).unwrap(),
                 Type::Map(_, _) | Type::ReadOnlyMap(_, _) =>
@@ -3765,10 +3766,7 @@ impl<'a> AotCompiler<'a> {
             .unwrap_or(obj);
         for (idx, (name, ty, default)) in plan.fields().enumerate() {
             let zero = match default {
-                JsonNull => {
-                    let null = builder.ins().iconst(types::I64, 0);
-                    self.json_root(builder, null)?
-                }
+                JsonNull => self.json_default_root(builder, "Reflect.New JSON field default")?,
                 EmptyString => {
                     let empty = self.make_string(builder, b"")?;
                     self.slot_from_value(builder, empty, ty)
@@ -5318,6 +5316,16 @@ impl<'a> AotCompiler<'a> {
             return Err("AOT does not support this ownership payload (integers only)".into());
         }
         self.expr(builder, state, arg)
+    }
+
+    fn json_default_root(&mut self, builder: &mut FunctionBuilder, use_site: &str) -> Result<Value, String> {
+        // Implicit retained defaults have no Json.* call to guard. A type
+        // mention alone does not prune, and host-result carriers are separate.
+        if self.prune_implicit_json_defaults {
+            self.require_builtin_module("Json", use_site)?;
+        }
+        let null = builder.ins().iconst(types::I64, 0);
+        self.json_root(builder, null)
     }
 
     fn json_root(&mut self, builder: &mut FunctionBuilder, value: Value) -> Result<Value, String> {
@@ -8395,6 +8403,32 @@ mod tests {
             &[("main.wang".into(), source.into())],
         ).unwrap();
         Build::from_checked(program, PathBuf::new(), "registers", "0.1.0")
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn native_explicit_json_prune_refuses_only_emitted_implicit_defaults() {
+        let compile = |build: &Build| {
+            AotCompiler::new(build, false, None, Vec::new(), false).unwrap().compile()
+        };
+        for (source, use_site) in [
+            ("var document: json; fn main() {}", "JSON global default initialization"),
+            (r#"class Card { data: json; } fn main() { Reflect.New("Card"); }"#, "Reflect.New JSON field default"),
+        ] {
+            let mut build = in_memory_build(source);
+            assert!(compile(&build).is_ok(), "{use_site}: unpruned");
+            // Only the explicit native selection adds this implicit edge
+            // check; merely carrying a manifest/profile deny is not that act.
+            build.pruned_modules.insert("json".into());
+            assert!(compile(&build).is_ok(), "{use_site}: policy-only");
+            build.prune_modules(&HashSet::from(["JsOn".into()]));
+            let error = compile(&build).unwrap_err();
+            assert!(error.contains("builtin module `json` is pruned") && error.contains(use_site), "{error}");
+        }
+
+        let mut unconstructed = in_memory_build("class Card { data: json; } fn main() {}");
+        unconstructed.prune_modules(&HashSet::from(["json".into()]));
+        assert!(compile(&unconstructed).is_ok());
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

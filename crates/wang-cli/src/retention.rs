@@ -97,11 +97,30 @@ fn pe_domain(entry: &str) -> Option<&'static str> {
         "wang_win_server" => "server",
         "wang_win_os" => "os",
         "wang_win_exec" => "exec",
-        "wang_win_sync" => "sync",
+        "wang_win_sync" | "wang_win_atomic" => "sync",
         "wang_frame_codec" => "frame_codec",
         "wang_sys_dispatch" => "mixed",
         _ => return None,
     })
+}
+
+fn pe_domains(entries: &BTreeSet<String>) -> BTreeSet<&'static str> {
+    entries.iter().filter_map(|s| pe_domain(s)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordered_atomic_is_reported_only_as_a_live_sync_provider() {
+        assert!(pe_domains(&BTreeSet::from(["wang_win_atomic_unverified".into()])).is_empty());
+        let mut entries = BTreeSet::from(["wang_win_atomic".into()]);
+        assert_eq!(pe_domains(&entries), BTreeSet::from(["sync"]));
+        entries.insert("wang_win_sync".into());
+        entries.insert("wang_win_os".into());
+        assert_eq!(pe_domains(&entries), BTreeSet::from(["os", "sync"]));
+    }
 }
 
 pub(super) fn describe(build: &Build, product: &NativeBuild, plugins: bool) -> Result<Value, String> {
@@ -140,7 +159,7 @@ pub(super) fn describe(build: &Build, product: &NativeBuild, plugins: bool) -> R
         "omitted_chunks": stats.omitted_chunks,
         "kept_raw_bytes": stats.kept_raw_bytes,
         "omitted_raw_bytes": stats.omitted_raw_bytes,
-        "domains": stats.kept_entries.iter().filter_map(|s| pe_domain(s)).collect::<BTreeSet<_>>(),
+        "domains": pe_domains(&stats.kept_entries),
     }));
     let mut report = json!({
         "format": "wang-retention/1",

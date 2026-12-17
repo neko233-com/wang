@@ -10,6 +10,11 @@ mod windows_job;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use wang_core::testing::{self, TestOptions};
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn win64_execution_limit(requested: Option<Duration>) -> Duration {
+    requested.unwrap_or(Duration::from_secs(60))
+}
+
 #[derive(Default)]
 struct Report {
     passed: usize,
@@ -145,7 +150,7 @@ fn run_file(
     };
     #[cfg(all(windows, target_arch = "x86_64"))]
     let (output, passed, failed) = {
-        let output = windows_job::Image::new(&exe).capture(budget).map_err(|e| {
+        let output = windows_job::Image::new(&exe).capture_native_test(win64_execution_limit(budget)).map_err(|e| {
             format!(
                 "cannot start supervised {}: {e}; artifacts kept at {}",
                 exe.display(),
@@ -285,6 +290,16 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn stock_win64_native_execution_is_bounded_without_an_override() {
+        assert_eq!(win64_execution_limit(None), Duration::from_secs(60));
+        for override_ms in [1, 90_000] {
+            let requested = Duration::from_millis(override_ms);
+            assert_eq!(win64_execution_limit(Some(requested)), requested);
+        }
+    }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]

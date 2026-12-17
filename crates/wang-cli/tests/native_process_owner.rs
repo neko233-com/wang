@@ -201,7 +201,7 @@ fn root_exit_does_not_wait_for_a_descendant_holding_both_pipes() {
 }
 
 #[test]
-fn supervised_cli_preserves_both_streams_and_a_real_child_without_a_budget() {
+fn supervised_cli_preserves_both_streams_and_a_real_child_with_the_default_watchdog() {
     let f = Fixture::new();
     let line = "x".repeat(2048);
     let src = r#"
@@ -294,6 +294,46 @@ import os;
         out.ends_with("native: 1 passed, 0 failed, 0 unsupported, 2 file(s), 1 file error(s)\n"),
         "{out}"
     );
+}
+
+#[test]
+#[ignore = "finite child entered only by the nonce-checked capture fixture"]
+fn t01_tiny_cap_child() {
+    use std::io::Write;
+
+    let nonce = require_fixture();
+    let _lease = fs::OpenOptions::new().write(true).create_new(true)
+        .share_mode(0).open("lease").unwrap();
+    fs::write("child.pid", std::process::id().to_string()).unwrap();
+    fs::write("ready", &nonce).unwrap();
+    {
+        let mut err = std::io::stderr().lock();
+        err.write_all(b"original diagnostic\n").unwrap();
+        err.flush().unwrap();
+    }
+    {
+        let mut out = std::io::stdout().lock();
+        out.write_all(&[b'x'; 96]).unwrap();
+        out.flush().unwrap();
+    }
+    thread::sleep(Duration::from_secs(3));
+    fs::write("natural-exit", nonce).unwrap();
+}
+
+#[test]
+fn native_capture_ceiling_preserves_prefix_and_retires_the_owned_image() {
+    let fixture = Fixture::new();
+    let exe = env::current_exe().unwrap();
+    let mut image = Image::new(&exe);
+    image.tail = "--exact t01_tiny_cap_child --ignored --nocapture";
+    image.cwd = Some(&fixture.dir);
+    image.environment = Some(&fixture.block);
+    let output = image.capture_native_test_with_limits(Duration::from_secs(5), 64).unwrap();
+    assert_eq!(output.issues, ["native stdout capture exceeded 64 bytes"]);
+    assert!(output.status.is_some());
+    assert_eq!(output.stdout.len(), 64);
+    assert_eq!(output.stderr, b"original diagnostic\n");
+    fixture.assert_stopped();
 }
 
 #[test]

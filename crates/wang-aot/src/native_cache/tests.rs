@@ -106,6 +106,23 @@ fn cache_admission_uses_the_selected_lane_and_same_checked_build() {
 }
 
 #[test]
+fn explicit_json_default_pruning_has_a_distinct_native_cache_key() {
+    let fixture = Fixture::new();
+    fixture.write("wang.toml", "[package]\nname=\"trim\"\nentry=\"main.wang\"\n[modules]\ndeny=[\"Json\"]\n");
+    fixture.write("main.wang", "var document: json; fn main() {}");
+    let baseline = build_native_source(&fixture.0, None).unwrap();
+    let mut explicit = build_native_source(&fixture.0, None).unwrap();
+    explicit.prune_modules(&std::collections::HashSet::from(["jSoN".into()]));
+    let original = plan(&baseline, false);
+    let changed = plan(&explicit, false);
+    assert_eq!(baseline.fingerprint(), explicit.fingerprint());
+    assert_eq!(original.pruned_names, changed.pruned_names);
+    assert!(!original.prune_implicit_json_defaults && changed.prune_implicit_json_defaults);
+    let store = fixture.store(1, 10);
+    assert_ne!(key(&store, &baseline, &original), key(&store, &explicit, &changed));
+}
+
+#[test]
 fn checked_package_cache_keys_are_exact_and_separate_from_stems() {
     let fixture = Fixture::new();
     fixture.write("wang.toml", r#"[package]

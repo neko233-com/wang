@@ -21,9 +21,13 @@ and resume the returned thread. No late attach, shell, PID-based handle lookup,
 named cancellation, or unsupervised fallback on unsupported hosts.
 
 After compilation each worker services both pipes incrementally and checks the root
-process and optional monotonic budget. On root exit with remaining processes, capture
-error or timeout terminate only this Job. Bound final cleanup independently, including
-active-count verification and both EOFs. A lost/truncated stream cannot pass.
+and its monotonic per-file deadline from primary-thread resume. The stock native
+test command defaults to 60 seconds, accepts a positive override and retains at most
+1 MiB of each output stream. On root exit with remaining processes, capture error,
+output excess or timeout terminate only this Job. Bound final cleanup independently,
+including active-count verification and both actual EOFs. A dropped or truncated
+stream cannot pass; exceeding a cap keeps the prefix and discards later bytes during
+bounded cleanup, not a synthetic EOF.
 Ordinary success needs a complete ordered result set and an agreeing exit status.
 Failures retain artifacts and primary diagnostics. Existing file ordering, unsupported
 accounting and parallel selection remain intact.
@@ -33,7 +37,7 @@ accounting and parallel selection remain intact.
 Revert this isolated CLI change to remove the flag and Job path. No runtime asset
 changes. Compatibility requires Windows JOB_LIST support and nested Job admission;
 failure is explicit. Timeouts do not cover build, discovery, hooks or queued files.
-The default owns the tree but imposes no execution deadline. An indefinitely running
-root can therefore still wait indefinitely. This scope does not promise immediate
+The default bounds the generated test image, not the compile queue, independent
+programs or total output across many files. This scope does not promise immediate
 disappearance of every descendant at root exit, containment of external services,
 per-invocation task-memory retirement/notification, or general scheduler quiescence.

@@ -1,0 +1,8 @@
+var clock_ready: string = activate_clock();
+fn activate_clock() -> string {
+    let now = Json.AsI64(Json.Get(Sys.OsNowMs(), "value"));
+    Assert(now > 0);
+    let marker = "d06: optional clock initialized 7aa2";
+    Io.Println(marker);
+    return marker;
+}

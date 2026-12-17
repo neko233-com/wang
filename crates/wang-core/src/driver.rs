@@ -45,6 +45,8 @@ pub struct Build {
     /// The AOT backend skips their function bodies, module init and static
     /// data; a reference to one is a compile-time error, never a link error.
     pub pruned_modules: BTreeSet<String>,
+    // Keep caller-requested names separate from manifest authorization.
+    pub(crate) explicit_pruned_modules: BTreeSet<String>,
     /// Source files and manifests that participate in this build.
     pub files: Vec<PathBuf>,
     /// Records optional manifests and locks as watch inputs before creation.
@@ -68,6 +70,7 @@ impl Build {
             program,
             allowed_modules: None,
             pruned_modules: BTreeSet::new(),
+            explicit_pruned_modules: BTreeSet::new(),
             files: Vec::new(),
             watch_paths: Vec::new(),
             root,
@@ -80,6 +83,13 @@ impl Build {
     /// with the manifest deny set already captured at build time.
     pub fn prune_modules(&mut self, modules: &HashSet<String>) {
         self.pruned_modules.extend(modules.iter().cloned());
+        self.explicit_pruned_modules.extend(modules.iter().map(|name| name.to_ascii_lowercase()));
+    }
+
+    /// Recognize actual caller-requested native pruning, not profile denial.
+    #[doc(hidden)]
+    pub fn explicitly_prunes_module(&self, name: &str) -> bool {
+        self.explicit_pruned_modules.contains(&name.to_ascii_lowercase())
     }
 }
 
@@ -334,6 +344,7 @@ fn build_from_loaded(
         program,
         allowed_modules: policy.allowed,
         pruned_modules: policy.pruned,
+        explicit_pruned_modules: BTreeSet::new(),
         files: loaded.files,
         watch_paths: loaded.watch_paths,
         root: loaded.root,

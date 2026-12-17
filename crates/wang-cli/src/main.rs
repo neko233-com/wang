@@ -363,7 +363,7 @@ enum Command {
         /// constructs are counted as unsupported, not failures.
         #[arg(long)]
         native: bool,
-        /// Win64 native tests only: optional execution limit per file, excluding queue and AOT.
+        /// Win64 native tests only: override the 60-second execution limit per file, excluding queue and AOT.
         #[arg(long, requires = "native", conflicts_with_all = ["list", "list_groups"],
             hide = !cfg!(all(windows, target_arch = "x86_64")))]
         native_timeout_ms: Option<std::num::NonZeroU64>,

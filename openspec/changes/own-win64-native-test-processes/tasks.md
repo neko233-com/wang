@@ -15,3 +15,9 @@
 ## 3. Integration
 
 - [x] 3.1 Verify the two real CLI paths against the W31 runtime at `66d9cf0` (2 passed, 5 filtered). Record its own hashes and Job evidence in [verification.md](verification.md); no additional unit or release claims.
+
+## 4. Stock watchdog follow-through
+
+- [x] Give the stock Win64 native runner a finite default and bound retained output of each image.
+- [x] Add focused default/override assertions and a 64-byte-cap owned-image fixture. Earlier revision receipts above do not cover this follow-through.
+- [ ] On the matching Windows candidate, run the narrowly filtered native runner unit and owned-process fixture group once in a bounded outer Job. Verify the original diagnostic, real Job retirement, no overlap with unrelated processes, and cleanup of owned test scratch.

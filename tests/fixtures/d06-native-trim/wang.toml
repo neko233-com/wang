@@ -1,0 +1,6 @@
+[package]
+name = "trim-terrain"
+entry = "main.wang"
+
+[modules.profiles.tiny]
+allow = ["Assert", "Io", "Json", "Sys"]

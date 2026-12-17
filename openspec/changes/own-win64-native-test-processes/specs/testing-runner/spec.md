@@ -10,11 +10,15 @@ Infrastructure failures MUST fail the command without inventing case results.
 
 #### Scenario: Legitimate native file and long output
 - **WHEN** a file writes more than a pipe buffer to each stream and runs a finite child
-- **THEN** without an explicit limit its execution has no wall-clock budget and its complete ordered results, diagnostics and exit status are checked normally.
+- **THEN** if it finishes within the default 60 seconds and neither stream exceeds 1 MiB, its complete ordered results, diagnostics and exit status are checked normally.
 
-#### Scenario: Optional execution budget expires
-- **WHEN** a Windows x64 native image exceeds a positive `--native-timeout-ms` measured from its start, excluding file queueing and compilation
-- **THEN** the CLI MUST stop that tree, retain any original diagnostics before reporting the incident, fail the file without counting partial rows and allow independent selected files to finish.
+#### Scenario: Execution budget expires
+- **WHEN** a Windows x64 native test image exceeds the default 60 seconds or an explicit positive `--native-timeout-ms` override, measured from primary-thread resume and excluding file queueing, compilation and lifecycle hooks
+- **THEN** the CLI MUST stop that tree, retain the original diagnostic prefix before reporting the incident, fail the file without counting partial rows and allow independent selected files to finish.
+
+#### Scenario: Captured output exceeds a file stream ceiling
+- **WHEN** the image writes more than 1 MiB to either captured stream
+- **THEN** the CLI MUST fail the file, retain at most the original 1 MiB prefix of each stream, stop only its own Job and use bounded cleanup with actual EOF checks, without counting partial results.
 
 #### Scenario: Invalid limit
 - **WHEN** the limit is zero, malformed, or requested outside supported native execution, including discovery-only commands

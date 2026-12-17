@@ -118,6 +118,10 @@ pub(super) fn key(
     prune.sort_unstable();
     field(&(prune.len() as u64).to_le_bytes());
     for name in prune { field(name.as_bytes()); }
+    if compiler.prune_implicit_json_defaults {
+        // Equal merged prune sets can have different default-initializer admission.
+        field(b"explicit-json-default-pruning-v1");
+    }
     // Exact keys, in their own domain. The origin already binds source,
     // owners, aliases, import edges, policy and every consumed lock snapshot.
     if !compiler.pruned_packages.is_empty() {

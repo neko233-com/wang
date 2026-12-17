@@ -1,0 +1,7 @@
+fn advance(energy: int32, terrain: int32) -> int32 {
+    return energy * 2 + terrain;
+}
+fn main() {
+    let energy = advance(advance(advance(2, 1), 2), 3);
+    Io.Println(energy);
+}

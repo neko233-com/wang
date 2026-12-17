@@ -324,6 +324,7 @@ pub(crate) fn check_source(
             watch_paths: loaded.watch_paths,
             allowed_modules: allowed.cloned(),
             pruned_modules: project.manifest.modules.effective_deny(profile),
+            explicit_pruned_modules: Default::default(),
         },
         inputs,
     })
