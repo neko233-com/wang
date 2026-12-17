@@ -28,6 +28,8 @@ struct Excluded {
 #[derive(Serialize)]
 struct Manifest {
     format: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_member: Option<String>,
     ok: bool,
     host: &'static str,
     files: usize,
@@ -107,7 +109,37 @@ pub fn query(
     profile: Option<&str>,
     compact: bool,
 ) {
-    let (ok, files, tests, excluded, diagnostics) = match collect(root, filter, group, profile) {
+    emit(collect(root, filter, group, profile), None, compact);
+}
+
+pub fn query_member(member: String, prepared: Result<testing::PreparedMemberTests, String>, compact: bool) {
+    let prepared = prepared.map_err(failure).map(|prepared| {
+        let mut tests = Vec::new();
+        let mut excluded = Vec::new();
+        let mut count = 0;
+        for (file, cases, skipped_signatures) in prepared.files() {
+            count += 1;
+            tests.extend(cases.iter().map(|case| Test {
+                file: file.file.clone(), group: file.group.clone(), function: case.name.clone(),
+                module: case.module, platform: case.platform.clone(), skip_reason: case.skip_reason,
+            }));
+            excluded.extend(skipped_signatures.iter().map(|case| Excluded {
+                file: file.file.clone(), function: case.name.clone(), module: case.module, reason: case.reason,
+            }));
+        }
+        (count, tests, excluded)
+    });
+    // A failing request need not echo its untrusted selector.
+    let label = prepared.is_ok().then_some(member);
+    emit(prepared, label, compact);
+}
+
+fn emit(
+    prepared: Result<(usize, Vec<Test>, Vec<Excluded>), Vec<Diagnostic>>,
+    workspace_member: Option<String>,
+    compact: bool,
+) {
+    let (ok, files, tests, excluded, diagnostics) = match prepared {
         Ok((files, tests, excluded)) => (true, files, tests, excluded, vec![]),
         Err(errors) => {
             let diagnostics = errors
@@ -123,6 +155,7 @@ pub fn query(
         .count();
     let doc = Manifest {
         format: "wang-tests/1",
+        workspace_member,
         ok,
         host: std::env::consts::OS,
         files,

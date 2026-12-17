@@ -12,6 +12,8 @@ use super::{ordinary_metadata, LocalWorkspaceRoot, WorkspaceFile, PROJECT_FILE};
 use crate::manifest::{Manifest, Project};
 
 mod affected;
+mod member_tests;
+pub(crate) use member_tests::ExplicitMembers;
 pub use affected::{affected, Affected};
 
 const MAX_MEMBERS: usize = 256;
@@ -77,6 +79,12 @@ pub fn plan(path: &Path, profile: Option<&str>) -> Result<Plan, Issue> {
 }
 
 fn plan_inner(path: &Path, profile: Option<&str>) -> Result<(LocalWorkspaceRoot, Plan, bool), Issue> {
+    plan_observed(path, profile, |_, _, _| {})
+}
+
+fn plan_observed(
+    path: &Path, profile: Option<&str>, mut observe: impl FnMut(&Path, &str, Option<&Manifest>),
+) -> Result<(LocalWorkspaceRoot, Plan, bool), Issue> {
     let bad_root = || Issue::new("E_WORKSPACE_PLAN_ROOT", "expected an explicit ordinary local workspace directory");
     let bad_workspace = || Issue::new("E_WORKSPACE_PLAN_DECLARATION",
         "expected [workspace] recursive = false and 1–256 literal members in wang.project.toml");
@@ -88,6 +96,8 @@ fn plan_inner(path: &Path, profile: Option<&str>) -> Result<(LocalWorkspaceRoot,
     {
         return Err(bad_workspace());
     }
+
+    observe(&root.path().join(PROJECT_FILE), &text, None);
 
     // Resolve all member roots first, in lexical declaration order, without
     // enumerating any directories or treating package display names as IDs.
@@ -155,6 +165,7 @@ fn plan_inner(path: &Path, profile: Option<&str>) -> Result<(LocalWorkspaceRoot,
         };
         project.validate_profile(profile).map_err(|_| Issue::new("E_WORKSPACE_PLAN_PROFILE",
             "the selected module profile is not declared by this member").member(member))?;
+        observe(&directory.join("wang.toml"), &text, Some(&project.manifest));
         let policy = &project.manifest.modules;
         members.push(Member {
             path: member.clone(),

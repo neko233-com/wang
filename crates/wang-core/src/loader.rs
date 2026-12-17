@@ -118,7 +118,16 @@ pub(crate) fn load_workspace_snapshot(
     root: &crate::project::LocalWorkspaceRoot,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
     load_mode_with_workspace(project, profile, None, Some(cache),
-        LoadMode::LocalSnapshot, Some(failed), Some(root))
+        LoadMode::LocalSnapshot, Some(failed), Some(root), None)
+}
+
+/// Load only through the exact explicit workspace membership, already sampled
+/// manifests and mapped path edges. No installed Git or ambient lock selection.
+pub(crate) fn load_member_test(
+    project: &Project, profile: Option<&str>, members: &crate::project::local_plan::ExplicitMembers,
+) -> Result<LoadedProject, Vec<Diagnostic>> {
+    load_mode_with_workspace(project, profile, None, None, LoadMode::LocalOnly,
+        None, Some(&members.root), Some(members))
 }
 
 /// This lane cannot resolve package dependencies. Bounds apply at each
@@ -128,8 +137,12 @@ pub(crate) fn load_refactor_snapshot(
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
     let mut failed = FailedWatchLoad::default();
     load_mode_with_workspace(project, None, None, None, LoadMode::LocalRefactor,
-        Some(&mut failed), Some(root))
+        Some(&mut failed), Some(root), None)
 }
+
+const MEMBER_TEST_SOURCE_BYTES: usize = 1024 * 1024;
+const MEMBER_TEST_INPUT_BYTES: usize = 4 * MEMBER_TEST_SOURCE_BYTES;
+const MEMBER_TEST_INPUT_FILES: usize = 64;
 
 pub(crate) const REFACTOR_SOURCE_BYTES: usize = 1024 * 1024;
 pub(crate) const REFACTOR_INPUT_BYTES: usize = 4 * REFACTOR_SOURCE_BYTES;
@@ -187,7 +200,7 @@ fn load_mode(
     mode: LoadMode,
     failed_watch: Option<&mut FailedWatchLoad>,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
-    load_mode_with_workspace(project, profile, script, cache, mode, failed_watch, None)
+    load_mode_with_workspace(project, profile, script, cache, mode, failed_watch, None, None)
 }
 
 fn load_mode_with_workspace(
@@ -198,6 +211,7 @@ fn load_mode_with_workspace(
     mode: LoadMode,
     failed_watch: Option<&mut FailedWatchLoad>,
     workspace: Option<&crate::project::LocalWorkspaceRoot>,
+    explicit_members: Option<&crate::project::local_plan::ExplicitMembers>,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
     // An explicitly requested profile is authority, not a hint. Reject an
     // unknown root profile before touching locks, dependencies, source or the
@@ -225,6 +239,8 @@ fn load_mode_with_workspace(
     };
     let mut loader = Loader {
         workspace,
+        explicit_members,
+        member_test_remaining: explicit_members.map(|_| MEMBER_TEST_INPUT_BYTES),
         project,
         modules: Vec::new(),
         by_path: HashMap::new(),
@@ -257,7 +273,7 @@ fn load_mode_with_workspace(
         return Err(vec![Diagnostic::error_code(None, Span::default(), "E_PACKAGE_LOCK", error)]);
     }
     loader.manifests.insert(root.clone(), project.manifest.clone());
-    loader.watch_package_inputs(&root);
+    if explicit_members.is_none() { loader.watch_package_inputs(&root); }
     let entry = if let Some((source, ast)) = script {
         loader.register_module(&root, &project.manifest, source, ast, false, 0, true)
     } else {
@@ -313,6 +329,8 @@ fn load_mode_with_workspace(
 
 struct Loader<'a> {
     workspace: Option<&'a crate::project::LocalWorkspaceRoot>,
+    explicit_members: Option<&'a crate::project::local_plan::ExplicitMembers>,
+    member_test_remaining: Option<usize>,
     project: &'a Project,
     installed_archive: bool,
     modules: Vec<ModuleUnit>,
@@ -442,6 +460,15 @@ impl<'a> Loader<'a> {
         canonical: &Path,
         imported_from: Option<ImportSite<'_>>,
     ) -> std::io::Result<String> {
+        if let Some(remaining) = self.member_test_remaining.as_mut() {
+            let deny = || std::io::Error::new(std::io::ErrorKind::InvalidData,
+                "E_WORKSPACE_TEST_LIMIT: cannot read bounded UTF-8 test source");
+            if self.modules.len() >= MEMBER_TEST_INPUT_FILES { return Err(deny()); }
+            let text = read_refactor_text(canonical, (*remaining).min(REFACTOR_SOURCE_BYTES))
+                .map_err(|_| deny())?;
+            *remaining -= text.len();
+            return Ok(text);
+        }
         if let Some(remaining) = self.refactor_remaining.as_mut() {
             if !canonical.starts_with(package_root) || canonical.extension().is_none_or(|ext| ext != "wang")
                 || self.modules.len() >= REFACTOR_INPUT_FILES
@@ -578,6 +605,12 @@ impl<'a> Loader<'a> {
         if let Some(workspace) = self.workspace {
             if let Err(message) = workspace.admit_file(&canonical) {
                 self.diagnostics.push(io_diagnostic(message));
+                return None;
+            }
+        }
+        if let Some(members) = self.explicit_members {
+            if let Err(message) = members.validate_source(package_root, file, &canonical) {
+                self.diagnostics.push(io_diagnostic(message.into()));
                 return None;
             }
         }
@@ -982,6 +1015,10 @@ impl<'a> Loader<'a> {
     }
 
     fn validate_lock(&mut self, root: &Path) -> Result<(), String> {
+        if self.explicit_members.is_some() {
+            self.native_locks.insert(root.to_owned(), None);
+            return Ok(());
+        }
         if let Some(workspace) = self.workspace {
             workspace.admit_file(&root.join("wang.lock"))?;
         }
@@ -1045,6 +1082,10 @@ impl<'a> Loader<'a> {
         if self.member_root.is_some() {
             return self.member_edges.get(root).and_then(|edges| edges.get(name)).cloned()
                 .ok_or_else(|| format!("E_GIT_PACKAGE_SCOPE: dependency {name} lacks a checked installed package edge"));
+        }
+        if let Some(members) = self.explicit_members {
+            return members.edges.get(root).and_then(|edges| edges.get(name)).cloned()
+                .ok_or_else(|| "E_WORKSPACE_TEST_OWNER: missing exact declared local dependency".into());
         }
         if let Some(workspace) = self.workspace {
             // The normal local-only guard already rejects Git and mixed edges.
@@ -1139,6 +1180,10 @@ impl<'a> Loader<'a> {
     }
 
     fn manifest_for(&mut self, root: &Path, path_dependency: bool) -> Result<Manifest, String> {
+        if let Some(members) = self.explicit_members {
+            return members.manifests.get(root).cloned()
+                .ok_or_else(|| "E_WORKSPACE_TEST_OWNER: missing captured member manifest".into());
+        }
         if self.member_root.is_some() {
             let manifest = self.manifests.get(root).cloned()
                 .ok_or("E_GIT_PACKAGE_SCOPE: package has no validated installed manifest")?;

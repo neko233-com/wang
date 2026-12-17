@@ -18,7 +18,7 @@ pub struct Affected {
     pub profile: Option<String>,
 }
 
-fn input_path(text: &str) -> bool {
+pub(super) fn input_path(text: &str) -> bool {
     text != "." && relative_path(text, true) && text.split('/').all(|part|
         !part.ends_with([' ', '.']) && part.bytes().all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b)))
         && !text.split('/').any(|part| part.eq_ignore_ascii_case(".git"))

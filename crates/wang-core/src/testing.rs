@@ -10,6 +10,9 @@ use crate::source::render_diagnostics;
 use crate::value::Value;
 use crate::Vm;
 
+mod member;
+pub use member::{prepare_member_tests, ExcludedMemberCase, PreparedMemberTests};
+
 // A VM has private globals but the OS working directory belongs to the
 // process. A file resolving Sys.OsSetCwd (including via imports) must run
 // exclusively against both execution and loading of other test files.
@@ -63,7 +66,7 @@ const SKIPPED_DIR_NAMES: &[&str] = &[
     ".worktrees",
 ];
 
-fn skipped_dir(name: &str) -> bool {
+pub(crate) fn skipped_dir(name: &str) -> bool {
     SKIPPED_DIR_NAMES.contains(&name) || name.starts_with("build-")
 }
 
@@ -286,6 +289,15 @@ fn test_platform<'a>(
 pub fn discover_cases(
     program: &crate::checker::CheckedProject,
     filter: Option<&str>,
+    excluded: impl FnMut(&str, usize, &'static str),
+) -> Result<Vec<TestCase>, String> {
+    discover_cases_in(program, filter, None, excluded)
+}
+
+fn discover_cases_in(
+    program: &crate::checker::CheckedProject,
+    filter: Option<&str>,
+    owner: Option<usize>,
     mut excluded: impl FnMut(&str, usize, &'static str),
 ) -> Result<Vec<TestCase>, String> {
     let mut cases = Vec::new();
@@ -296,6 +308,7 @@ pub fn discover_cases(
             continue;
         }
         let Some(f) = program.functions.get(&meta.key) else { continue };
+        if owner.is_some_and(|entry| f.module != entry) { continue; }
         let platform = test_platform(&meta.name, &meta.annotations)?;
         let skip_reason = if platform.is_some_and(|os| os != std::env::consts::OS) {
             Some("platform")
@@ -488,20 +501,33 @@ fn run_one_file(
     prefix: Option<&str>,
     options: TestOptions<'_>,
 ) -> Result<(FileStats, String), String> {
-    use std::fmt::Write;
-    let mut report = String::new();
     let program = {
         let _read = CWD.read().map_err(|_| "test directory lock poisoned")?;
         build_test(path, options.profile)?.program
     };
+    let cases = discover_cases(&program, filter, |name, _, reason| {
+        eprintln!("[wang] skipping `{name}`: {reason}");
+    })?;
+    run_checked_file(path, program, cases, jobs, verbose, prefix, options, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_checked_file(
+    path: &Path,
+    program: Arc<crate::checker::CheckedProject>,
+    cases: Vec<TestCase>,
+    jobs: usize,
+    verbose: bool,
+    prefix: Option<&str>,
+    options: TestOptions<'_>,
+    allowed: Option<&BTreeSet<String>>,
+) -> Result<(FileStats, String), String> {
+    use std::fmt::Write;
+    let mut report = String::new();
     let changes_cwd = program
         .resolutions
         .iter()
         .any(|r| matches!(r, crate::checker::Res::Builtin { name } if name == "Sys.OsSetCwd"));
-
-    let cases = discover_cases(&program, filter, |name, _, reason| {
-        eprintln!("[wang] skipping `{name}`: {reason}");
-    })?;
 
     let label = |name: &str| match prefix {
         Some(prefix) => format!("{prefix}::{name}"),
@@ -532,6 +558,7 @@ fn run_one_file(
         let queue = queue.clone();
         let results = results.clone();
         let program = program.clone();
+        let allowed = allowed.cloned();
         let work = move || loop {
             let case = {
                 let mut queue = queue.lock().unwrap();
@@ -556,6 +583,7 @@ fn run_one_file(
             let _restore = changes_cwd.then(|| RestoreCwd(std::env::current_dir().unwrap()));
             let started = Instant::now();
             let mut vm = Vm::new(BufferHost::new());
+            if let Some(allowed) = allowed.as_ref() { vm.set_allowed_modules(Some(allowed)); }
             let (passed, error) = match vm.load(program.clone(), false) {
                 Ok(()) => match vm.run_function(case.module, &case.name, Vec::<Value>::new()) {
                     Ok(_) => (true, String::new()),

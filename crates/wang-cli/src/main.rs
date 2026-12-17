@@ -375,6 +375,9 @@ enum Command {
         /// Print captured output for passing tests too.
         #[arg(long, short = 'v')]
         verbose: bool,
+        /// Test one exact declared member of PATH (local VM only; "." selects the root member).
+        #[arg(long, conflicts_with_all = ["all", "native", "list_groups", "jobs"])]
+        workspace_member: Option<String>,
         /// Test every member of the surrounding `wang.project.toml` workspace.
         #[arg(long)]
         all: bool,
@@ -671,6 +674,22 @@ fn main() {
             top,
             json,
         } => cmd_analysis(&path, serve, &addr, idle_timeout, top, json),
+        Command::Test {
+            path, workspace_member: Some(member), filter, group, profile, list, json,
+            verbose, quiet, strict, ..
+        } => {
+            let prepared = wang_core::testing::prepare_member_tests(
+                &path, &member, profile.as_deref(), group.as_deref(), filter.as_deref(),
+            );
+            if list {
+                test_list::query_member(member, prepared, json);
+                Ok(())
+            } else {
+                prepared.and_then(|tests| tests.run(verbose, wang_core::testing::TestOptions {
+                    strict, quiet, ..Default::default()
+                }))
+            }
+        }
         Command::Test { path, filter, group, profile, list: true, json, all, .. } => {
             if all {
                 test_list::query_workspace(&path, filter.as_deref(), group.as_deref(), profile.as_deref(), json);

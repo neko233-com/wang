@@ -92,6 +92,32 @@ wang workspace-plan . --changed libs/shared/src/lib.wang --changed apps/demo/src
 
 这是根据清单生成的次序，不是依赖版本解析、源码可达性或平台兼容性验证。它不运行测试、钩子或构建，不访问 Git，不写锁或缓存，也不改变旧的 `--all` 顺序。工作区要由调用者信任并保持稳定；这不是文件系统沙箱。
 
+
+#### Run one exact declared member (local VM)
+
+```text
+wang test . --workspace-member=. --list --json
+wang test . --workspace-member=libs/shared --strict
+```
+
+Use the literal member path printed by `workspace-plan`; the positional path
+is the workspace root, not the test folder. The root member ID is `.`.
+Declared nested members are separate. An undeclared nested package/workspace,
+redirected or ambiguous path, lifecycle declaration, or non-local dependency
+makes this route refuse. It does not automatically execute an affected plan.
+The initial bound is 4,096 walked entries, 16 selected test files, 512 cases,
+64 source modules and 4 MiB of filesystem source per checked test file.
+Standard test build/output directories are not walked.
+
+The JSON remains `wang-tests/1` with an explicit `workspace_member` on
+success; file/group labels are relative to that member. Listing and the
+sequential ordinary VM schedule only test annotations in each selected entry
+file; imports can still run permitted initialization or code called by the
+selected tests. This is not a runtime sandbox or proof that other tests can be
+skipped. The opt-in route does not run hooks, native builds or Git, and does not
+write project locks or caches itself. Existing directory and `--all` tests
+are unchanged.
+
 ## 2. 构建生命周期钩子（Wang 脚本）`[implemented]`
 
 `wang.toml` 支持 `[build]` 段，声明在构建 / 测试 / 打包前后由**解释器**执行的 Wang 脚本：

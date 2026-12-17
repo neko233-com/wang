@@ -261,3 +261,59 @@ fn stock_workspace_affected_prioritizes_transitive_canonical_owners_without_runn
     assert!(!scratch.path("build").exists());
     assert!(fs::read_dir(scratch.path("home")).unwrap().next().is_none());
 }
+
+const MEMBER_TEST_FILES: &[(&str, &str)] = &[
+    ("wang.project.toml", "[workspace]\nrecursive=false\nmembers=['sibling','nested','.']\n"),
+    ("wang.toml", "[package]\nname='app'\nentry='src/root.test.wang'\n[dependencies]\nnested={path='nested'}\n"),
+    ("src/root.test.wang", "import nested;\n@test fn root_case() { AssertEq(nested.answer(), 42); }\n"),
+    ("nested/wang.toml", "[package]\nname='nested'\nentry='src/lib.wang'\n"),
+    ("nested/src/lib.wang", "pub fn answer() -> int { return 42; }\n@test fn imported_not_a_root_case() { Assert(false); }\n"),
+    ("nested/src/nested.test.wang", "@test fn nested_case() { Assert(true); }\n"),
+    ("sibling/wang.toml", "[package]\nname='sibling'\nentry='src/sibling.test.wang'\n"),
+    ("sibling/src/sibling.test.wang", "@test fn unselected_sibling() { Assert(false); }\n"),
+    ("sibling/hidden/wang.toml", "not a valid manifest; existence alone is an undeclared boundary"),
+];
+
+#[test]
+fn stock_workspace_member_lists_and_runs_only_checked_entry_cases() {
+    use serde_json::{json, Value};
+    let scratch = Scratch::from_files(MEMBER_TEST_FILES);
+    for (id, case, file) in [
+        (".", "root_case", "src/root.test.wang"),
+        ("nested", "nested_case", "src/nested.test.wang"),
+    ] {
+        let listed = scratch.cli(".", &format!("test . --workspace-member={id} --list --json"), 0);
+        assert!(listed.stderr.is_empty(), "{:?}", listed.stderr);
+        let doc: Value = serde_json::from_slice(&listed.stdout).unwrap();
+        assert_eq!(doc["format"], "wang-tests/1");
+        assert_eq!(doc["ok"], true);
+        assert_eq!(doc["workspace_member"], id);
+        assert_eq!(doc["files"], 1);
+        assert_eq!(doc["total"], 1);
+        assert_eq!(doc["runnable"], 1);
+        assert_eq!(doc["tests"][0]["file"], json!(file));
+        assert_eq!(doc["tests"][0]["function"], json!(case));
+        let ran = scratch.cli(".", &format!("test . --workspace-member={id} --strict"), 0);
+        assert!(ran.stderr.is_empty(), "{:?}", ran.stderr);
+        let report = std::str::from_utf8(&ran.stdout).unwrap();
+        assert!(report.contains(&format!("test {file}::{case} ... ok")), "{report}");
+        assert!(report.contains("1 passed, 0 skipped, 0 failed, 1 total"), "{report}");
+        for unexpected in ["imported_not_a_root_case", "unselected_sibling"] {
+            assert!(!report.contains(unexpected), "{report}");
+        }
+    }
+    let refused = scratch.cli(".", "test . --workspace-member=sibling --list --json", 1);
+    assert!(refused.stderr.is_empty(), "{:?}", refused.stderr);
+    let failure: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(failure["ok"], false);
+    assert_eq!(failure["tests"], json!([]));
+    assert!(failure["diagnostics"][0]["message"].as_str().unwrap().contains("E_WORKSPACE_TEST_OWNER"));
+    let refused = scratch.cli(".", "test . --workspace-member=Nested --strict", 1);
+    assert!(refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("E_WORKSPACE_TEST_MEMBER"));
+    for path in ["wang.lock", "nested/wang.lock", "sibling/wang.lock", "build"] {
+        assert!(!scratch.path(path).exists(), "unexpected side effect: {path}");
+    }
+    assert!(fs::read_dir(scratch.path("home")).unwrap().next().is_none());
+    assert!(fs::read_dir(scratch.path("temp")).unwrap().next().is_none());
+}
