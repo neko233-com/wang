@@ -261,12 +261,21 @@ impl<'p> CheckedTypedHelperCall<'p> {
     }
 }
 
+// An offer site may run only after its capture is ready. A wait is bound
+// to the same original receipt, never to a Wang-level Task value.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) struct CheckedGroupSlot<'p> {
+    pub(crate) handoff: CheckedTypedHandoff<'p>,
+    pub(crate) offer: usize,
+    pub(crate) observe: usize,
+}
+
 /// Internal checked topology, not an ownership grant or continuation.
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) enum CheckedRootTasks<'p> {
     Single(CheckedTypedHandoff<'p>),
     Serial(Vec<CheckedTypedHandoff<'p>>),
-    Group(Vec<CheckedTypedHandoff<'p>>),
+    Group(Vec<CheckedGroupSlot<'p>>),
     Join([CheckedTypedHandoff<'p>; 2]),
     Helper(CheckedTypedHelperCall<'p>),
 }
@@ -286,7 +295,7 @@ impl<'p> CheckedRootTasks<'p> {
         };
         match &shape {
             Self::Single(site) if exact_leaf(site) => Some(shape),
-            Self::Group(sites) if sites.iter().all(exact_leaf) => Some(shape),
+            Self::Group(sites) if sites.iter().all(|s| exact_leaf(&s.handoff)) => Some(shape),
             Self::Serial(sites) if sites.iter().all(exact_leaf) => Some(shape),
             Self::Join([yes, _]) if exact_leaf(yes) => Some(shape),
             _ => None,
@@ -382,36 +391,47 @@ impl<'p> CheckedRootTasks<'p> {
         if bindings.len() != width * 2 || !(2..=crate::checker::MAX_STOCK_TYPED_GROUP).contains(&width) {
             return None;
         }
-        let (launches, waits) = bindings.split_at(width);
+        let mut pending = std::collections::VecDeque::new();
         let mut rows = project.typed_task_pairs();
         let mut ids = Vec::with_capacity(width * 5);
         let mut names = Vec::with_capacity(width * 2);
         let mut observed = Vec::with_capacity(width);
         let mut sites = Vec::with_capacity(width);
-        for (start, observe) in launches.iter().zip(waits) {
-            let Statement::Bind { name: ticket, init } = &start.op else { return None; };
-            let Statement::Bind { name: result, init: awaited } = &observe.op else { return None; };
-            for name in [ticket.as_str(), result.as_str()] {
-                if names.contains(&name) { return None; }
-                names.push(name);
+        for (position, instruction) in bindings.iter().enumerate() {
+            let Statement::Bind { name, init } = &instruction.op else { return None; };
+            if names.contains(&name.as_str()) { return None; }
+            names.push(name.as_str());
+            if let Some(launch) = project.typed_task_launch(init) {
+                if position != 0 && pending.is_empty() { return None; }
+                let (row, wait) = rows.next()?;
+                let (target, capture) = launch_operands(init)?;
+                if !std::ptr::eq(launch, row) || launch.result != TypedTaskKind::Int32 { return None; }
+                let capture_ready = match &capture.kind {
+                    ExprKind::Ident(local) => observed.contains(&local.as_str())
+                        && matches!(project.resolutions.get(capture.id as usize), Some(Res::None)),
+                    ExprKind::Int(_) | ExprKind::Unary { op: UnOp::Neg, .. } =>
+                        matches!(checked_int32_leaf(project, capture, "", 2, &mut 2)?, Int32LeafValue::Constant(_)),
+                    _ => false,
+                };
+                if !capture_ready { return None; }
+                for id in [launch.site, target.id, capture.id, wait.site, wait.task_use] {
+                    if ids.contains(&id) { return None; }
+                    ids.push(id);
+                }
+                pending.push_back((position, name.as_str(), init, launch, wait));
+            } else {
+                let (offer, ticket, start, launch, wait) = pending.pop_front()?;
+                let handoff = CheckedTypedHandoff::checked_ordered_bindings(project, main,
+                    (ticket, start), (name, init))?;
+                if !std::ptr::eq(handoff.launch(), launch) || !std::ptr::eq(handoff.wait(), wait) {
+                    return None;
+                }
+                sites.push(CheckedGroupSlot { handoff, offer, observe: position });
+                // Only a preceding checked wait can introduce a capture.
+                observed.push(name.as_str());
             }
-            observed.push(result.as_str());
-            let site = CheckedTypedHandoff::checked_ordered_bindings(project, main,
-                (ticket, init), (result, awaited))?;
-            let (launch, wait) = rows.next()?;
-            let (target, capture) = launch_operands(init)?;
-            if !std::ptr::eq(site.launch(), launch) || !std::ptr::eq(site.wait(), wait)
-                || launch.result != TypedTaskKind::Int32
-                || !matches!(&capture.kind, ExprKind::Int(_) | ExprKind::Unary { op: UnOp::Neg, .. })
-                || !matches!(checked_int32_leaf(project, capture, "", 2, &mut 2)?, Int32LeafValue::Constant(_))
-            { return None; }
-            for id in [launch.site, target.id, capture.id, wait.site, wait.task_use] {
-                if ids.contains(&id) { return None; }
-                ids.push(id);
-            }
-            sites.push(site);
         }
-        if rows.next().is_some() { return None; }
+        if !pending.is_empty() || rows.next().is_some() || sites.len() != width { return None; }
         let Statement::Return(Some(result)) = &suffix.op else { return None; };
         Self::group_result(project, result, &observed, &mut ids, width)?;
         Some(Self::Group(sites))

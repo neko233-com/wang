@@ -213,6 +213,7 @@ struct RelIn {
 
 struct SectionIn {
     name: String,
+    chars: u32,
     /// Parent input section for IMAGE_COMDAT_SELECT_ASSOCIATIVE (zero-based).
     parent: Option<usize>,
     data: Vec<u8>,
@@ -253,6 +254,7 @@ struct SectionIn {
 
 struct SymIn {
     name: String,
+    typ: u16,
     section: i16,
     value: u32,
     class: u8,
@@ -399,6 +401,7 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
         }
         sections.push(SectionIn {
             name,
+            chars: sec_chars,
             parent: None,
             data: sec_data,
             relocs,
@@ -470,6 +473,7 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
         }
         symbols.push(Some(SymIn {
             name,
+            typ: u16::from_le_bytes([data[off + 14], data[off + 15]]),
             section,
             value,
             class,
@@ -852,7 +856,7 @@ mod deadline_fixture {
         let mut evidence = None;
         let stats = link_image_inner(
             &[authored.bytes(), fs, stack], crate::WindowsSubsystem::Console,
-            role.symbols().start, Some((role, &mut evidence)), output,
+            role.symbols().start, false, Some((role, &mut evidence)), output,
         )?;
         let evidence = evidence.ok_or_else(|| AotError::linker_internal("missing linked deadline evidence"))?;
         Ok((stats, evidence))
@@ -904,6 +908,80 @@ fn verify_typed_defs(bytes: &[u8], definitions: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// Identity of the selected FS contribution before section reachability/layout.
+struct OrdinaryFsStartup {
+    section: usize,
+    offset: u32,
+    raw_len: u32,
+}
+
+const ORDINARY_FS_OBJECT: usize = 1;
+
+fn verify_ordinary_fs_startup(objs: &[ObjIn], startup: &str) -> Result<OrdinaryFsStartup, AotError> {
+    let mut providers = objs.iter().enumerate().flat_map(|(index, obj)| {
+        obj.symbols.iter().flatten().filter(move |sym| {
+            sym.name == startup && sym.class == 2 && sym.section > 0
+        }).map(move |sym| (index, obj, sym))
+    });
+    if let Some((ORDINARY_FS_OBJECT, obj, sym)) = providers.next() {
+        let section = sym.section as usize - 1;
+        if let Some(sec) = obj.sections.get(section) {
+            if providers.next().is_none() && sym.typ == 0x20
+                && map_section(&sec.name) == Some(".text")
+                && sec.chars & IMAGE_SCN_MEM_EXECUTE != 0
+                && (sym.value as usize) < sec.data.len()
+            {
+                return Ok(OrdinaryFsStartup {
+                    section, offset: sym.value, raw_len: sec.data.len() as u32,
+                });
+            }
+        }
+    }
+    Err(AotError::linker_internal(format!(
+        "ordinary Win64 startup {startup} must be unique executable code in the selected FS runtime"
+    )))
+}
+
+impl OrdinaryFsStartup {
+    fn mapped_rva(&self, text: &OutSec, entry: u32) -> Option<u32> {
+        let chunk = text.chunks.iter().find(|chunk| {
+            chunk.obj == ORDINARY_FS_OBJECT && chunk.sec == self.section
+        })?;
+        let start = text.vaddr.checked_add(chunk.out_off)?;
+        let end = start.checked_add(self.raw_len)?;
+        let expected = start.checked_add(self.offset)?;
+        let raw_end = chunk.out_off.checked_add(self.raw_len)?;
+        if entry != expected || expected >= end || raw_end as usize > text.data.len()
+            || raw_end > text.vsize || text.chars & IMAGE_SCN_MEM_EXECUTE == 0
+        {
+            return None;
+        }
+        Some(expected)
+    }
+}
+
+fn verify_ordinary_pe_entry(image: &[u8], expected: u32, text_rva: u32) -> Result<(), AotError> {
+    use object::{LittleEndian, Object, ObjectSection, SectionFlags};
+
+    let invalid = || AotError::linker_internal("final Win64 PE did not map its selected FS startup");
+    let pe = object::read::pe::PeFile64::parse(image).map_err(|_| invalid())?;
+    let header = &pe.nt_headers().optional_header;
+    let text = pe.section_by_name(".text").ok_or_else(invalid)?;
+    let entry = pe.entry().checked_sub(pe.relative_address_base()).ok_or_else(invalid)?;
+    let actual_text = text.address().checked_sub(pe.relative_address_base()).ok_or_else(invalid)?;
+    let offset = expected.checked_sub(text_rva).ok_or_else(invalid)?;
+    let raw = text.data().map_err(|_| invalid())?;
+    if entry != u64::from(expected) || actual_text != u64::from(text_rva)
+        || expected >= header.size_of_image.get(LittleEndian)
+        || u64::from(offset) >= text.size() || offset as usize >= raw.len()
+        || !matches!(text.flags(), SectionFlags::Coff { characteristics }
+            if characteristics & IMAGE_SCN_MEM_EXECUTE != 0)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 /// Link a list of COFF objects into a PE32+ executable.
 ///
 /// `objects[0]` is the generated code object; remaining entries are
@@ -912,14 +990,14 @@ fn verify_typed_defs(bytes: &[u8], definitions: &[&str]) -> Result<(), String> {
 pub(super) fn build_pe32plus(
     objects: &[&[u8]], subsystem: crate::WindowsSubsystem,
 ) -> Result<(Vec<u8>, crate::PeRuntimeSections), AotError> {
-    prepare_image(objects, subsystem, "mainCRTStartup")
+    prepare_image(objects, subsystem, "mainCRTStartup", true)
 }
 
 fn prepare_image(
-    objects: &[&[u8]], subsystem: crate::WindowsSubsystem, startup: &str,
+    objects: &[&[u8]], subsystem: crate::WindowsSubsystem, startup: &str, require_ordinary_fs_entry: bool,
 ) -> Result<(Vec<u8>, crate::PeRuntimeSections), AotError> {
     let mut bytes = None;
-    let stats = link_image_inner(objects, subsystem, startup,
+    let stats = link_image_inner(objects, subsystem, startup, require_ordinary_fs_entry,
         #[cfg(all(any(all(test, feature = "private-win64-deadline-fixture"), feature = "win64-stock-deadline-native"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         None,
         |image| { bytes = Some(image); Ok(()) },
@@ -940,7 +1018,7 @@ pub(super) fn build_typed_pe32plus(
 ) -> Result<(Vec<u8>, crate::PeRuntimeSections), AotError> {
     let fs = objects.get(1).ok_or_else(|| AotError::linker_internal("missing typed FS object"))?;
     verify_typed_runtime(fs).map_err(AotError::linker_internal)?;
-    prepare_image(objects, crate::WindowsSubsystem::Console, TYPED_START)
+    prepare_image(objects, crate::WindowsSubsystem::Console, TYPED_START, false)
 }
 
 #[cfg(test)]
@@ -955,7 +1033,7 @@ pub(super) fn link_typed_pe32plus(
 fn link_image(
     objects: &[&[u8]], exe: &Path, subsystem: crate::WindowsSubsystem, startup: &str,
 ) -> Result<crate::PeRuntimeSections, AotError> {
-    link_image_inner(objects, subsystem, startup,
+    link_image_inner(objects, subsystem, startup, false,
         #[cfg(all(any(all(test, feature = "private-win64-deadline-fixture"), feature = "win64-stock-deadline-native"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         None,
         |image| write_pe_output(exe, &image, false),
@@ -963,7 +1041,7 @@ fn link_image(
 }
 
 fn link_image_inner(
-    objects: &[&[u8]], subsystem: crate::WindowsSubsystem, startup: &str,
+    objects: &[&[u8]], subsystem: crate::WindowsSubsystem, startup: &str, require_ordinary_fs_entry: bool,
     #[cfg(all(any(all(test, feature = "private-win64-deadline-fixture"), feature = "win64-stock-deadline-native"), target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     deadline_evidence: Option<(
         crate::typed_deadline_fixture_emit::ObjectRole,
@@ -983,6 +1061,11 @@ fn link_image_inner(
             parse_coff(bytes, &format!("object#{i}")).map_err(AotError::linker_internal)
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let ordinary_startup = if require_ordinary_fs_entry {
+        Some(verify_ordinary_fs_startup(&objs, startup)?)
+    } else {
+        None
+    };
     if startup == TYPED_START && objs.iter().enumerate().any(|(i, obj)| {
         i != 1 && obj.symbols.iter().flatten().any(|s| {
             s.class == 2 && s.section > 0 && TYPED_DEFS.contains(&s.name.as_str())
@@ -1275,7 +1358,15 @@ fn link_image_inner(
             &objs, &chunk_base, &out[".text"], &globals, entry, role,
         ).map_err(AotError::linker_internal)?);
     }
-    output(encode_pe(&out, &imports, entry, relocatable, subsystem)?)?;
+    let mapped_startup = ordinary_startup.as_ref().map(|startup| {
+        startup.mapped_rva(&out[".text"], entry)
+            .ok_or_else(|| AotError::linker_internal("ordinary Win64 startup does not map its selected FS contribution"))
+    }).transpose()?;
+    let image = encode_pe(&out, &imports, entry, relocatable, subsystem)?;
+    if let Some(expected) = mapped_startup {
+        verify_ordinary_pe_entry(&image, expected, out[".text"].vaddr)?;
+    }
+    output(image)?;
     Ok(plan.stats)
 }
 
@@ -1880,6 +1971,70 @@ mod dll_classify_test {
 #[cfg(test)]
 mod reloc_fixup_test {
     use super::*;
+
+    #[test]
+    fn ordinary_pe_entry_must_be_unique_file_backed_code_in_selected_fs() {
+        use object::write::{Object, Symbol, SymbolSection};
+        use object::{Architecture, BinaryFormat, Endianness, Object as _, ObjectSection, SectionKind, SymbolFlags, SymbolKind, SymbolScope};
+
+        fn object_with_symbol(name: &str, section: &str, value: u64, bytes: &[u8], is_function: bool, no_execute: bool) -> Vec<u8> {
+            let mut obj = Object::new(BinaryFormat::Coff, Architecture::X86_64, Endianness::Little);
+            let is_text = section.starts_with(".text");
+            let id = obj.add_section(Vec::new(), section.as_bytes().to_vec(), if is_text {
+                SectionKind::Text
+            } else {
+                SectionKind::ReadOnlyData
+            });
+            obj.append_section_data(id, bytes, 4);
+            if no_execute {
+                obj.section_mut(id).flags = object::SectionFlags::Coff {
+                    characteristics: IMAGE_SCN_CNT_INITIALIZED_DATA,
+                };
+            }
+            obj.add_symbol(Symbol {
+                name: name.as_bytes().to_vec(), value, size: 0,
+                kind: if is_function { SymbolKind::Text } else { SymbolKind::Data },
+                scope: SymbolScope::Linkage, weak: false, section: SymbolSection::Section(id),
+                flags: SymbolFlags::None,
+            });
+            obj.write().unwrap()
+        }
+
+        let code = object_with_symbol("main", ".text", 0, &[0x90, 0xc3], true, false);
+        let fs = object_with_symbol("mainCRTStartup", ".text$entry", 0, &[0xcc, 0xc3], true, false);
+        let shadow = object_with_symbol("mainCRTStartup", ".text", 0, &[0xc3], true, false);
+        let data = object_with_symbol("mainCRTStartup", ".rdata", 0, &[0xc3], true, false);
+        let outside = object_with_symbol("mainCRTStartup", ".text", 8, &[0xc3], true, false);
+        let no_execute = object_with_symbol("mainCRTStartup", ".text", 0, &[0xc3], true, true);
+        let not_function = object_with_symbol("mainCRTStartup", ".text", 0, &[0xc3], false, false);
+
+        let console = crate::WindowsSubsystem::Console;
+        let (linked, _) = build_pe32plus(&[&code, &fs], console).unwrap();
+        let pe = object::read::pe::PeFile64::parse(linked.as_slice()).unwrap();
+        let text = pe.section_by_name(".text").unwrap();
+        let entry = usize::try_from(pe.entry().checked_sub(text.address()).unwrap()).unwrap();
+        assert_eq!(text.data().unwrap()[entry..entry + 2], [0xcc, 0xc3]);
+
+        let rva = u32::try_from(pe.entry() - pe.relative_address_base()).unwrap();
+        let text_rva = u32::try_from(text.address() - pe.relative_address_base()).unwrap();
+        assert!(verify_ordinary_pe_entry(&linked, rva + 1, text_rva).is_err());
+        let mut bad_size = linked.clone();
+        put32(&mut bad_size, 0x58 + 56, rva);
+        assert!(verify_ordinary_pe_entry(&bad_size, rva, text_rva).is_err());
+
+        for objects in [
+            &[code.as_slice(), data.as_slice()][..],
+            &[code.as_slice(), outside.as_slice()][..],
+            &[code.as_slice(), no_execute.as_slice()][..],
+            &[code.as_slice(), not_function.as_slice()][..],
+            &[shadow.as_slice(), fs.as_slice()][..],
+            &[code.as_slice(), fs.as_slice(), shadow.as_slice()][..],
+            &[code.as_slice(), code.as_slice(), fs.as_slice()][..],
+        ] {
+            let error = build_pe32plus(objects, console).err().expect("must reject invalid startup");
+            assert!(error.to_string().contains("must be unique executable code in the selected FS runtime"));
+        }
+    }
 
     #[test]
     fn rel32_variants_measure_from_past_the_field() {

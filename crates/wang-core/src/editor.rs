@@ -645,6 +645,18 @@ impl Builder {
                     }
                     return self.reference_symbol(id, callee.span.start as usize);
                 }
+                if let ExprKind::Field { base, .. } = &callee.kind {
+                    if let ExprKind::Ident(namespace) = &base.kind {
+                        // A direct namespace call is not a read of a same-named
+                        // global. Only a lexical binding shadows this call
+                        // route; unresolved imports also cannot be linked here.
+                        if crate::checker::is_builtin_namespace(namespace)
+                            && !self.has_local_binding(namespace)
+                        {
+                            return None;
+                        }
+                    }
+                }
                 return self.expr(callee);
             }
             ExprKind::Field { base, name } => {
@@ -1198,6 +1210,31 @@ fn main() { Io.Println(Choice.Yes); }
         checked(&rewrite(&local.offsets)).expect("applying exactly the editor's edits preserves checking");
         let errors = checked(&rewrite(&[at[1], at[2], at[3]])).expect_err("renaming the call breaks the program");
         assert!(errors.iter().any(|d| d.message.contains("unknown function") && d.message.contains("points")));
+    }
+
+    #[test]
+    fn direct_namespace_call_does_not_reference_a_same_named_global() {
+        let source = concat!(
+            "// \u{1f43e}\r\n",
+            "class Console { value: int32; fn Println(n: int32) { } }\r\n",
+            "var Io: Console = new Console { value: 7 };\r\n",
+            "fn main() {\r\n",
+            "    Io.Println(Io.value);\r\n",
+            "    { let Io: Console = new Console { value: 8 }; Io.Println(9); }\r\n",
+            "}\r\n",
+        );
+        crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+            .expect("builtin and lexical receiver calls follow different checker routes");
+        let idx = Index::new(source).unwrap();
+        let io = occurrences(source, "Io");
+        let println = occurrences(source, "Println");
+        assert_eq!(io.len(), 5);
+        assert_eq!(println.len(), 3);
+        assert_eq!(idx.query(io[2], None).unwrap().offsets, [io[0], io[2]]);
+        assert!(idx.query(io[1], None).is_err());
+        assert!(idx.query(println[1], None).is_err());
+        assert_eq!(idx.query(io[4], Some("console")).unwrap().offsets, [io[3], io[4]]);
+        assert_eq!(idx.query(println[2], None).unwrap().offsets, [println[0], println[2]]);
     }
 
     #[test]

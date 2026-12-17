@@ -27,7 +27,7 @@ enum Edge {
 
 fn packed_rows(sec: &SectionIn) -> Vec<SectionIn> {
     let mut rows: Vec<_> = sec.data.chunks_exact(12).map(|row| SectionIn {
-        name: ".pdata".into(), parent: None, data: row.to_vec(), relocs: Vec::new(),
+        name: ".pdata".into(), chars: sec.chars, parent: None, data: row.to_vec(), relocs: Vec::new(),
         vsize: 0, declared: 12, span: 0, align: 4,
     }).collect();
     for r in &sec.relocs {

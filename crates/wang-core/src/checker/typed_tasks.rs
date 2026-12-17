@@ -228,9 +228,9 @@ impl Checker {
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         let allow_serial = false;
         let group = serial && allow_serial && self.typed_tasks.wait.is_none()
-            && self.typed_tasks.prior.is_empty() && self.modules.len() == 1
+            && (self.typed_tasks.prior.is_empty() || self.typed_tasks.grouped) && self.modules.len() == 1
             && self.typed_tasks.launch.as_ref().is_some_and(|l| l.result == TypedTaskKind::Int32);
-        if group && self.typed_tasks.queued.len() + 1 >= MAX_STOCK_TYPED_GROUP {
+        if group && self.typed_tasks.prior.len() + self.typed_tasks.queued.len() + 1 >= MAX_STOCK_TYPED_GROUP {
             self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
                 format!("stock main admits at most {MAX_STOCK_TYPED_GROUP} grouped typed slots"));
             return;
@@ -385,7 +385,7 @@ impl Checker {
                         Some(crate::ir::CheckedRootTasks::Group(_))))
             { return Vec::new(); }
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
-                "E_TYPED_TASK_CONTEXT", "expected 2 to 4 literal int32 launches, ordered awaits and a bounded int32 result")];
+                "E_TYPED_TASK_CONTEXT", "expected 2 to 4 int32 launches with literals or retired results, ordered awaits and a bounded int32 return")];
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.checked_deadline_producer(project).is_some() {
@@ -649,9 +649,9 @@ mod tests {
         let Some(crate::ir::CheckedRootTasks::Group(sites)) =
             crate::ir::CheckedRootTasks::ordinary(&project, main) else { panic!("expected a checked group") };
         let [a, b] = sites.as_slice() else { panic!("expected two checked slots") };
-        assert_ne!(a.launch().site, b.launch().site);
-        assert_eq!(a.wait().launch, a.launch().site);
-        assert_eq!(b.wait().launch, b.launch().site);
+        assert_ne!(a.handoff.launch().site, b.handoff.launch().site);
+        assert_eq!(a.handoff.wait().launch, a.handoff.launch().site);
+        assert_eq!(b.handoff.wait().launch, b.handoff.launch().site);
         assert!(crate::ir::CheckedRootTasks::deadline(&project, main).is_none());
         for bad in [
             src.replace("await right", "await left"),
@@ -681,9 +681,39 @@ mod tests {
                 let main = &project.functions[&project.main_key().unwrap()];
                 assert!(matches!(crate::ir::CheckedRootTasks::ordinary(&project, main),
                     Some(crate::ir::CheckedRootTasks::Group(sites))
-                        if sites.len() == count && sites.iter().all(|site| site.wait().launch == site.launch().site)));
+                        if sites.len() == count && sites.iter().all(|site| site.handoff.wait().launch == site.handoff.launch().site)));
             }
         }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_group_only_captures_locals_from_retired_earlier_slots() {
+        let src = r#"
+            async fn worker(n: int32) -> int32 { return n; }
+            fn main() -> int32 {
+                let t0: Task<int32> = Task.Launch(worker, 10);
+                let t1: Task<int32> = Task.Launch(worker, 3);
+                let a0: int32 = await t0;
+                let t2: Task<int32> = Task.Launch(worker, a0);
+                let a1: int32 = await t1;
+                let a2: int32 = await t2;
+                return a2 - a1;
+            }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(src.into(), stock).unwrap();
+        let main = &project.functions[&project.main_key().unwrap()];
+        let Some(crate::ir::CheckedRootTasks::Group(slots)) =
+            crate::ir::CheckedRootTasks::ordinary(&project, main) else { panic!("expected custody schedule") };
+        assert_eq!(slots.iter().map(|s| (s.offer, s.observe)).collect::<Vec<_>>(), [(0, 2), (1, 4), (3, 5)]);
+        for bad in [
+            src.replace("worker, a0", "worker, a1"),
+            src.replace("worker, a0", "worker, a0 + 1"),
+            src.replace("let t2:", "let alias: int32 = a0; let t2:").replace("worker, a0", "worker, alias"),
+            src.replace("let t2:", "if (a0 > 0) { Assert(true); } let t2:"),
+            src.replace("let a1: int32 = await t1;", "let a1: int32 = await t2;"),
+        ] { assert!(checked(bad, stock).is_err()); }
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

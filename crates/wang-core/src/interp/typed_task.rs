@@ -34,7 +34,7 @@ enum Phase {
     Leaf, Ready, Pending(Observer), Consumed,
     // Slots never leave the entry VM except for a consuming retired wait.
     // On error the root retains every unobserved sibling during close.
-    Group { step: usize, slots: Vec<(Sites, Option<Observer>)> },
+    Group { step: usize, slots: Vec<GroupSlot> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,6 +74,13 @@ impl Sites {
     }
 }
 
+struct GroupSlot {
+    sites: Sites,
+    offer: usize,
+    observe: usize,
+    observer: Option<Observer>,
+}
+
 pub(super) struct Grant {
     program: Arc<CheckedProject>,
     sites: Option<Sites>,
@@ -94,7 +101,7 @@ impl Grant {
         match &self.phase {
             Phase::Consumed => true,
             Phase::Group { step, slots } =>
-                *step == slots.len() * 2 && slots.iter().all(|(_, observer)| observer.is_none()),
+                *step == slots.len() * 2 && slots.iter().all(|slot| slot.observer.is_none()),
             _ => false,
         }
     }
@@ -129,7 +136,10 @@ impl Grant {
         let mut phase = Phase::Ready;
         let (first, serial, helper) = match shape {
             CheckedRootTasks::Group(sites) => {
-                let slots = sites.iter().map(|site| (Sites::new(site, owner), None)).collect();
+                let slots = sites.iter().map(|slot| GroupSlot {
+                    sites: Sites::new(&slot.handoff, owner),
+                    offer: slot.offer, observe: slot.observe, observer: None,
+                }).collect();
                 phase = Phase::Group { step: 0, slots };
                 (None, false, None)
             }
@@ -307,12 +317,16 @@ impl<H: Host> Vm<H> {
         if !(2..=crate::checker::MAX_STOCK_TYPED_GROUP).contains(&width) || at >= width * 2 {
             return Err(state());
         }
-        let index = at % width;
-        let (site, _) = &slots[index];
-        // A failed wait may consume one observer without advancing. No
-        // inconsistent prefix can submit again or observe a different slot.
-        if !slots.iter().enumerate().all(|(slot, (_, observer))|
-            observer.is_some() == if at < width { slot < at } else { slot >= index })
+        let mut candidates = slots.iter().enumerate()
+            .filter(|(_, slot)| slot.offer == at || slot.observe == at);
+        let (index, slot) = candidates.next().ok_or_else(state)?;
+        if candidates.next().is_some() { return Err(state()); }
+        let site = &slot.sites;
+        let offering = slot.offer == at;
+        // Every slot's observer occupancy must agree with the exact
+        // admitted prefix. Failure never advances, replays or shifts a slot.
+        if !slots.iter().all(|slot|
+            slot.observer.is_some() == (slot.offer < at && at <= slot.observe))
         { return Err(state()); }
         let program = self.project.clone().ok_or_else(state)?;
         let root = site.root;
@@ -335,7 +349,7 @@ impl<H: Host> Vm<H> {
             _ => return Err(state()),
         };
 
-        if at < width {
+        if offering {
             let plan = program.typed_task_launch(init)
                 .filter(|plan| *plan == &site.launch && plan.result == TypedTaskKind::Int32)
                 .ok_or_else(state)?;
@@ -351,11 +365,11 @@ impl<H: Host> Vm<H> {
             let queue = self.scheduler.as_ref().ok_or_else(state)?.queue();
             let grant = self.typed_task.as_mut().ok_or_else(state)?;
             let Phase::Group { step, slots } = &mut grant.phase else { return Err(state()); };
-            if *step != at || slots[index].1.is_some() { return Err(state()); }
+            if *step != at || slots[index].observer.is_some() { return Err(state()); }
             grant.serial_scheduler = Some(queue.identity());
             // No fallible operation between successful enqueue and custody.
             // A rejected later offer leaves all earlier slots and the pool intact.
-            slots[index].1 = Some(queue.submit_typed(program.clone(), worker.module, worker.name.clone(),
+            slots[index].observer = Some(queue.submit_typed(program.clone(), worker.module, worker.name.clone(),
                 capture, root, reservation).ok_or_else(admission)?);
             *step += 1;
             #[cfg(test)]
@@ -370,7 +384,7 @@ impl<H: Host> Vm<H> {
             if locals.contains_key(name) { return Err(state()); }
             let grant = self.typed_task.as_mut().ok_or_else(state)?;
             let Phase::Group { step, slots } = &mut grant.phase else { return Err(state()); };
-            let observer = slots[index].1.take().ok_or_else(state)?;
+            let observer = slots[index].observer.take().ok_or_else(state)?;
             let n = observer.wait_retired(id, Duration::from_secs(2)).map_err(fail)?;
             locals.insert(name.to_owned(), Value::Int(i64::from(n)));
             *step += 1;

@@ -5,7 +5,7 @@ use super::super::{parse_coff, RelIn, IMAGE_REL_AMD64_ADDR32NB};
 
 fn section(name: &str, length: usize, refs: &[u32]) -> SectionIn {
     SectionIn {
-        name: name.into(), data: vec![0; length], parent: None, vsize: 0, span: 0,
+        name: name.into(), chars: 0, data: vec![0; length], parent: None, vsize: 0, span: 0,
         declared: length as u32, align: 4,
         relocs: refs.iter().enumerate().map(|(i, &sym)| RelIn {
             offset: i as u32 * 4, sym, typ: IMAGE_REL_AMD64_ADDR32NB,
@@ -17,7 +17,7 @@ fn obj(sections: Vec<SectionIn>, syms: &[(&str, i16, u8)]) -> ObjIn {
     ObjIn {
         label: "fixture".into(), sections,
         symbols: syms.iter().map(|&(name, section, class)|
-            Some(SymIn { name: name.into(), section, value: 0, class })
+            Some(SymIn { name: name.into(), typ: 0, section, value: 0, class })
         ).collect(),
     }
 }
