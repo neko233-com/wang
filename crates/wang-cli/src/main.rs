@@ -275,6 +275,14 @@ enum Command {
         /// Select a named `[modules.profiles]` entry for module gating.
         #[arg(long)]
         profile: Option<String>,
+        /// Explicit absolute local Wang Bool field selector for @DeriveText (cold Win64 AOT only).
+        #[arg(long, requires_all = ["derive_selector_sha256", "no_plugins"], conflicts_with_all = [
+            "runtime", "vm", "target", "fast_compile", "incremental", "session", "publish_new", "prune", "private_symbols"
+        ])]
+        derive_selector: Option<PathBuf>,
+        /// Expected lowercase SHA-256 of the exact selector source bytes.
+        #[arg(long, requires = "derive_selector")]
+        derive_selector_sha256: Option<String>,
     },
     /// Build a hot-reloadable `.wanglib` (source archive, interpreted).
     BuildLib {
@@ -625,6 +633,8 @@ fn main() {
             publish_new,
             prune,
             profile,
+            derive_selector,
+            derive_selector_sha256,
         } => {
             if publish_new {
                 let defaults = no_plugins && !session && !vm && runtime.is_none()
@@ -653,6 +663,7 @@ fn main() {
                 incremental,
                 &prune,
                 profile.as_deref(),
+                derive_selector.as_deref().zip(derive_selector_sha256.as_deref()),
             )
         }
         Command::VerifyLib(options) => exit(verify_lib::run(options)),
@@ -1834,6 +1845,7 @@ fn cmd_build_bin(
     incremental: bool,
     prune: &[String],
     module_profile: Option<&str>,
+    derive_selector: Option<(&Path, &str)>,
 ) -> Result<(), String> {
     let backend = backend.unwrap_or(if vm { "vm" } else { "native" });
     let use_bundle = if backend.eq_ignore_ascii_case("vm") {
@@ -1866,6 +1878,19 @@ fn cmd_build_bin(
     if incremental && (use_bundle || !wang_aot::native_object_cache_supported(plugins, target)) {
         return Err("`--incremental` requires the Win64 MSVC native self-linker with `--no-plugins` and no `WANG_AOT_CC` override".into());
     }
+    if derive_selector.is_some() {
+        if use_bundle || runtime.is_some() || plugins || target.is_some() || mode != "server"
+            || fast_compile || incremental || !prune.is_empty()
+            || !wang_aot::native_object_cache_supported(false, None)
+        {
+            return Err("E_DERIVE_SELECTOR: requires cold local Win64 native server with --no-plugins".into());
+        }
+        // Deliberately bypass lifecycle hooks; the core route rejects any configured build hooks.
+        return cmd_build_bin_inner(
+            path, out, &mode, None, false, false, None, false, &[], module_profile, false,
+            None, derive_selector,
+        );
+    }
     let project = Project::discover(path)?;
     // A requested profile is an admission boundary. An unknown one must
     // not open the incremental cache or run this package's lifecycle hooks.
@@ -1885,6 +1910,7 @@ fn cmd_build_bin(
             module_profile,
             incremental,
             cache.as_ref(),
+            None,
         )
     })
 }
@@ -1902,6 +1928,7 @@ fn cmd_build_bin_inner(
     module_profile: Option<&str>,
     incremental_requested: bool,
     cache: Option<&wang_aot::NativeObjectCache>,
+    derive_selector: Option<(&Path, &str)>,
 ) -> Result<(), String> {
     let timing = std::env::var("WANG_AOT_TIMING").is_ok();
     let t0 = std::time::Instant::now();
@@ -1929,7 +1956,14 @@ fn cmd_build_bin_inner(
     };
     // This branch is strictly local, uncached and freestanding. Preserve
     // refusal on --incremental even if opening its cache returned None.
-    let freestanding = if !use_bundle && runtime.is_none() && !plugins
+    let freestanding = if let Some((selector_path, selector_sha256)) = derive_selector {
+        Some(wang_core::driver::build_win64_backend_with_derive_selector(
+            path, module_profile, selector_path, selector_sha256,
+        ).map_err(|diags| {
+            print_diagnostics(&diags);
+            "build failed".to_string()
+        })?)
+    } else if !use_bundle && runtime.is_none() && !plugins
         && target.is_none() && mode == "server" && !fast_compile
         && !incremental_requested && cache.is_none() && prune.is_empty()
         && wang_aot::native_object_cache_supported(false, None)
@@ -2111,7 +2145,7 @@ fn cmd_build_inner(
     validate_binary_mode(&mode)?;
     match target {
         "native" => cmd_build_bin_inner(
-            path, out, &mode, None, false, plugins, None, false, &[], module_profile, false, None,
+            path, out, &mode, None, false, plugins, None, false, &[], module_profile, false, None, None,
         ),
         "wasm" | "web" => {
             let build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;

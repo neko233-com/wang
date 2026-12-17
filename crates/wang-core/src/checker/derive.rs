@@ -1,6 +1,6 @@
 //! Deterministic, static built-in method generation. Generated methods are
 //! ordinary Wang AST, not runtime reflection, source text, or host calls.
-use super::ModuleUnit;
+use super::{derive_selector::DeriveSelector, ModuleUnit};
 use crate::{
     ast::{AnnoArg, AnnoValue, Annotation, BinOp, Block, Expr, ExprKind, FnDecl, Item,
         Param, ParamMode, Stmt, StrSeg, StructDecl, TypeRef, TypeRefKind},
@@ -28,19 +28,19 @@ pub(super) struct Origin {
 }
 
 #[derive(Clone, Copy)]
-enum Kind { Equals, Text, Json, Default }
+enum Kind { Equals, Text, Json, Default, CustomText }
 
 impl Kind {
     fn method(self) -> &'static str {
-        match self { Self::Equals => "Equals", Self::Text | Self::Json => "ToString", Self::Default => "Default" }
+        match self { Self::Equals => "Equals", Self::Text | Self::Json | Self::CustomText => "ToString", Self::Default => "Default" }
     }
 
     fn result(self) -> &'static str {
-        match self { Self::Equals => "bool", Self::Text | Self::Json => "string", Self::Default => unreachable!("nominal factory") }
+        match self { Self::Equals => "bool", Self::Text | Self::Json | Self::CustomText => "string", Self::Default => unreachable!("nominal factory") }
     }
 }
 
-fn is_derive(annotation: &Annotation) -> bool { matches!(annotation.name.as_str(), "Equals" | "ToString") }
+fn is_derive(annotation: &Annotation) -> bool { matches!(annotation.name.as_str(), "Equals" | "ToString" | "DeriveText") }
 
 fn class_derive(annotation: &Annotation) -> bool { is_derive(annotation) || annotation.name == "Default" }
 
@@ -65,6 +65,7 @@ fn arg(annotation: &Annotation) -> Option<Kind> {
     match (annotation.name.as_str(), annotation.args.as_slice()) {
         ("Equals", []) => Some(Kind::Equals),
         ("Default", []) => Some(Kind::Default),
+        ("DeriveText", []) => Some(Kind::CustomText),
         ("ToString", [AnnoArg::Named(key, AnnoValue::Str(mode))]) if key == "type" => match mode.as_str() {
             "text" => Some(Kind::Text),
             "json" => Some(Kind::Json),
@@ -104,7 +105,7 @@ fn same_signature(method: &FnDecl, decl: &StructDecl, kind: Kind) -> bool {
         && match (kind, method.params.as_slice()) {
             (Kind::Equals, [other]) => other.mode == ParamMode::Borrow
                 && plain_name(&other.ty) == Some(decl.name.as_str()),
-            (Kind::Text | Kind::Json, []) => true,
+            (Kind::Text | Kind::Json | Kind::CustomText, []) => true,
             _ => false,
         }
 }
@@ -121,7 +122,7 @@ fn binary(op: BinOp, left: Expr, right: Expr, span: Span) -> Expr {
     expression(ExprKind::Binary { op, left: Box::new(left), right: Box::new(right) }, span)
 }
 
-fn generate(decl: &StructDecl, kind: Kind, span: Span) -> FnDecl {
+fn generate(decl: &StructDecl, kind: Kind, span: Span, fields: &[&crate::ast::FieldDecl]) -> FnDecl {
     let mut params = Vec::new();
     let value = match kind {
         Kind::Default => unreachable!("separate factory generation"),
@@ -129,16 +130,16 @@ fn generate(decl: &StructDecl, kind: Kind, span: Span) -> FnDecl {
             params.push(Param {
                 name: "other".into(), ty: TypeRef::named(&decl.name, span), span, mode: ParamMode::Borrow,
             });
-            let mut equal = decl.fields.iter().map(|field| binary(
+            let mut equal = fields.iter().map(|field| binary(
                 BinOp::Eq, read_field("self", &field.name, span), read_field("other", &field.name, span), span,
             ));
             let head = equal.next().expect("nonempty bounded scalar fields");
             equal.fold(head, |both, next| binary(BinOp::And, both, next, span))
         }
-        Kind::Text | Kind::Json => {
+        Kind::Text | Kind::Json | Kind::CustomText => {
             let json = matches!(kind, Kind::Json);
             let mut parts = vec![StrSeg::Text(if json { "{".into() } else { format!("{}(", decl.name) })];
-            for (index, field) in decl.fields.iter().enumerate() {
+            for (index, field) in fields.iter().enumerate() {
                 let separator = if index == 0 { "" } else if json { "," } else { ", " };
                 // The permitted key alphabet needs no JSON escaping.
                 let key = if json { format!("{separator}\"{}\":", field.name) }
@@ -218,10 +219,12 @@ fn reject_other(
 
 pub(super) fn expand(
     modules: &mut [ModuleUnit], entry: usize, filesystem_source: bool,
+    selector: Option<&DeriveSelector>,
 ) -> Result<BTreeMap<String, Origin>, Vec<Diagnostic>> {
     let root = modules.get(entry).map(|module| module.package_root.clone());
     let mut origins = BTreeMap::new();
     let mut diagnostics = Vec::new();
+    let mut selector_used = false;
     for module in modules {
         let source = &module.source;
         let local = filesystem_source && root.as_ref() == Some(&module.package_root)
@@ -247,10 +250,19 @@ pub(super) fn expand(
             let mut bad = false;
             for attr in decl.annotations.iter().filter(|attr| class_derive(attr)) {
                 let Some(kind) = arg(attr) else {
-                    diagnostics.push(error(attr.span, ARGUMENT, "use @Default, @Equals or @ToString(type = text|json)"));
+                    diagnostics.push(error(attr.span, ARGUMENT, "use @Default, @Equals, @ToString(type = text|json) or @DeriveText"));
                     bad = true;
                     continue;
                 };
+                if matches!(kind, Kind::CustomText) {
+                    if selector.is_none() || module.id != entry {
+                        diagnostics.push(error(attr.span, CONTEXT,
+                            "@DeriveText requires an explicitly pinned native selector on the entry source"));
+                        bad = true;
+                        continue;
+                    }
+                    selector_used = true;
+                }
                 if pending.insert(kind.method(), (kind, attr.span)).is_some() {
                     diagnostics.push(error(attr.span, COLLISION, "two derives would generate the same method"));
                     bad = true;
@@ -324,11 +336,23 @@ pub(super) fn expand(
                         "generated methods require 1 to 32 direct bool or integer fields"));
                     continue;
                 }
-                let method = generate(decl, kind, annotation);
+                let fields: Vec<_> = decl.fields.iter().filter(|field| {
+                    !matches!(kind, Kind::CustomText) || selector.is_some_and(|selector|
+                        plain_name(&field.ty).and_then(Type::from_name).is_some_and(|ty| selector.admits(ty)))
+                }).collect();
+                if fields.is_empty() {
+                    diagnostics.push(error(annotation, FIELD, "the pinned selector selected no scalar fields"));
+                    continue;
+                }
+                let method = generate(decl, kind, annotation, &fields);
                 origins.insert(key, Origin { module: module.id, annotation, generated: true });
                 decl.methods.push(method);
             }
         }
+    }
+    if selector.is_some() && !selector_used && diagnostics.is_empty() {
+        diagnostics.push(Diagnostic::error_code(None, Span::default(), CONTEXT,
+            "the entry source has no @DeriveText request for the pinned selector"));
     }
     if diagnostics.is_empty() { Ok(origins) } else { Err(diagnostics) }
 }

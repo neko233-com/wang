@@ -23,6 +23,8 @@ pub use class_equality::{
 pub(crate) use class_equality::checked_class_constructor;
 mod constant_call;
 pub(crate) use constant_call::check_required as check_required_const_eval;
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) use constant_call::evaluate_derive_predicate;
 mod constructor;
 mod field;
 mod matching;

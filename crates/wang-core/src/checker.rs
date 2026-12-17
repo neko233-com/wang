@@ -20,6 +20,7 @@ mod patterns;
 mod generic_class;
 mod specialization;
 mod derive;
+pub(crate) mod derive_selector;
 mod nominal_bound;
 mod sum;
 
@@ -839,7 +840,7 @@ pub(crate) fn check_with_executor_profile(
     watch: Option<&mut WatchBodyCheck<'_>>,
     profile: ExecutorProfile,
 ) -> Result<CheckedProject, Vec<Diagnostic>> {
-    check_profile(modules, entry, allowed, watch, profile, false, false)
+    check_profile(modules, entry, allowed, watch, profile, false, false, None)
 }
 
 /// Exactly the stock filesystem run/build preflights that can later choose
@@ -849,7 +850,7 @@ pub(crate) fn check_with_stock_ordinary_branch(
     modules: Vec<ModuleUnit>, entry: usize,
     allowed: Option<&std::collections::BTreeSet<String>>, profile: ExecutorProfile,
 ) -> Result<CheckedProject, Vec<Diagnostic>> {
-    check_profile(modules, entry, allowed, None, profile, true, false)
+    check_profile(modules, entry, allowed, None, profile, true, false, None)
 }
 
 pub(crate) fn has_builtin_derive_request(modules: &[ModuleUnit]) -> bool {
@@ -859,7 +860,14 @@ pub(crate) fn has_builtin_derive_request(modules: &[ModuleUnit]) -> bool {
 pub(crate) fn check_ordinary_with_derives(
     modules: Vec<ModuleUnit>, entry: usize, allowed: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<CheckedProject, Vec<Diagnostic>> {
-    check_profile(modules, entry, allowed, None, ExecutorProfile::Ordinary, false, true)
+    check_profile(modules, entry, allowed, None, ExecutorProfile::Ordinary, false, true, None)
+}
+
+pub(crate) fn check_ordinary_with_pinned_derive(
+    modules: Vec<ModuleUnit>, entry: usize, allowed: Option<&std::collections::BTreeSet<String>>,
+    selector: &derive_selector::DeriveSelector,
+) -> Result<CheckedProject, Vec<Diagnostic>> {
+    check_profile(modules, entry, allowed, None, ExecutorProfile::Ordinary, false, true, Some(selector))
 }
 
 fn check_profile(
@@ -870,9 +878,10 @@ fn check_profile(
     profile: ExecutorProfile,
     stock_ordinary_branch: bool,
     filesystem_derives: bool,
+    selector: Option<&derive_selector::DeriveSelector>,
 ) -> Result<CheckedProject, Vec<Diagnostic>> {
     debug_assert!(watch.is_none() || profile == ExecutorProfile::Ordinary);
-    let requests = derive::expand(&mut modules, entry, filesystem_derives)?;
+    let requests = derive::expand(&mut modules, entry, filesystem_derives, selector)?;
     debug_assert!(requests.is_empty() || watch.is_none());
     let mut next_id: ExprId = 0;
     for m in &mut modules {

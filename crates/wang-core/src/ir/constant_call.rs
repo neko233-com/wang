@@ -92,6 +92,30 @@ pub fn constant_call(
     eval.expression(module, expression, Frame::default(), 0)
 }
 
+/// Evaluate the two exact inputs of a structurally admitted unary predicate.
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn evaluate_derive_predicate(project: &CheckedProject) -> Option<[bool; 2]> {
+    let function = project.functions.get("m0::Select")?;
+    let [(_, input)] = function.params.as_slice() else { return None; };
+    if *input != Type::Bool || function.ret != Type::Bool || function.is_extern
+        || function.is_async || function.dll.is_some() || !function.type_params.is_empty()
+        || !function.annotations.is_empty()
+    { return None; }
+    let expression = result_expression(function)?;
+    let run = |argument| {
+        let mut frame = Frame { function: Some(function), ..Frame::default() };
+        frame.args[0] = Some(ConstantScalar::Bool(argument));
+        let mut evaluator = Evaluator {
+            project, remaining: CONSTANT_CALL_STEP_LIMIT, require_pure_outer_call: true,
+        };
+        match evaluator.expression(Some(0), expression, frame, 0).ok()? {
+            ConstantScalar::Bool(result) => Some(result),
+            _ => None,
+        }
+    };
+    Some([run(true)?, run(false)?])
+}
+
 // Structural contract, not a miniature statement VM. Never walk a loop or an
 // ignored statement even if that statement would normally be pure.
 fn result_expression(function: &FnDef) -> Option<&Expr> {

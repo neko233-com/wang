@@ -171,6 +171,44 @@ pub fn build_win64_backend_source(path: &Path, profile: Option<&str>)
     }
 }
 
+/// Explicit one-file authorization for the uncached cold native route only.
+#[doc(hidden)]
+pub fn build_win64_backend_with_derive_selector(
+    path: &Path, profile: Option<&str>, selector_path: &Path, selector_sha256: &str,
+) -> Result<Win64BackendSource, Vec<Diagnostic>> {
+    let refused = |message| vec![Diagnostic::error_code(None, crate::Span::default(),
+        "E_DERIVE_SELECTOR", message)];
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    {
+        if std::env::var_os("WANG_AOT_CC").is_some() {
+            return Err(refused("the pinned selector requires the fixed local Win64 MSVC self-linker"));
+        }
+        let project = Project::discover(path).map_err(|err| vec![Diagnostic::error_plain(err)])?;
+        project.validate_profile(profile).map_err(|err| vec![Diagnostic::error_plain(err)])?;
+        if project.manifest.build.is_some() {
+            return Err(refused("a pinned selector cannot run with package build hooks"));
+        }
+        use crate::checker::derive_selector::{check_pinned, MAX_SOURCE};
+        let source = crate::manifest::store::read_explicit_derive_selector(
+            selector_path, selector_sha256, MAX_SOURCE,
+        ).map_err(|_| refused("cannot read the exact held local selector or SHA-256 does not match"))?;
+        let selector = check_pinned(&source).ok_or_else(|| refused(
+            "expected one Wang fn Select(field: bool) -> bool returning only the parameter or a bool literal with optional !",
+        ))?;
+        let loaded = loader::load(&project, profile)?;
+        let build = super::check_loaded_with_derives(&project, profile, loaded, Some(&selector))?;
+        if !build.program.uses_source_derives() || build.program.uses_typed_tasks() {
+            return Err(refused("the pinned selector requires an ordinary Win64 native derive source"));
+        }
+        Ok(Win64BackendSource::Derived(DerivedWin64BackendSource { build }))
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64", target_env = "msvc")))]
+    {
+        let _ = (path, profile, selector_path, selector_sha256);
+        Err(refused("the pinned selector requires the local Win64 MSVC native backend"))
+    }
+}
+
 fn canonicalize_module_policy(policy: &mut ModulePolicy) {
     fn set_order(names: &mut Vec<String>) {
         names.sort_unstable();

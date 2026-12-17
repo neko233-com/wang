@@ -7,6 +7,8 @@ mod support;
 mod windows_job;
 
 use std::{fs, path::{Path, PathBuf}, time::Duration};
+use sha2::{Digest, Sha256};
+
 use windows_job::{Capture, Image};
 
 struct Fixture(PathBuf);
@@ -30,6 +32,58 @@ impl Fixture {
     fn cli(&self, args: &str) -> Capture {
         self.run(Path::new(env!("CARGO_BIN_EXE_wang")), args)
     }
+}
+
+#[test]
+fn win64_pinned_derive_text_uses_a_checked_selector() {
+    let fixture = Fixture(support::exclusive_temp_dir("derive-selector"));
+    fs::write(fixture.0.join("wang.toml"),
+        "[package]\nname = \"derive-probe\"\nentry = \"main.wang\"\n[modules]\nallow = [\"Io\"]\n").unwrap();
+    fs::write(fixture.0.join("main.wang"), r#"
+@DeriveText
+class Demo {
+    Flag: bool;
+    Value: int32;
+}
+fn main() {
+    let demo = new Demo { Flag: true, Value: 7 };
+    Io.Println(demo.ToString());
+}
+"#).unwrap();
+    let selector = fixture.0.join("select.wang");
+    let valid = b"fn Select(isBool: bool) -> bool { return !isBool; }\n";
+    fs::write(&selector, valid).unwrap();
+    let exact = selector.canonicalize().unwrap();
+    let exact = exact.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+    let cli = |digest: &str, output: &str| fixture.cli(&format!(
+        "build-bin . --backend native --mode server --no-plugins -o {output} --derive-selector \"{exact}\" --derive-selector-sha256 {digest}",
+    ));
+    let digest = format!("{:x}", Sha256::digest(valid));
+    let denied = fixture.cli("build-bin . --backend native --mode server --no-plugins -o unpinned");
+    assert_eq!(denied.status.and_then(|s| s.code()), Some(1));
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("E_DERIVE_CONTEXT"));
+    assert!(!fixture.0.join("unpinned").exists());
+    let wrong = cli(&"0".repeat(64), "wrong");
+    assert_eq!(wrong.status.and_then(|s| s.code()), Some(1));
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("SHA-256 does not match"));
+    assert!(!fixture.0.join("wrong").exists());
+    let built = cli(&digest, "out");
+    assert_eq!(built.status.and_then(|s| s.code()), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
+    let output = fixture.0.join("out");
+    let pack: serde_json::Value = serde_json::from_slice(&fs::read(output.join("wang.pack.json")).unwrap()).unwrap();
+    assert_eq!(pack["target"], "bin-aot");
+    let exe = output.join("derive-probe.exe");
+    assert_eq!(&fs::read(&exe).unwrap()[..2], b"MZ");
+    let run = fixture.run(&exe, "");
+    assert_eq!(run.status.and_then(|s| s.code()), Some(0));
+    assert!(run.stderr.is_empty());
+    assert_eq!(run.stdout, b"Demo(Value=7)\n");
+    let invalid = b"fn Select(isBool: bool) -> bool { return Other(isBool); }\n";
+    fs::write(&selector, invalid).unwrap();
+    let rejected = cli(&format!("{:x}", Sha256::digest(invalid)), "bad-shape");
+    assert_eq!(rejected.status.and_then(|s| s.code()), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("expected one Wang fn Select"));
+    assert!(!fixture.0.join("bad-shape").exists());
 }
 
 #[test]

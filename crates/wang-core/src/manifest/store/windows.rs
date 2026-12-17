@@ -21,6 +21,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 mod approval;
+pub(super) mod explicit_selector;
 pub(super) mod bundle_export;
 use approval::ApprovedPrivateStoreRoot;
 

@@ -31,7 +31,7 @@ pub use native_source::{
     build_freestanding_win64_source, build_native_source, CheckedNativeSource, FreestandingWin64Source,
 };
 #[doc(hidden)]
-pub use native_source::{build_win64_backend_source, Win64BackendSource, DerivedWin64BackendSource};
+pub use native_source::{build_win64_backend_source, build_win64_backend_with_derive_selector, Win64BackendSource, DerivedWin64BackendSource};
 pub use source_watch::{
     SourceDependencyImpact, SourceDependencyScope, SourceDependencySnapshot, SourceWatchError,
     SourceWatchSession, SourceWatchSnapshot, WatchCheckStats,
@@ -447,11 +447,23 @@ pub fn check_local_source_with_builtin_derives(
 }
 
 fn check_loaded_with_builtin_derives(
+    project: &Project, profile: Option<&str>, loaded: loader::LoadedProject,
+) -> Result<Build, Vec<Diagnostic>> {
+    check_loaded_with_derives(project, profile, loaded, None)
+}
+
+fn check_loaded_with_derives(
     project: &Project, profile: Option<&str>, mut loaded: loader::LoadedProject,
+    selector: Option<&checker::derive_selector::DeriveSelector>,
 ) -> Result<Build, Vec<Diagnostic>> {
     let policy = BuildPolicy::for_project(project, profile);
     let modules = std::mem::take(&mut loaded.modules);
-    let program = checker::check_ordinary_with_derives(modules, loaded.entry, policy.allowed.as_ref())?;
+    let program = match selector {
+        Some(selector) => checker::check_ordinary_with_pinned_derive(
+            modules, loaded.entry, policy.allowed.as_ref(), selector,
+        )?,
+        None => checker::check_ordinary_with_derives(modules, loaded.entry, policy.allowed.as_ref())?,
+    };
     Ok(build_from_loaded(project, loaded, Arc::new(program), policy))
 }
 

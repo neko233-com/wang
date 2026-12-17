@@ -212,6 +212,8 @@ fn main() {
 
 The initial static derives are supported only in local standalone Win64 MSVC server AOT (`wang build-bin . --backend native --mode server --no-plugins`). They generate ordinary `Equals` or `ToString` methods for concrete classes with direct `bool` or integer fields. An exact handwritten method wins; these derives do not redefine `==`. Class-level `@Default` generates a receiverless `Config.Default()` that creates a fresh object using supported scalar field defaults. A matching handwritten `static fn Default() -> Config` takes precedence. Field-level `@Default` migration is unchanged. VM, archives and client hot reload do not support these class derives.
 
+On that same cold native route, `@DeriveText` can generate `ToString()` using a single explicit local Wang file. Pass `--derive-selector <absolute-path.wang> --derive-selector-sha256 <sha256>`. A selector such as `fn Select(isBool: bool) -> bool { return !isBool; }` omits Boolean fields. Only the checked Boolean expression subset is accepted, with no imports, host calls or runtime execution.
+
 ## Open Git packages
 
 Wang does not require a central registry. A package is a Git repository plus a tag, branch, or path. Public GitHub, an internal Git server, or a local checkout are all valid.
