@@ -75,3 +75,21 @@ stdout 是一行 `wang-refactor-rename/1` JSON。成功时 `plan` 包含作用�
 不输出部分编辑。若清单声明了安装式 Git 子包，即使没有导入它，也会在解析包依赖前拒绝。
 最多检查 64 个源文件、每文件 1 MiB、源码合计 4 MiB，
 配置和锁各 64 KiB，最多给出 2,048 处替换。原 `wang editor` 协议保持不变。
+### 查找引用：先确认重构范围
+
+```text
+wang refactor find-usages path/to/package --file src/main.wang --at-byte 142
+```
+
+这是重命名之前的只读查询，不需要先选择新名字。stdout 为一行
+`wang-refactor-usages/1` JSON。成功的 `report` 包含函数名、单独的
+`declaration`、按路径和 UTF-8 字节位置排序的 `usages`、同一份
+`snapshot_sha256` 和全部受查输入的摘要。每个位置是
+`{path,start,end}`，区间为零起点左闭右开。没有替换文或文件编辑。
+从声明或任一已证明的调用查询，得到同一份结果。
+
+这个命令复用上面的普通包及语义限制，只列出同一函数的完整受检直接调用。
+如果已加载源码存在无法证明归属的可能引用，或 `--expect-snapshot SHA`
+不再匹配，退出 1 并返回 `report: null`，不返回部分结果。它不能替代
+跨包引用索引，也不判断将来选的替换名是否合法。可以把返回的快照摘要
+交给 `wang refactor rename --expect-snapshot`，由重命名命令检查新名称及修改后的图。

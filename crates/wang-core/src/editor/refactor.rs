@@ -21,6 +21,8 @@ use crate::{
 const MAX_EDITS: usize = 2048;
 const MAX_NAME_BYTES: usize = 128;
 pub const FORMAT: &str = "wang-refactor-rename/1";
+pub const USAGES_FORMAT: &str = "wang-refactor-usages/1";
+const LOCAL_SCOPE: &str = "checked-local-file-import-graph";
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Refusal {
@@ -55,6 +57,23 @@ pub struct RenamePlan {
     pub old: String,
     pub replacement: String,
     pub files: Vec<PlannedFile>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SymbolSite {
+    pub path: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UsageReport {
+    pub scope: &'static str,
+    pub snapshot_sha256: String,
+    pub inputs: Vec<SnapshotInput>,
+    pub name: String,
+    pub declaration: SymbolSite,
+    pub usages: Vec<SymbolSite>,
 }
 
 struct Snapshot {
@@ -288,19 +307,46 @@ fn prove_source_coverage(
     Ok(())
 }
 
-/// Plan but do not apply one symbol rename in the exact checked source graph.
-/// The caller owns a trusted local package with no concurrent redirection.
-pub fn plan_rename(
-    project: &Path, file: &str, offset: usize, replacement: &str, expected: Option<&str>,
-) -> Result<RenamePlan, Refusal> {
-    if path_label(Path::new(file)).as_deref() != Some(file) { return Err(INPUT); }
-    if !validate_name(replacement) { return Err(NAME); }
+struct SelectedSymbol {
+    owner: usize,
+    name: String,
+    token: Span,
+    is_pub: bool,
+    program: CheckedProject,
+    captured: BTreeMap<ExprId, CallSite>,
+}
+
+fn open_snapshot(project: &Path, expected: Option<&str>) -> Result<(LocalWorkspaceRoot, Snapshot), Refusal> {
     if expected.is_some_and(|value| value.len() != 64 || !value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
         return Err(INPUT);
     }
     let root = LocalWorkspaceRoot::open(project).map_err(|_| INPUT)?;
     let base = snapshot(&root)?;
     if expected.is_some_and(|pin| pin != base.sha) { return Err(STALE); }
+    Ok((root, base))
+}
+
+fn ensure_current(project: &Path, root: &LocalWorkspaceRoot, base: &Snapshot) -> Result<(), Refusal> {
+    let observed_root = LocalWorkspaceRoot::open(project).map_err(|_| STALE)?;
+    if observed_root.path() != root.path() || snapshot(&observed_root).map_err(|_| STALE)?.sha != base.sha {
+        return Err(STALE);
+    }
+    Ok(())
+}
+
+fn snapshot_inputs(base: &Snapshot) -> Vec<SnapshotInput> {
+    let mut inputs = vec![
+        SnapshotInput { path: "wang.toml".into(), sha256: Some(hex(&base.manifest_sha)) },
+        SnapshotInput { path: "wang.lock".into(), sha256: base.lock_sha.as_ref().map(|sha| hex(sha)) },
+    ];
+    inputs.extend(base.loaded.modules.iter().map(|module| SnapshotInput {
+        path: base.names[module.id].clone(), sha256: Some(hex(&Sha256::digest(module.source.text.as_bytes()))),
+    }));
+    inputs.sort_by(|a, b| a.path.cmp(&b.path));
+    inputs
+}
+
+fn select_symbol(base: &Snapshot, file: &str, offset: usize) -> Result<SelectedSymbol, Refusal> {
     let input = base.names.iter().position(|path| path == file).ok_or(SITE)?;
     let modules = &base.loaded.modules;
     if !modules[input].source.text.is_char_boundary(offset) { return Err(SITE); }
@@ -332,11 +378,66 @@ pub fn plan_rename(
     {
         return Err(SCOPE);
     }
+    let name = name.to_owned();
+    let is_pub = checked.is_pub;
+    Ok(SelectedSymbol { owner, name, token, is_pub, program, captured })
+}
+
+fn proven_call_ids(base: &Snapshot, symbol: &SelectedSymbol) -> Result<BTreeSet<ExprId>, Refusal> {
+    let ids = matching_ids(&symbol.program, symbol.owner, &symbol.name, &symbol.captured)?;
+    prove_source_coverage(&base.loaded.modules, symbol.owner, &symbol.name, &ids, &symbol.captured)?;
+    Ok(ids)
+}
+
+/// Find precisely the declaration and direct calls that a complete rename
+/// would need to edit in this graph. No replacement is guessed or checked.
+pub fn find_usages(
+    project: &Path, file: &str, offset: usize, expected: Option<&str>,
+) -> Result<UsageReport, Refusal> {
+    if path_label(Path::new(file)).as_deref() != Some(file) { return Err(INPUT); }
+    let (root, base) = open_snapshot(project, expected)?;
+    let symbol = select_symbol(&base, file, offset)?;
+    let ids = proven_call_ids(&base, &symbol)?;
+    let site_at = |module: usize, span: Span| SymbolSite {
+        path: base.names[module].clone(), start: span.start as usize, end: span.end as usize,
+    };
+    let declaration = site_at(symbol.owner, symbol.token);
+    let mut usages = ids.into_iter().map(|id| {
+        let site = symbol.captured.get(&id).ok_or(SCOPE)?;
+        Ok(site_at(site.module, site.token))
+    }).collect::<Result<Vec<_>, Refusal>>()?;
+    usages.sort_unstable_by(|a, b| (a.path.as_str(), a.start, a.end).cmp(&(b.path.as_str(), b.start, b.end)));
+    if usages.windows(2).any(|rows| rows[0].path == rows[1].path && rows[0].end > rows[1].start)
+        || usages.iter().any(|use_site| use_site.path == declaration.path
+            && use_site.start < declaration.end && declaration.start < use_site.end)
+    {
+        return Err(SCOPE);
+    }
+    ensure_current(project, &root, &base)?;
+    let inputs = snapshot_inputs(&base);
+    Ok(UsageReport {
+        scope: LOCAL_SCOPE, snapshot_sha256: base.sha, inputs, name: symbol.name, declaration, usages,
+    })
+}
+
+/// Plan but do not apply one symbol rename in the exact checked source graph.
+/// The caller owns a trusted local package with no concurrent redirection.
+pub fn plan_rename(
+    project: &Path, file: &str, offset: usize, replacement: &str, expected: Option<&str>,
+) -> Result<RenamePlan, Refusal> {
+    if path_label(Path::new(file)).as_deref() != Some(file) { return Err(INPUT); }
+    if !validate_name(replacement) { return Err(NAME); }
+    let (root, base) = open_snapshot(project, expected)?;
+    let symbol = select_symbol(&base, file, offset)?;
+    let owner = symbol.owner;
+    let name = symbol.name.as_str();
+    let token = symbol.token;
+    let modules = &base.loaded.modules;
     if name == replacement || modules.iter().any(|unit| used_ident(&unit.source, replacement)) {
         return Err(NAME);
     }
-    let prior = matching_ids(&program, owner, name, &captured)?;
-    prove_source_coverage(modules, owner, name, &prior, &captured)?;
+    let prior = proven_call_ids(&base, &symbol)?;
+    let checked_key = format!("m{owner}::{name}");
     let mut edits = BTreeMap::<usize, Vec<RawEdit>>::new();
     let edit = |span: Span| RawEdit {
         start: span.start as usize, end: span.end as usize,
@@ -344,7 +445,7 @@ pub fn plan_rename(
     };
     edits.entry(owner).or_default().push(edit(token));
     for id in &prior {
-        let site = captured.get(id).ok_or(SCOPE)?;
+        let site = symbol.captured.get(id).ok_or(SCOPE)?;
         edits.entry(site.module).or_default().push(edit(site.token));
     }
     let mut overlay = modules.clone();
@@ -364,28 +465,18 @@ pub fn plan_rename(
     let checked_overlay = check(overlay.clone(), &base.loaded).map_err(|_| PATCH)?;
     let key = format!("m{owner}::{replacement}");
     if !checked_overlay.functions.get(&key).is_some_and(|after|
-        after.module == owner && after.name == replacement && after.is_pub == checked.is_pub
+        after.module == owner && after.name == replacement && after.is_pub == symbol.is_pub
     ) || checked_overlay.functions.contains_key(&checked_key)
         || !matching_ids(&checked_overlay, owner, replacement, &calls(&overlay, &checked_overlay))
             .is_ok_and(|after| after == prior)
     {
         return Err(PATCH);
     }
-    let observed_root = LocalWorkspaceRoot::open(project).map_err(|_| STALE)?;
-    if observed_root.path() != root.path() || snapshot(&observed_root).map_err(|_| STALE)?.sha != base.sha {
-        return Err(STALE);
-    }
+    ensure_current(project, &root, &base)?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    let mut inputs = vec![
-        SnapshotInput { path: "wang.toml".into(), sha256: Some(hex(&base.manifest_sha)) },
-        SnapshotInput { path: "wang.lock".into(), sha256: base.lock_sha.as_ref().map(|sha| hex(sha)) },
-    ];
-    inputs.extend(modules.iter().map(|module| SnapshotInput {
-        path: base.names[module.id].clone(), sha256: Some(hex(&Sha256::digest(module.source.text.as_bytes()))),
-    }));
-    inputs.sort_by(|a, b| a.path.cmp(&b.path));
+    let inputs = snapshot_inputs(&base);
     Ok(RenamePlan {
-        scope: "checked-local-file-import-graph",
+        scope: LOCAL_SCOPE,
         snapshot_sha256: base.sha, inputs, declaration_file: base.names[owner].clone(),
         declaration_start: token.start as usize, declaration_end: token.end as usize,
         old: name.to_owned(), replacement: replacement.to_owned(), files,
