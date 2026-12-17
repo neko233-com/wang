@@ -363,10 +363,10 @@ fn transitive_pins_bind_the_checkout_and_the_published_graph() {
 
     // An otherwise ordinary future package version has a newer lock
     // format. Reject before publication; ordinary reuse still selects B.
-    fs::write(f.origin.join("wang.lock"), b"version = 2\n").unwrap();
+    fs::write(f.origin.join("wang.lock"), b"version = 3\n").unwrap();
     f.git(&f.origin, &["add", "wang.lock"]);
     let c = f.commit(33);
-    f.reject(&aliases, "shared", "unsupported dependency lock version 2");
+    f.reject(&aliases, "shared", "unsupported dependency lock version 3");
     assert!(!third.join("wang.lock").exists() && !fourth.join("wang.lock").exists());
     f.run_graph(&aliases, b"44\n");
     assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), b);
