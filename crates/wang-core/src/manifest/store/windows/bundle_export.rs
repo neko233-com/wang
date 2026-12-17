@@ -6,7 +6,8 @@ use crate::{
     ast::Item,
     checker::{self, ModuleUnit},
     loader::{require_plain_program, require_plain_units},
-    manifest::{portable_release::{portable_name, stable_exact_version}, Manifest},
+    manifest::{portable_release::{portable_name, stable_exact_version,
+        range_plan::{validate_authored_range_manifest, MAX_PLANNING_MANIFEST_BYTES}}, Manifest},
     parser,
     project::LocalWorkspaceRoot,
     source::{Diagnostic, SourceFile, Span},
@@ -120,17 +121,34 @@ fn hold_module_root(root: &LocalWorkspaceRoot) -> Result<Vec<HeldDir>, Failure> 
     Ok(held)
 }
 
-fn parse_direct_package(manifest: &Member) -> Result<Manifest, Failure> {
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum BundleManifestRole { OrdinaryLeaf, RangePlanningV1 }
+
+impl BundleManifestRole {
+    fn manifest_cap(self) -> u64 {
+        match self {
+            Self::OrdinaryLeaf => MAX_MANIFEST,
+            Self::RangePlanningV1 => MAX_PLANNING_MANIFEST_BYTES as u64,
+        }
+    }
+}
+
+fn parse_direct_package(path: &Path, bytes: &[u8], role: BundleManifestRole) -> Result<Manifest, Failure> {
     let deny = || refused("bundle requires one explicit source-only leaf manifest");
-    let raw = std::str::from_utf8(&manifest.bytes).map_err(|_| deny())?;
+    let raw = std::str::from_utf8(bytes).map_err(|_| deny())?;
     let schema: toml::Value = toml::from_str(raw).map_err(|_| deny())?;
     let table = schema.as_table().ok_or_else(deny)?;
     if table.len() != 1 { return Err(deny()); }
     let package = table.get("package").and_then(toml::Value::as_table).ok_or_else(deny)?;
     if !["name", "version", "entry"].into_iter().all(|key| package.get(key).and_then(toml::Value::as_str).is_some())
-        || package.keys().any(|key| !matches!(key.as_str(), "name" | "version" | "entry" | "description" | "authors"))
+        || package.keys().any(|key| !matches!(key.as_str(), "name" | "version" | "entry" | "description" | "authors")
+            && !(key == "metadata" && role == BundleManifestRole::RangePlanningV1))
     { return Err(deny()); }
-    let parsed = Manifest::parse(&manifest.path, raw).map_err(|_| deny())?;
+    if role == BundleManifestRole::RangePlanningV1 {
+        validate_authored_range_manifest(bytes)
+            .map_err(|_| refused("range preview bundle requires strict package.metadata.wang_resolve v1"))?;
+    }
+    let parsed = Manifest::parse(path, raw).map_err(|_| deny())?;
     if !portable_name(&parsed.package.name, true) || !stable_exact_version(&parsed.package.version)
         || !parsed.package.entry.ends_with(".wang")
         || parsed.build.is_some() || !parsed.dependencies.is_empty()
@@ -185,10 +203,14 @@ impl SourceBundleFrame {
     pub(crate) fn bytes(&self) -> &[u8] { &self.bytes }
 
     pub(crate) fn from_local_leaf(owner: &LocalWorkspaceRoot) -> Result<Self, Failure> {
+        Self::from_held_source(owner, BundleManifestRole::OrdinaryLeaf)
+    }
+
+    fn from_held_source(owner: &LocalWorkspaceRoot, role: BundleManifestRole) -> Result<Self, Failure> {
         let held = hold_module_root(owner)?;
         let root = held.last().ok_or_else(|| refused("missing exact module root"))?;
-        let index = Member::read(root, "wang.toml".into(), MAX_MANIFEST)?;
-        let manifest = parse_direct_package(&index)?;
+        let index = Member::read(root, "wang.toml".into(), role.manifest_cap())?;
+        let manifest = parse_direct_package(&index.path, &index.bytes, role)?;
         let entry_name = manifest.package.entry;
         let mut descendants = Vec::new();
         let (prefix, _) = entry_name.rsplit_once('/').unwrap_or(("", entry_name.as_str()));
@@ -212,22 +234,89 @@ impl SourceBundleFrame {
             member.check(parent)
         };
         recheck()?;
-        let mut ordered = [&index, &member];
-        ordered.sort_by(|a, b| a.name.cmp(&b.name));
-        let header = ModuleTreeManifest::from_ordered(ordered.iter().map(|item| item.row.clone()).collect())
-            .map_err(|_| refused("cannot encode the exact canonical module tree"))?;
-        let size = header.canonical_bytes().len() + header.payload_len() as usize;
-        let mut bytes = Vec::with_capacity(size);
-        bytes.extend_from_slice(header.canonical_bytes());
-        let mut buffer = [0; BUFFER];
-        for item in ordered {
-            let mut raw = item.bytes.as_slice();
-            copy_exact(&mut raw, &mut bytes, item.row.len, &item.row.sha256, &mut buffer)
-                .map_err(|_| refused("module content changed while framing"))?;
-            if !raw.is_empty() { return Err(refused("module member has trailing bytes")); }
-        }
-        if bytes.len() != size { return Err(refused("module frame length disagrees")); }
+        let (id, bytes) = encode_frame_bytes([
+            (&index.row, index.bytes.as_slice()), (&member.row, member.bytes.as_slice()),
+        ])?;
         recheck()?;
-        Ok(Self { id: header.content_id(), bytes })
+        Ok(Self { id, bytes })
+    }
+}
+
+/// Explicit planning-only authoring. Every file and scalar source check
+/// is still performed through the held local leaf reader. The planning
+/// graph may declare edges, but this import-free source does not link them.
+/// Raw frame bytes and content identity are not approval or runtime access.
+pub(crate) struct RangeBundleFrame(SourceBundleFrame);
+
+impl RangeBundleFrame {
+    pub(crate) fn content_id(&self) -> ContentId { self.0.content_id() }
+    pub(crate) fn bytes(&self) -> &[u8] { self.0.bytes() }
+
+    pub(crate) fn from_local_range_leaf(owner: &LocalWorkspaceRoot) -> Result<Self, Failure> {
+        SourceBundleFrame::from_held_source(owner, BundleManifestRole::RangePlanningV1).map(Self)
+    }
+}
+
+// Pure final encoding, not a release constructor or a source/ACL gate.
+// Production calls this only between the two live file/ancestry checks.
+fn encode_frame_bytes(mut ordered: [(&ModuleTreeEntry, &[u8]); 2]) -> Result<(ContentId, Vec<u8>), Failure> {
+    ordered.sort_by(|(left, _), (right, _)| left.path.cmp(&right.path));
+    let header = ModuleTreeManifest::from_ordered(ordered.iter().map(|(row, _)| ModuleTreeEntry::clone(*row)).collect())
+        .map_err(|_| refused("cannot encode the exact canonical module tree"))?;
+    let size = header.canonical_bytes().len() + header.payload_len() as usize;
+    let mut bytes = Vec::with_capacity(size);
+    bytes.extend_from_slice(header.canonical_bytes());
+    let mut buffer = [0; BUFFER];
+    for (row, mut raw) in ordered {
+        copy_exact(&mut raw, &mut bytes, row.len, &row.sha256, &mut buffer)
+            .map_err(|_| refused("module content changed while framing"))?;
+        if !raw.is_empty() { return Err(refused("module member has trailing bytes")); }
+    }
+    if bytes.len() != size { return Err(refused("module frame length disagrees")); }
+    Ok((header.content_id(), bytes))
+}
+
+#[cfg(test)]
+mod range_authoring_tests {
+    use super::*;
+    use crate::manifest::portable_release::range_plan::require_ordinary_leaf_without_range_metadata;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn explicit_range_frame_keeps_exact_manifest_and_cannot_authorize_ordinary_leaf() {
+        let path = Path::new("wang.toml");
+        let ordinary = "[package]\r\nname='tiny'\r\nversion='1.1.0'\r\nentry='src/Main.wang'\r\n";
+        let explicit = format!("{ordinary}\r\n# This original comment must survive.\r\n\
+            [package.metadata.wang_resolve]\r\nversion=1\r\n\
+            [package.metadata.wang_resolve.dependencies.common]\r\n\
+            origin='https://example.org/studio/modules'\r\nsubdir='lib/Common'\r\n\
+            module='common'\r\nrequirement='^1.2.3'\r\n");
+        let source = &b"pub fn Answer() -> int32 { return 42; }\r\n"[..];
+
+        assert!(parse_direct_package(path, ordinary.as_bytes(), BundleManifestRole::OrdinaryLeaf).is_ok());
+        assert!(require_ordinary_leaf_without_range_metadata(ordinary.as_bytes()).is_ok());
+        assert!(parse_direct_package(path, ordinary.as_bytes(), BundleManifestRole::RangePlanningV1).is_err());
+        assert!(parse_direct_package(path, explicit.as_bytes(), BundleManifestRole::OrdinaryLeaf).is_err());
+        let parsed = parse_direct_package(path, explicit.as_bytes(), BundleManifestRole::RangePlanningV1).unwrap();
+        assert_eq!(parsed.package.entry, "src/Main.wang");
+        assert!(parsed.dependencies.is_empty());
+        assert!(require_ordinary_leaf_without_range_metadata(explicit.as_bytes()).is_err());
+        let malformed = format!("{ordinary}\n[package.metadata]\n\"wang\\u005fresolve\"='invalid'\n");
+        assert!(parse_direct_package(path, malformed.as_bytes(), BundleManifestRole::RangePlanningV1).is_err());
+        assert!(require_ordinary_leaf_without_range_metadata(malformed.as_bytes()).is_err());
+        let unsupported = explicit.replace("version=1\r\n", "version=2\r\n");
+        assert!(parse_direct_package(path, unsupported.as_bytes(), BundleManifestRole::RangePlanningV1).is_err());
+
+        let row = |name: &str, bytes: &[u8]| ModuleTreeEntry {
+            path: name.into(), len: bytes.len() as u64, sha256: Sha256::digest(bytes).into(),
+        };
+        let manifest_row = row("wang.toml", explicit.as_bytes());
+        let source_row = row("src/Main.wang", source);
+        let (id, bytes) = encode_frame_bytes([(&manifest_row, explicit.as_bytes()), (&source_row, source)]).unwrap();
+        let mut payload = bytes.as_slice();
+        let indexed = ModuleTreeManifest::read_header(&mut payload).unwrap();
+        assert_eq!(indexed.content_id(), id);
+        assert_eq!(payload, [source, explicit.as_bytes()].concat());
+        assert!(encode_frame_bytes([(&manifest_row, unsupported.as_bytes()), (&source_row, source)]).is_err());
     }
 }

@@ -3,7 +3,8 @@
 //! enable. This module has no public selector, lock writer or approval issuer.
 use super::{LoadedProject, OfflineLeafInput};
 use crate::{
-    manifest::{portable_release::{activation_lock, ApprovedGitRelease, ExplicitProjectEnable,
+    manifest::{portable_release::{activation_lock, range_plan::require_ordinary_leaf_without_range_metadata,
+        ApprovedGitRelease, ExplicitProjectEnable,
         ProjectBindingPlan, ProjectLockSnapshot}, store::HeldModuleTree,
         Manifest, Project},
     parser, project::LocalWorkspaceRoot, source::{Diagnostic, SourceFile, Span},
@@ -408,6 +409,10 @@ impl<'owner, 'store> PreparedOfflineLeaf<'owner, 'store> {
             .ok_or_else(|| deny(SCOPE, "missing project entry"))?;
         let leaf_manifest = tree.read_member("wang.toml", MANIFEST_CAP as u64)
             .map_err(|_| deny(CONTENT, "cannot verify the indexed module manifest"))?;
+        // Range metadata declares planning-only edges. The ordinary
+        // one-leaf route cannot independently bind or replay them.
+        require_ordinary_leaf_without_range_metadata(&leaf_manifest)
+            .map_err(|message| deny(CONTENT, message))?;
         // Include the approval transcript, not the shared content digest
         // alone, in the module owner identity used by the checker.
         let logical = PathBuf::from("<wang-module-store>").join(hex::encode(approval.pin().release_sha256()));

@@ -8,7 +8,7 @@ mod windows;
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) use windows::explicit_selector::read as read_explicit_derive_selector;
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
-pub(crate) use windows::bundle_export::SourceBundleFrame;
+pub(crate) use windows::bundle_export::{RangeBundleFrame, SourceBundleFrame};
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) use windows::{BeginTreePublish, HeldModuleTree, HeldRangeInputs, StoreNamespace, StoreRootConfig, TreePublishLease};
 #[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]

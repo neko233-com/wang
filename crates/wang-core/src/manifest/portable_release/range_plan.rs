@@ -2,7 +2,7 @@
 //! snapshot. No catalog discovery, checkout, network, hook, loading, execution
 //! or dependency/lock/policy writes. Root requirements are a private request;
 //! release metadata is explicitly versioned inside the indexed wang.toml.
-use super::{portable_name, GitModuleRoute, PortableHttpsOrigin, ReleasePin};
+use super::{portable_name, stable_exact_version, GitModuleRoute, PortableHttpsOrigin, ReleasePin};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -13,7 +13,7 @@ use solver::{Candidate, CandidateCatalog, Edge, ExistingPins, Version};
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 use solver::MAX_CANDIDATES;
 
-const MANIFEST_CAP: usize = 16 * 1024;
+pub(crate) const MAX_PLANNING_MANIFEST_BYTES: usize = 16 * 1024;
 const RANGE_CAP: usize = 8 * 1024;
 const MAX_DOCUMENT_EDGES: usize = 64;
 
@@ -106,26 +106,54 @@ fn convert_ranges(document: RangeDocument) -> Result<BTreeMap<String, Edge>, Str
     }).collect()
 }
 
-// This common bytes-level verification is private. In production only
-// plan_approved_installed can supply these values, after an independent
-// account witness and exact physical held tree. Tests use a fixture-only
-// policy mint, never a production constructor for release claims.
+fn read_authored_range_manifest(
+    manifest_bytes: &[u8],
+) -> Result<(String, String, BTreeMap<String, Edge>), String> {
+    let manifest: ManifestBinding = toml::from_str(bounded_text(manifest_bytes, MAX_PLANNING_MANIFEST_BYTES)?)
+        .map_err(|_| "offline release manifest lacks exact package coordinates")?;
+    if !portable_name(&manifest.package.name, true) || !stable_exact_version(&manifest.package.version)
+        || !manifest.dependencies.is_empty() || manifest.build.is_some()
+    {
+        return Err("offline release manifest has invalid coordinates or declares unsupported ordinary edges/hooks".into());
+    }
+    let metadata = manifest.package.metadata.ok_or("offline release has no explicit v1 planning metadata")?;
+    let dependencies = convert_ranges(metadata.wang_resolve)?;
+    Ok((manifest.package.name, manifest.package.version, dependencies))
+}
+
+/// Syntax only. The held exporter checks source separately and packs the
+/// original bytes. This never issues or imports a release or binds an origin.
+pub(crate) fn validate_authored_range_manifest(manifest_bytes: &[u8]) -> Result<(), String> {
+    read_authored_range_manifest(manifest_bytes).map(|_| ())
+}
+
+/// Activation refuses the exact reserved marker, even if malformed or
+/// empty, rather than treating it as an absent ordinary dependency graph.
+/// Parse TOML key identity, not substring spelling or marker validity.
+pub(crate) fn require_ordinary_leaf_without_range_metadata(manifest_bytes: &[u8]) -> Result<(), &'static str> {
+    let raw = std::str::from_utf8(manifest_bytes).map_err(|_| "selected manifest is not UTF-8")?;
+    let manifest: toml::Value = toml::from_str(raw).map_err(|_| "selected manifest is invalid")?;
+    if manifest.get("package").and_then(|package| package.get("metadata"))
+        .and_then(|metadata| metadata.get("wang_resolve")).is_some()
+    {
+        return Err("range-planning metadata is not an ordinary portable leaf or activation grant");
+    }
+    Ok(())
+}
+
+// Installed content still needs an independent typed account proof. Neither
+// this parser nor a successful authored/exported frame can issue that proof.
 fn admit_member(
     release: &ReleasePin, actual_tree: &[u8; 32], manifest_bytes: &[u8],
 ) -> Result<(ModuleKey, Candidate), String> {
     if release.content_digest() != actual_tree {
         return Err("approved offline release does not match the held tree".into());
     }
-    let manifest: ManifestBinding = toml::from_str(bounded_text(manifest_bytes, MANIFEST_CAP)?)
-        .map_err(|_| "offline release manifest lacks exact package coordinates")?;
+    let (name, authored_version, dependencies) = read_authored_range_manifest(manifest_bytes)?;
     let route = release.route();
-    if manifest.package.name != route.module() || manifest.package.version != route.version()
-        || !manifest.dependencies.is_empty() || manifest.build.is_some()
-    {
-        return Err("offline release manifest does not match its approved coordinates or declares unsupported edges/hooks".into());
+    if name != route.module() || authored_version != route.version() {
+        return Err("offline release manifest does not match its approved coordinates".into());
     }
-    let metadata = manifest.package.metadata.ok_or("offline release has no explicit v1 planning metadata")?;
-    let dependencies = convert_ranges(metadata.wang_resolve)?;
     let version: Version = route.version().parse()?;
     Ok((ModuleKey::from_route(route), Candidate { version, release: release.clone(),
         manifest_sha256: Sha256::digest(manifest_bytes).into(), dependencies }))
