@@ -11,6 +11,9 @@ use serde::Serialize;
 use super::{ordinary_metadata, LocalWorkspaceRoot, WorkspaceFile, PROJECT_FILE};
 use crate::manifest::{Manifest, Project};
 
+mod affected;
+pub use affected::{affected, Affected, TestTarget};
+
 const MAX_MEMBERS: usize = 256;
 const MAX_EDGES: usize = 4096;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
@@ -70,6 +73,10 @@ impl Issue {
 /// Read only the exact root marker and each admitted direct package manifest.
 /// The caller must own the local inputs and not redirect or mutate them during reads.
 pub fn plan(path: &Path, profile: Option<&str>) -> Result<Plan, Issue> {
+    plan_inner(path, profile).map(|(_, plan, _)| plan)
+}
+
+fn plan_inner(path: &Path, profile: Option<&str>) -> Result<(LocalWorkspaceRoot, Plan, bool), Issue> {
     let bad_root = || Issue::new("E_WORKSPACE_PLAN_ROOT", "expected an explicit ordinary local workspace directory");
     let bad_workspace = || Issue::new("E_WORKSPACE_PLAN_DECLARATION",
         "expected [workspace] recursive = false and 1–256 literal members in wang.project.toml");
@@ -106,6 +113,7 @@ pub fn plan(path: &Path, profile: Option<&str>) -> Result<Plan, Issue> {
         .map(|(path, directory)| (directory.clone(), path.clone())).collect();
     let mut members = Vec::with_capacity(admitted.len());
     let mut edges = 0;
+    let mut has_hooks = false;
     for (member, directory) in &admitted {
         let bad_manifest = || Issue::new("E_WORKSPACE_PLAN_MANIFEST",
             "expected a readable direct wang.toml of at most 65536 bytes").member(member);
@@ -138,6 +146,7 @@ pub fn plan(path: &Path, profile: Option<&str>) -> Result<Plan, Issue> {
             }
         }
         let manifest: Manifest = raw.try_into().map_err(|_| bad_manifest())?;
+        has_hooks |= manifest.build.is_some();
         let project = Project {
             root: directory.clone(),
             entry: manifest.entry_path(directory),
@@ -157,7 +166,7 @@ pub fn plan(path: &Path, profile: Option<&str>) -> Result<Plan, Issue> {
     }
 
     let ready_batches = batches(&members)?;
-    Ok(Plan { profile: profile.map(str::to_owned), members, ready_batches })
+    Ok((root, Plan { profile: profile.map(str::to_owned), members, ready_batches }, has_hooks))
 }
 
 fn read_manifest(root: &LocalWorkspaceRoot, path: &Path) -> Result<String, ()> {

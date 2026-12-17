@@ -142,6 +142,9 @@ enum Command {
         /// Inspect a named module profile independently in every member.
         #[arg(long)]
         profile: Option<String>,
+        /// Prioritize declared test targets for an exact workspace-relative file (repeatable).
+        #[arg(long, value_name = "RELATIVE_FILE")]
+        changed: Vec<PathBuf>,
     },
     /// Prepare a digest-pinned local resource snapshot; does not build code.
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -542,7 +545,8 @@ fn main() {
         Command::Layout { input, ty } => return inspect::query(input, inspect::View::Layout(ty)),
         Command::Symbols(input) => return inspect::query(input, inspect::View::Symbols),
         Command::PackageGraph(input) => return package_graph::run(input),
-        Command::WorkspacePlan { path, profile } => exit(workspace_plan::run(&path, profile.as_deref())),
+        Command::WorkspacePlan { path, profile, changed } =>
+            exit(workspace_plan::run(&path, profile.as_deref(), &changed)),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         Command::ResourcePack(input) => resource_pack::run(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

@@ -31,14 +31,20 @@ const FILES: &[(&str, &str)] = &[
 struct Scratch {
     directory: PathBuf,
     environment: Vec<u16>,
+    files: &'static [(&'static str, &'static str)],
 }
 
 impl Scratch {
     fn new() -> Self {
-        let directory = support::exclusive_temp_dir("internal-package-workspace");
         assert!(FILES.iter().map(|(_, text)| text.len()).sum::<usize>() < 2 * 1024);
-        let mut out = Self { directory, environment: Vec::new() };
-        for (path, contents) in FILES {
+        Self::from_files(FILES)
+    }
+
+    fn from_files(files: &'static [(&'static str, &'static str)]) -> Self {
+        let directory = support::exclusive_temp_dir("internal-package-workspace");
+        assert!(files.iter().map(|(_, text)| text.len()).sum::<usize>() < 4 * 1024);
+        let mut out = Self { directory, environment: Vec::new(), files };
+        for (path, contents) in files {
             let path = out.path(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, contents).unwrap();
@@ -103,7 +109,13 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         // These are names in the directory exclusively created by this test.
         // Do not sweep package/cache directories, including on a failed proof.
-        for (path, _) in FILES { let _ = fs::remove_file(self.path(path)); }
+        let mut inputs = std::collections::BTreeSet::new();
+        for (path, _) in self.files {
+            let owned = self.path(path);
+            let _ = fs::remove_file(&owned);
+            inputs.extend(owned.ancestors().skip(1).take_while(|parent| *parent != self.directory.as_path())
+                .map(Path::to_path_buf));
+        }
         for path in ["apps/demo/src/undeclared.wang", "native/demo.exe", "native/demo.obj", "native/wang.pack.json"] {
             let _ = fs::remove_file(self.path(path));
         }
@@ -111,6 +123,9 @@ impl Drop for Scratch {
             "libs/workbench/src", "libs/workbench", "libs/tuning/src", "libs/tuning", "libs"] {
             let _ = fs::remove_dir(self.path(dir));
         }
+        let mut inputs = inputs.into_iter().collect::<Vec<_>>();
+        inputs.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+        for path in inputs { let _ = fs::remove_dir(path); }
         let _ = fs::remove_dir(&self.directory);
     }
 }
@@ -184,4 +199,67 @@ fn same_checkout_declared_siblings_work_offline_in_stock_check_run_and_native() 
     for path in ["apps/demo/wang.lock", "libs/tuning/wang.lock", "libs/workbench/wang.lock"] {
         assert!(!scratch.path(path).exists(), "path-only fixture must not write locks");
     }
+}
+
+const AFFECTED_FILES: &[(&str, &str)] = &[
+    ("wang.project.toml", "[workspace]\nrecursive=false\nmembers=['libs/unrelated','libs/facade/core','.','libs/facade']\n"),
+    ("wang.toml", "[package]\nname='app'\nentry='src/main.wang'\n[dependencies]\nfacade={path='libs/facade'}\n"),
+    ("src/main.wang", "import facade;\nfn main() { Io.Println(facade.answer()); }\n"),
+    ("libs/facade/wang.toml", "[package]\nname='facade'\nentry='src/lib.wang'\n[dependencies]\none={path='core'}\ntwo={path='core'}\n"),
+    ("libs/facade/src/lib.wang", "import one;\nimport two;\npub fn answer() -> int { return one.value() + two.value(); }\n"),
+    ("libs/facade/core/wang.toml", "[package]\nname='shared'\nentry='src/lib.wang'\n"),
+    ("libs/facade/core/src/lib.wang", "pub fn value() -> int { return 21; }\n"),
+    ("libs/unrelated/wang.toml", "[package]\nname='unrelated'\nentry='src/lib.wang'\n"),
+    ("libs/unrelated/src/lib.wang", "pub fn value() -> int { return 9; }\n"),
+    ("libs/facade/undeclared/wang.toml", "[package]\nname='foreign'\nentry='src/lib.wang'\n"),
+    ("libs/facade/undeclared/src/lib.wang", "pub fn value() -> int { return 3; }\n"),
+    ("notes.txt", "An unknown change must not produce a partial test plan.\n"),
+];
+
+#[test]
+fn stock_workspace_affected_prioritizes_transitive_canonical_owners_without_running_tests() {
+    use serde_json::{json, Value};
+    let scratch = Scratch::from_files(AFFECTED_FILES);
+    let plan = |tail: &str, status| -> Value {
+        let output = scratch.cli(".", tail, status);
+        assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let run = scratch.cli(".", "run .", 0);
+    assert_eq!(run.stdout, b"42\n");
+    assert!(run.stderr.is_empty());
+    let ordinary = plan("workspace-plan .", 0);
+    assert_eq!(ordinary["format"], "wang-workspace-plan/1");
+    assert_eq!(ordinary["plan"]["members"].as_array().unwrap().len(), 4);
+    let view = plan("workspace-plan . --changed libs/facade/core/src/lib.wang --changed libs/facade/core/src/lib.wang", 0);
+    assert_eq!(view["format"], "wang-workspace-affected/1");
+    assert_eq!(view["plan"]["selection"], "affected");
+    assert_eq!(view["plan"]["coverage"], "declared-package-edges");
+    assert_eq!(view["plan"]["may_skip_unlisted"], false);
+    assert_eq!(view["plan"]["changed"], json!(["libs/facade/core/src/lib.wang"]));
+    assert_eq!(view["plan"]["ready_batches"], json!([["libs/facade/core"], ["libs/facade"], ["."]]));
+    assert_eq!(view["plan"]["test_targets"], json!([
+        {"member":"libs/facade/core", "args":["test","--","libs/facade/core"]},
+        {"member":"libs/facade","args":["test","--","libs/facade"]},
+        {"member":".","args":["test","--","."]}
+    ]));
+    let full = plan("workspace-plan . --changed libs/unrelated/wang.toml", 0);
+    assert_eq!(full["plan"]["selection"], "full");
+    assert_eq!(full["plan"]["full_reasons"], json!(["member-configuration-changed"]));
+    assert_eq!(full["plan"]["test_targets"].as_array().unwrap().len(), 4);
+    for (argument, code) in [
+        ("../outside.wang", "E_WORKSPACE_AFFECTED_PATH"),
+        ("libs/facade/core/src/missing.wang", "E_WORKSPACE_AFFECTED_PATH"),
+        ("libs/facade/Core/src/lib.wang", "E_WORKSPACE_AFFECTED_PATH"),
+        ("libs/facade/undeclared/src/lib.wang", "E_WORKSPACE_AFFECTED_OWNER"),
+        ("notes.txt", "E_WORKSPACE_AFFECTED_KIND"),
+    ] {
+        let refused = plan(&format!("workspace-plan . --changed {argument}"), 1);
+        assert_eq!(refused["ok"], false);
+        assert!(refused["plan"].is_null());
+        assert_eq!(refused["diagnostics"][0]["code"], code);
+    }
+    assert!(!scratch.path("wang.lock").exists());
+    assert!(!scratch.path("build").exists());
+    assert!(fs::read_dir(scratch.path("home")).unwrap().next().is_none());
 }

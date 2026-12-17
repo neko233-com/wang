@@ -81,6 +81,15 @@ wang workspace-plan . --profile dev
 
 输出单个 `wang-workspace-plan/1` JSON：`plan.members` 保留依赖键和目标路径，`plan.ready_batches` 把所有先决包放进更早的一批；同一批按路径排序。同一个成员通过两个依赖键引用时，保留两个键，但只计一次先决包。命名 profile 必须在所有成员中存在，各成员独立报告其实际 allow/deny（`allowed_modules: null` 表示清单未限制）；不授予或合并权限。失败退出码为 1，`plan` 为 `null`；循环诊断给出一条确定的带依赖键的闭环。
 
+也可以传入多次 `--changed`，得到一个独立的 `wang-workspace-affected/1` JSON：
+
+```sh
+wang workspace-plan . --changed libs/shared/src/lib.wang --changed apps/demo/src/main.wang
+```
+
+路径是所选工作区内现存的普通文件，使用相对路径和准确大小写。计划按声明的依赖关系，列出变更文件所属的最深成员及其传递依赖方，附带可以由调用方执行的结构化测试参数。命令本身不运行 Git、测试或 hook，不写缓存或锁。工作区或成员配置变化，或存在生命周期 hook 时，会保守地返回全成员计划。文件已删除、路径不明或跨出边界时，命令拒绝给出部分计划，请改跑全量检查。未列出的测试不代表可以安全跳过：计划不分析声明之外的影响。
+
+
 这是根据清单生成的次序，不是依赖版本解析、源码可达性或平台兼容性验证。它不运行测试、钩子或构建，不访问 Git，不写锁或缓存，也不改变旧的 `--all` 顺序。工作区要由调用者信任并保持稳定；这不是文件系统沙箱。
 
 ## 2. 构建生命周期钩子（Wang 脚本）`[implemented]`

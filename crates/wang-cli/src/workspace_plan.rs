@@ -1,9 +1,9 @@
 //! Render a versioned declared-member plan; never dispatch a build.
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use wang_core::project::local_plan::{self, Issue, Plan};
+use wang_core::project::local_plan::{self, Affected, Issue, Plan};
 
 #[derive(Serialize)]
 struct Document {
@@ -21,16 +21,40 @@ fn document(path: &Path, profile: Option<&str>) -> Document {
     Document { format: "wang-workspace-plan/1", ok: plan.is_some(), plan, diagnostics }
 }
 
-pub fn run(path: &Path, profile: Option<&str>) -> i32 {
-    let document = document(path, profile);
-    let out = serde_json::to_vec_pretty(&document)
+#[derive(Serialize)]
+struct AffectedDocument {
+    format: &'static str,
+    ok: bool,
+    plan: Option<Affected>,
+    diagnostics: Vec<Issue>,
+}
+
+fn affected_document(path: &Path, profile: Option<&str>, changed: &[PathBuf]) -> AffectedDocument {
+    let (plan, diagnostics) = match local_plan::affected(path, profile, changed) {
+        Ok(plan) => (Some(plan), Vec::new()),
+        Err(issue) => (None, vec![issue]),
+    };
+    AffectedDocument { format: "wang-workspace-affected/1", ok: plan.is_some(), plan, diagnostics }
+}
+
+pub fn run(path: &Path, profile: Option<&str>, changed: &[PathBuf]) -> i32 {
+    if changed.is_empty() {
+        let ordinary = document(path, profile);
+        return write_document(&ordinary, ordinary.ok);
+    }
+    let affected = affected_document(path, profile, changed);
+    write_document(&affected, affected.ok)
+}
+
+fn write_document(document: &impl Serialize, ok: bool) -> i32 {
+    let out = serde_json::to_vec_pretty(document)
         .map_err(io::Error::other)
         .and_then(|mut bytes| {
             bytes.push(b'\n');
             io::stdout().lock().write_all(&bytes)
         });
     match out {
-        Ok(()) if document.ok => 0,
+        Ok(()) if ok => 0,
         Ok(()) => 1,
         Err(error) => {
             eprintln!("cannot write workspace plan: {error}");
@@ -97,7 +121,8 @@ mod tests {
             }
             let parsed = crate::Cli::try_parse_from(args).unwrap();
             match parsed.command {
-                crate::Command::WorkspacePlan { path, profile } => document(&path, profile.as_deref()),
+                crate::Command::WorkspacePlan { path, profile, changed } if changed.is_empty() =>
+                    document(&path, profile.as_deref()),
                 _ => panic!("workspace-plan must have its own CLI command"),
             }
         }
