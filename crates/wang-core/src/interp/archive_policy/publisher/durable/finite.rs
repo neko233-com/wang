@@ -113,6 +113,10 @@ impl Proof {
     }
 }
 
+pub(super) fn check_release_candidate(app: &CheckedApp) -> bool {
+    Proof::check(app).is_ok()
+}
+
 pub(super) struct StartParts(Vm<BufferHost>, Binding, Proof);
 
 pub(super) struct FiniteApp<'config, F: OwnerFence> {

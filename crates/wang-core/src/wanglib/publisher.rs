@@ -73,6 +73,34 @@ impl<'a> PublisherPolicy<'a> {
     }
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl PublisherPolicy<'_> {
+    pub(crate) fn signed_wire_len(&self, payload_len: usize) -> Option<usize> {
+        if payload_len == 0 || payload_len > MAX_PUBLISHER_PAYLOAD_BYTES { return None; }
+        Some(HEADER_BYTES + self.product.len() + self.channel.len()
+            + self.target.tag().len() + payload_len + SIGNATURE_BYTES)
+    }
+
+    // The only writer of the V1 transcript for deployment. The deployment
+    // producer checks the App before lending this immutable input to a signer.
+    pub(crate) fn signing_transcript(&self, sequence: NonZeroU64, payload: &[u8])
+        -> Result<Vec<u8>, PublisherError>
+    {
+        let len = self.signed_wire_len(payload.len()).ok_or(PublisherError::Size)?;
+        if !payload.starts_with(MAGIC) { return Err(PublisherError::NotOrdinaryArchive); }
+        let fields = [self.product.as_bytes(), self.channel.as_bytes(), self.target.tag().as_bytes()];
+        let mut bytes = Vec::with_capacity(len);
+        bytes.extend_from_slice(DOMAIN);
+        bytes.push(VERSION);
+        bytes.extend(fields.map(|field| field.len() as u8));
+        bytes.extend_from_slice(&sequence.get().to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        for field in fields { bytes.extend_from_slice(field); }
+        bytes.extend_from_slice(payload);
+        Ok(bytes)
+    }
+}
+
 fn valid_label(bytes: &[u8]) -> bool {
     let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     bytes.len() <= LABEL_LIMIT

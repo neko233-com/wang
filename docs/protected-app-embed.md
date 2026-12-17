@@ -6,6 +6,29 @@ resolve the versioned `wang_embed_protected_session_v1` symbol using
 separate, opt-in C boundary. `wang_embed.h`, ordinary engine functions, CLI
 defaults, and native ROLE/ON are unchanged.
 
+## Prepare a finite release before deploying
+
+A Windows x64 MSVC Rust publisher can enable Wang Core's
+`publisher-archives` and call
+`interp::trusted_activation::prepare_finite_app_release` with the exact
+ordinary App archive bytes, a nonzero release sequence, and explicitly
+chosen signed or encrypted protection. Wang checks the consumer's 16 KiB
+wire budget, ordinary App archive, no capabilities, and the identical
+finite entry contract before handing the canonical Ed25519 message to
+your detached signer callback. The signer returns a 64-byte signature;
+Wang independently checks it under the configured public verifier before
+returning any wire. Encrypted mode also requires an externally provisioned
+recipient key and never returns a signed-only artifact on failure. No key
+locations, signing tools, storage, or networks are selected by Wang.
+
+This API returns bytes, not a release or provisioning decision: your
+publisher must authorize each release and retain that exact artifact.
+Use the digest of those exact returned bytes for separately authorized
+bootstrap enrollment. Resealing creates another randomized wire, not a
+substitute for the pinned first package. There is no implicit CLI or
+native executable encryption, and this finite producer cannot prepare
+general game archives.
+
 ## Provision the deployment first
 
 Your client supplies the pinned Ed25519 **public** verifier, exact product

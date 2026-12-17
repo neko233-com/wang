@@ -78,6 +78,92 @@ fn sign(key: &Ed25519KeyPair, sequence: u64, payload: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn finite_release_producer_and_explicit_consumer_agree() {
+    use std::num::NonZeroU64;
+    use wang_core::{
+        interp::trusted_activation::{
+            prepare_finite_app_release, FiniteProtectedSession, FiniteReleaseProtection,
+            PrepareFiniteReleaseError, FINITE_WIRE_LIMIT,
+        },
+        wanglib::publisher::{encrypted::EncryptedPublisherPolicy, PublisherError},
+    };
+
+    let key = Ed25519KeyPair::from_seed_unchecked(&[124; 32]).unwrap();
+    let wrong_key = Ed25519KeyPair::from_seed_unchecked(&[126; 32]).unwrap();
+    let public = key.public_key().as_ref().try_into().unwrap();
+    let policy = || PublisherPolicy::new(public, "test-game", "stable", ArchiveTarget::App).unwrap();
+    let signed = policy();
+    let secret = [121; 32]; // Test-only symmetric credential.
+    let recipient = [122; 16];
+    let encrypted = EncryptedPublisherPolicy::new(&signed, &secret, recipient, 3).unwrap();
+    let encryption = || EncryptedPublisherPolicy::new(&signed, &secret, recipient, 3).unwrap();
+    let signer = |message: &[u8]| Some(key.sign(message).as_ref().try_into().unwrap());
+    let reject_signing = |_: &[u8]| panic!("ineligible input must not reach the signer");
+    let ordinal = |n| NonZeroU64::new(n).unwrap();
+
+    let archive = |source: &str, target| {
+        let program = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        encode_for(&Build::from_checked(program, ".".into(), "test-game", "1"), target).unwrap()
+    };
+    let a_source = "hot var score: int32 = 40; fn main() -> int32 { score += 2; return score; }";
+    let b_source = "hot var score: int32 = 900; fn main() -> int32 { score += 5; return score; }";
+    let a = archive(a_source, "app");
+    let b = archive(b_source, "app");
+    let wrong_target = archive(a_source, "server");
+    let wrong_shape = archive("fn main() -> int32 { return 42; }", "app");
+
+    // A valid verifier for a different target does not authorize App output.
+    let server = PublisherPolicy::new(public, "test-game", "stable", ArchiveTarget::Server).unwrap();
+    assert!(matches!(prepare_finite_app_release(&a, ordinal(1),
+        FiniteReleaseProtection::Signed(&server), reject_signing), Err(PrepareFiniteReleaseError::NotApp)));
+    assert!(matches!(prepare_finite_app_release(&wrong_target, ordinal(1),
+        FiniteReleaseProtection::Signed(&signed), reject_signing), Err(PrepareFiniteReleaseError::Archive(_))));
+    assert!(matches!(prepare_finite_app_release(&wrong_shape, ordinal(1),
+        FiniteReleaseProtection::Signed(&signed), reject_signing), Err(PrepareFiniteReleaseError::Ineligible)));
+    assert!(matches!(prepare_finite_app_release(&[0; FINITE_WIRE_LIMIT], ordinal(1),
+        FiniteReleaseProtection::Encrypted(&encrypted), reject_signing), Err(PrepareFiniteReleaseError::Size)));
+    assert!(matches!(prepare_finite_app_release(&a, ordinal(1),
+        FiniteReleaseProtection::Signed(&signed), |_| None), Err(PrepareFiniteReleaseError::SignerUnavailable)));
+    assert!(matches!(prepare_finite_app_release(&a, ordinal(1),
+        FiniteReleaseProtection::Signed(&signed), |message| Some(wrong_key.sign(message).as_ref().try_into().unwrap())),
+        Err(PrepareFiniteReleaseError::Signature(PublisherError::BadSignature))));
+    assert!(matches!(prepare_finite_app_release(&a, ordinal(1),
+        FiniteReleaseProtection::Encrypted(&encrypted), |message| Some(wrong_key.sign(message).as_ref().try_into().unwrap())),
+        Err(PrepareFiniteReleaseError::Encryption(_))));
+
+    for protected in [false, true] {
+        let mode = || if protected { FiniteReleaseProtection::Encrypted(&encrypted) }
+            else { FiniteReleaseProtection::Signed(&signed) };
+        let first = prepare_finite_app_release(&a, ordinal(41), mode(), signer).unwrap();
+        let next = prepare_finite_app_release(&b, ordinal(42), mode(), signer).unwrap();
+        assert!(first.len() + next.len() < 8 * 1024);
+        let config = || Config {
+            profile: [125; 32],
+            verifier: if protected {
+                Verifier::Encrypted { policy: encryption(), credential_id: [123; 32] }
+            } else { Verifier::Signed(policy()) },
+            max_capabilities: BTreeSet::new(),
+        };
+        let mut service = Provider {
+            binding: config().deployment_binding().unwrap(),
+            slot: AuthoritativeSlot::Fresh { bootstrap_wire_sha256: Sha256::digest(&first).into() },
+            objects: BTreeMap::new(), compares: 0, lost_ack: false,
+            unobservable_after_compare: false, unavailable: false,
+        };
+        {
+            let mut app = FiniteProtectedSession::open(config(), &mut service, Some(&first)).unwrap();
+            assert_eq!(app.run_committed().unwrap(), 42);
+            assert_eq!(app.activate_idle(&next).unwrap(), Activation::Reloaded);
+            assert_eq!(app.run_committed().unwrap(), 47);
+            assert!(matches!(app.activate_idle(&first), Err(Error::ReleaseOrder)));
+        }
+        assert_eq!(service.compares, 2);
+        let mut reopened = FiniteProtectedSession::open(config(), &mut service, None).unwrap();
+        assert_eq!(reopened.run_committed().unwrap(), 905);
+    }
+}
+
+#[test]
 fn sdk_retains_external_borrowed_fence_and_reports_unobservable_commit() {
     let key = Ed25519KeyPair::from_seed_unchecked(&[59; 32]).unwrap();
     let public = key.public_key().as_ref().try_into().unwrap();

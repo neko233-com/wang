@@ -333,6 +333,69 @@ fn trusted_start<'a>(transaction: &mut ProviderLease<'_>, bootstrap: Option<&'a 
 pub const FINITE_WIRE_LIMIT: usize = finite::MAX_WIRE;
 pub const FINITE_RECORD_BYTES: usize = crate::wanglib::publisher::activation_record::RECORD_BYTES;
 
+/// Exact caller-selected protection for a finite App release. The encrypted
+/// policy also includes the signed audience; no other policy can be mixed in.
+pub enum FiniteReleaseProtection<'a> {
+    Signed(&'a PublisherPolicy<'a>),
+    Encrypted(&'a EncryptedPublisherPolicy<'a>),
+}
+
+#[derive(Debug)]
+pub enum PrepareFiniteReleaseError {
+    NotApp,
+    Size,
+    Archive(ProtectedArchiveError),
+    Ineligible,
+    SignerUnavailable,
+    Signature(PublisherError),
+    Encryption(EncryptedPublisherError),
+}
+
+/// Prepare one exact wire accepted by the finite App format. This reads no
+/// credentials, starts no runtime/provider and publishes nothing. The
+/// caller, not the input archive, explicitly supplies the trusted audience,
+/// release sequence and signing service. The callback sees the canonical V1
+/// Ed25519 message only after the archive and its finite entry are checked.
+/// No private signing key crosses this API. A signed-only result is returned
+/// only when requested; an encryption failure never returns plaintext.
+/// Retain an encrypted result as-is for bootstrap pinning; sealer retries
+/// intentionally use fresh OS entropy. Release order/authorization remains
+/// the responsibility of the independently provisioned activation provider.
+pub fn prepare_finite_app_release(
+    archive: &[u8],
+    sequence: std::num::NonZeroU64,
+    protection: FiniteReleaseProtection<'_>,
+    detached_sign: impl FnOnce(&[u8]) -> Option<[u8; 64]>,
+) -> Result<Vec<u8>, PrepareFiniteReleaseError> {
+    use crate::wanglib::publisher::encrypted::{encrypted_wire_len, seal_publisher_snapshot};
+    use PrepareFiniteReleaseError::*;
+    let (signed, encryption) = match protection {
+        FiniteReleaseProtection::Signed(signed) => (signed, None),
+        FiniteReleaseProtection::Encrypted(encrypted) => (encrypted.publisher_policy(), Some(encrypted)),
+    };
+    if !signed.activation_is_app() { return Err(NotApp); }
+    let signed_len = signed.signed_wire_len(archive.len()).ok_or(Size)?;
+    let selected_len = if encryption.is_some() {
+        encrypted_wire_len(signed_len).ok_or(Size)?
+    } else { signed_len };
+    if selected_len > FINITE_WIRE_LIMIT { return Err(Size); }
+    let checked = Protection::check_app_payload(archive, ArchiveTarget::App, sequence.get(),
+        &BTreeSet::new()).map_err(Archive)?;
+    if !finite::check_release_candidate(&checked) { return Err(Ineligible); }
+
+    let mut wire = signed.signing_transcript(sequence, archive).map_err(Signature)?;
+    let signature = detached_sign(&wire).ok_or(SignerUnavailable)?;
+    wire.extend_from_slice(&signature);
+    if let Some(encryption) = encryption {
+        // The sealer independently verifies the detached signature against
+        // the exact preselected public key before acquiring entropy.
+        seal_publisher_snapshot(&wire, encryption).map_err(Encryption)
+    } else {
+        verify_publisher_snapshot(&wire, signed).map_err(Signature)?;
+        Ok(wire)
+    }
+}
+
 /// Opt-in finite App execution for trusted hosts. No VM/host exposure,
 /// workers, callbacks from Wang, durable execution counter, or retained
 /// runtime state across owners. An enrolled open starts a fresh VM of the

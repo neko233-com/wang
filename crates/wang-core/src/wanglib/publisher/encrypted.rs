@@ -34,6 +34,11 @@ const TAG_BYTES: usize = 16;
 pub const MAX_ENCRYPTED_SNAPSHOT_BYTES: usize =
     HEADER_BYTES + MAX_PUBLISHER_SNAPSHOT_BYTES + TAG_BYTES;
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn encrypted_wire_len(signed: usize) -> Option<usize> {
+    (signed <= MAX_PUBLISHER_SNAPSHOT_BYTES).then(|| HEADER_BYTES + signed + TAG_BYTES)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EncryptedPublisherError {
     InvalidPolicy,
@@ -64,6 +69,9 @@ impl<'a> EncryptedPublisherPolicy<'a> {
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(crate) fn activation_is_app(&self) -> bool { self.signed.activation_is_app() }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn publisher_policy(&self) -> &PublisherPolicy<'_> { self.signed }
     pub fn new(
         signed: &'a PublisherPolicy<'a>,
         root_key: &'a [u8; 32],

@@ -85,18 +85,23 @@ impl Protection<'_> {
         &self,
         verified: &VerifiedPublisherSnapshot<'_>,
     ) -> Result<CheckedApp, ProtectedArchiveError> {
+        // Complete ordinary admission while borrowing the verified payload.
+        Self::check_app_payload(verified.payload(), verified.target(), verified.release_sequence(),
+            &self.host_capabilities)
+    }
+
+    // Shared by authenticated consumption and the explicit release producer.
+    // This only checks code and policy; its result is not authentication.
+    fn check_app_payload(
+        payload: &[u8], target: ArchiveTarget, release_sequence: u64,
+        host_capabilities: &BTreeSet<String>,
+    ) -> Result<CheckedApp, ProtectedArchiveError> {
         use ProtectedArchiveError::*;
-        // Decryption lends only its verified scratch payload here. Complete
-        // ordinary admission while it is borrowed; no raw plaintext escapes.
-        if verified.target() != ArchiveTarget::App {
-            return Err(NotAppTarget);
-        }
-        let payload = verified.payload();
-        let package = open_bytes_for_consumer(payload, ArchiveConsumer::Exact(verified.target()))
-            .map_err(Archive)?;
+        if target != ArchiveTarget::App { return Err(NotAppTarget); }
+        let package = open_bytes_for_consumer(payload, ArchiveConsumer::Exact(target)).map_err(Archive)?;
         // The ordinary open has already checked baked permissions; apply the
         // caller's narrower maximum separately, never by replacing the baked policy.
-        let mut ceiling = self.host_capabilities.clone();
+        let mut ceiling = host_capabilities.clone();
         if let Some(baked) = package.runtime_capability_ceiling() {
             ceiling.retain(|module| baked.contains(module));
         }
@@ -111,7 +116,7 @@ impl Protection<'_> {
             program: package.program,
             ceiling,
             image: Sha256::digest(payload).into(),
-            release_sequence: verified.release_sequence(),
+            release_sequence,
         })
     }
 }
