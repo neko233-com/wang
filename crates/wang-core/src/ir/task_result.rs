@@ -75,6 +75,38 @@ pub struct CheckedTypedAwait {
     pub(crate) mode: TypedObservation,
 }
 
+/// One compound lexical terminal, not two pairs sharing an ExprId.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CheckedTaskJoinAll {
+    pub(crate) site: ExprId,
+    pub(crate) uses: [ExprId; 2],
+    pub(crate) launches: [CheckedTypedLaunch; 2],
+}
+
+impl CheckedTaskJoinAll {
+    pub(crate) fn result_type() -> Type {
+        Type::ReadOnlyList(Box::new(TypedTaskKind::Int32.value_type()))
+    }
+
+    pub(crate) fn binds(&self, project: &CheckedProject, expr: &Expr) -> bool {
+        let Some(args) = typed_join_all_operands(expr) else { return false; };
+        self.site == expr.id
+            && project.types.get(expr.id as usize) == Some(&Self::result_type())
+            && matches!(project.resolutions.get(expr.id as usize), Some(Res::None))
+            && args.into_iter().zip(self.uses).all(|(arg, id)| arg.id == id
+                && project.types.get(id as usize) == Some(&TypedTaskKind::Int32.task_type())
+                && matches!(project.resolutions.get(id as usize), Some(Res::None)))
+    }
+}
+
+pub(crate) fn typed_join_all_operands(expr: &Expr) -> Option<[&Expr; 2]> {
+    let ExprKind::Call { callee, args } = &expr.kind else { return None; };
+    let ExprKind::Field { base, name } = &callee.kind else { return None; };
+    let [left, right] = args.as_slice() else { return None; };
+    (name == "JoinAll" && matches!(&base.kind, ExprKind::Ident(ns) if ns == "Task"))
+        .then_some([left, right])
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TypedObservation { Await, JoinResult, CancelAndJoin }
 
@@ -570,6 +602,12 @@ pub(crate) struct CheckedGroupSlot<'p> {
     pub(crate) observe: usize,
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) struct CheckedJoinAll<'p> {
+    pub(crate) row: &'p CheckedTaskJoinAll,
+    pub(crate) originals: [&'p Expr; 3],
+}
+
 // A recoverable scope can choose an original lowered branch while idle.
 // Neither unselected rows nor their authority enter a mandatory queue.
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -607,6 +645,7 @@ pub(crate) enum CheckedRootTasks<'p> {
     Serial(Vec<CheckedTypedHandoff<'p>>),
     Conditional(Vec<CheckedOwnerAction<'p>>),
     Group(Vec<CheckedGroupSlot<'p>>),
+    JoinAll(CheckedJoinAll<'p>),
     Join([CheckedTypedHandoff<'p>; 2]),
     Helper(CheckedTypedHelperCall<'p>),
 }
@@ -617,6 +656,9 @@ impl<'p> CheckedRootTasks<'p> {
     // takes the scheduler owner. No source or backend capability is minted.
     pub(crate) fn ordinary(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
         Self::check_root(project, main)?;
+        if project.typed_task_join_all.is_some() {
+            return Some(Self::JoinAll(Self::join_all(project, main)?));
+        }
         if project.has_typed_helpers() {
             return Some(Self::Helper(CheckedTypedHelperCall::checked(project)?));
         }
@@ -842,10 +884,8 @@ impl<'p> CheckedRootTasks<'p> {
         else { Some(Self::Serial(sites)) }
     }
 
-    // A closed, bounded window. Rebind all launches and waits, including
-    // their *original* checker table rows. A serial prefix, alias or dead
-    // extra statement cannot qualify as a smaller group.
-    fn group(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
+    // Both group terminals have the same cold/global-free source boundary.
+    fn group_body(project: &'p CheckedProject, main: &'p FnDef) -> Option<&'p super::Body> {
         let int = Type::Int(IntTy::I32);
         let [module] = project.modules.as_slice() else { return None; };
         if project.typed_task_join().is_some() || !module.aliases.is_empty()
@@ -854,7 +894,68 @@ impl<'p> CheckedRootTasks<'p> {
             || !main.params.is_empty() || !main.type_params.is_empty()
             || !main.annotations.is_empty() || main.generic_instance.is_some()
         { return None; }
-        let body = executable_body(project, main).ok()??;
+        executable_body(project, main).ok()?
+    }
+
+    fn join_all(project: &'p CheckedProject, main: &'p FnDef) -> Option<CheckedJoinAll<'p>> {
+        if !project.typed_task_group || project.has_typed_helpers() || project.typed_task_pairs().next().is_some() {
+            return None;
+        }
+        let row = project.typed_task_join_all.as_ref()?;
+        let body = Self::group_body(project, main)?;
+        let [a, b, close, suffix] = body.instructions.as_ref() else { return None; };
+        let Statement::Bind { name: left, init: a } = &a.op else { return None; };
+        let Statement::Bind { name: right, init: b } = &b.op else { return None; };
+        let Statement::Bind { name, init } = &close.op else { return None; };
+        let Statement::Return(Some(returned)) = &suffix.op else { return None; };
+        if left == right || name == left || name == right || !row.binds(project, init) { return None; }
+        let uses = typed_join_all_operands(init)?;
+        let mut seen = std::collections::BTreeSet::from([init.id]);
+        for ((expr, binding), (entry, operand)) in
+            [(a, left), (b, right)].into_iter().zip(row.launches.iter().zip(uses))
+        {
+            let (target, capture) = launch_operands(expr)?;
+            let worker = project.functions.get(&entry.worker)?;
+            if !std::ptr::eq(project.typed_task_launch(expr)?, entry)
+                || entry.owner_entry != main.key || entry.result != TypedTaskKind::Int32
+                || worker.module != project.entry || !entry.matches_worker(worker)
+                || !leaf(project, worker, entry.result)
+                || !matches!(&operand.kind, ExprKind::Ident(ticket) if ticket == binding)
+                || !matches!(checked_int32_leaf(project, capture, "", 2, &mut 2)?, Int32LeafValue::Constant(_))
+                || [expr.id, target.id, capture.id, operand.id].into_iter().any(|id| !seen.insert(id))
+            { return None; }
+        }
+        // Only two exact checked projections of this immutable result may
+        // reach the bounded final scalar expression; no escape or coercion.
+        let int = TypedTaskKind::Int32.value_type();
+        if project.types.get(returned.id as usize) != Some(&int) || !seen.insert(returned.id) {
+            return None;
+        }
+        let Res::Compute { op } = project.resolutions.get(returned.id as usize)? else { return None; };
+        if op.integer != Some(Integer::Signed(IntTy::I32)) { return None; }
+        let Inputs::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, lhs, rhs) = op.bind(returned).ok()?
+            else { return None; };
+        let mut projection_mask = 0;
+        for value in [lhs, rhs] {
+            let plan = super::IndexPlan::lower(value, &project.types)?;
+            let ExprKind::Int(ordinal @ (0 | 1)) = &plan.index.kind else { return None; };
+            if project.types.get(value.id as usize) != Some(&int)
+                || project.types.get(plan.base.id as usize) != Some(&CheckedTaskJoinAll::result_type())
+                || !matches!(&plan.base.kind, ExprKind::Ident(local) if local == name)
+                || !matches!(project.resolutions.get(plan.base.id as usize), Some(Res::None))
+                || !matches!(project.resolutions.get(plan.index.id as usize), Some(Res::None))
+                || [value.id, plan.base.id, plan.index.id].into_iter().any(|id| !seen.insert(id))
+            { return None; }
+            projection_mask |= 1 << *ordinal;
+        }
+        (projection_mask == 0b11).then_some(CheckedJoinAll { row, originals: [a, b, init] })
+    }
+
+    // A closed, bounded window. Rebind all launches and waits, including
+    // their *original* checker table rows. A serial prefix, alias or dead
+    // extra statement cannot qualify as a smaller group.
+    fn group(project: &'p CheckedProject, main: &'p FnDef) -> Option<Self> {
+        let body = Self::group_body(project, main)?;
         let (suffix, bindings) = body.instructions.split_last()?;
         let width = bindings.len() / 2;
         if bindings.len() != width * 2 || !(2..=crate::checker::MAX_STOCK_TYPED_GROUP).contains(&width) {

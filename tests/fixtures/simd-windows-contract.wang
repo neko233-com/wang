@@ -1,0 +1,172 @@
+import os;
+import soa;
+import soa_float;
+
+var trace:int32 = 0;
+var failed_data:bytes = b"abcdefghijklmnop";
+
+fn mark(tag:int32, value:int32x4)->int32x4 {
+    trace = trace * 10 + tag;
+    return value;
+}
+
+fn integer_kernel(a:int32x4, b:int32x4)->int32x4 {
+    return Simd.Add(Simd.Mul(a, b), b);
+}
+
+fn float_kernel(a:float32x4, b:float32x4, c:float32x4)->float32x4 {
+    return Simd.AddFloat32Canonical(Simd.MulFloat32Canonical(a, b), c);
+}
+
+fn integer_sum(a:int32x4)->int64 {
+    return Simd.SumWideInt32(a);
+}
+
+fn write_full(data:bytes, start:int32, words:int32x4) {
+    Simd.Store(data, start, words);
+}
+
+fn integer_cases() {
+    let a = Simd.Int32x4(-2147483648, 2147483647, -3, 1073741824);
+    let b = Simd.Int32x4(1, 2, 4, 2);
+    Assert(integer_kernel(a, b) == Simd.Int32x4(-2147483647, 0, -8, -2147483646));
+    Assert(Simd.Sub(Simd.Add(mark(1, a), mark(2, b)), b) == a);
+    AssertEq(trace, 12);
+    AssertEq(Simd.SizeOf(a), 16);
+    AssertEq(Simd.AlignOf(a), 16);
+    AssertEq(Simd.Lane(a, 2), -3);
+    AssertEq(integer_sum(a), 1073741820);
+    let edge = Simd.Int32x4(2147483647, 2147483647, 2147483647, 2147483647);
+    AssertEq(integer_sum(edge), 8589934588);
+
+    let min = Simd.Int32x4(-2147483648, 2, -3, 2);
+    let mask = Simd.LessInt32(a, b);
+    AssertEq(Simd.MaskBits(mask), 5 as uint32);
+    Assert(Simd.SelectInt32(mask, a, b) == min);
+    Assert(Simd.MinInt32(a, b) == min);
+    Assert(Simd.MaxInt32(a, b) == Simd.Int32x4(1, 2147483647, 4, 1073741824));
+    Assert(Simd.ClampInt32(a, b, Simd.Int32x4(0, 1, 0, 4)) == Simd.Int32x4(0, 1, 0, 4));
+    Assert(Simd.PermuteInt32(a, 3, 1, 1, 0) == Simd.Int32x4(1073741824, 2147483647, 2147483647, -2147483648));
+    Assert(Simd.ShiftRightArithmeticInt32(a, 31) == Simd.Int32x4(-1, 0, -1, 0));
+    Assert(Simd.ShiftRightLogicalInt32(a, 31) == Simd.Int32x4(1, 0, 1, 0));
+    Assert(Simd.ShiftLeftInt32(a, 1) == Simd.Int32x4(0, -2, -6, -2147483648));
+
+    let bits = Simd.Int32x4(170, 51, 0, -1);
+    let other = Simd.Int32x4(85, 15, -1, 255);
+    let zero = Simd.Int32x4(0, 0, 0, 0);
+    let ones = Simd.BitNotInt32(zero);
+    Assert(Simd.BitAndInt32(bits, other) == Simd.Int32x4(0, 3, 0, 255));
+    Assert(Simd.BitOrInt32(bits, other) == Simd.Int32x4(255, 63, -1, -1));
+    Assert(Simd.BitXorInt32(bits, other) == Simd.Int32x4(255, 60, -1, -256));
+    Assert(Simd.BitSelectInt32(bits, ones, zero) == bits);
+}
+
+fn float_cases() {
+    let raw = Simd.Int32x4(0x7f812345, -2147483648, 1, 0x3f800001);
+    let a = Simd.Float32x4FromRawBits(raw);
+    let b = Simd.Float32x4FromRawBits(Simd.Int32x4(0x3f800000, 0x3f800000, 0x40000000, 0x3f7fffff));
+    let c = Simd.Float32x4(0.0, -0.0, 0.0, -1.0);
+    // Last lane distinguishes separate multiply/add from FMA.
+    Assert(Simd.Float32x4ToRawBits(float_kernel(a, b, c)) ==
+        Simd.Int32x4(0x7fc00000, -2147483648, 2, 0));
+    let p = Simd.Float32x4FromRawBits(Simd.Int32x4(0x7f800000, 0, -2147483648, 1));
+    let q = Simd.Float32x4FromRawBits(Simd.Int32x4(0x7f800000, 0, -2147483648, 0x40000000));
+    Assert(Simd.Float32x4ToRawBits(Simd.SubFloat32Canonical(p, q)) ==
+        Simd.Int32x4(0x7fc00000, 0, 0, -1073741824));
+    Assert(Simd.Float32x4ToRawBits(Simd.DivFloat32Canonical(p, q)) ==
+        Simd.Int32x4(0x7fc00000, 0x7fc00000, 0x7fc00000, 0));
+    Assert(Simd.Float32x4ToRawBits(a) == raw);
+    Assert(Simd.Float32x4ToRawBits(Simd.PermuteFloat32(a, 1, 0, 0, 3)) ==
+        Simd.Int32x4(-2147483648, 0x7f812345, 0x7f812345, 0x3f800001));
+    let ordered = Simd.LessFloat32(Simd.Float32x4(1.0, -0.0, 3.0, -2.0), Simd.Float32x4(2.0, 0.0, 3.0, -1.0));
+    Assert(ordered == Simd.Int32x4(-1, 0, 0, -1));
+    let picked = Simd.SelectFloat32(Simd.Int32x4(1, 0, -1, 0), a, c);
+    Assert(Simd.Float32x4ToRawBits(picked) == Simd.Int32x4(0x7f812345, -2147483648, 1, -1082130432));
+    let plain = Simd.AddFloat32(Simd.MulFloat32(c, c), c);
+    AssertEq(Simd.LaneFloat32(plain, 3), 0.0);
+}
+
+fn memory_cases() {
+    let words = Simd.Int32x4(0x7f812345, -2147483648, 1, 0x3f800001);
+    let gold:[int32] = [69, 35, 129, 127, 0, 0, 0, 128, 1, 0, 0, 0, 1, 0, 128, 63];
+    let unaligned = Bytes.New(17);
+    write_full(unaligned, 1, words);
+    let snapshot = Simd.LoadFloat32(unaligned, 1);
+    unaligned[1] = 0;
+    Assert(Simd.Float32x4ToRawBits(snapshot) == words);
+    Simd.StoreFloat32(unaligned, 1, snapshot);
+    let aligned = Bytes.New(16);
+    Simd.StoreFloat32(aligned, 0, snapshot);
+    Assert(Simd.Load(aligned, 0) == words);
+    let into_int = Bytes.New(19);
+    let into_float = Bytes.New(19);
+    var count:int32 = 0;
+    while (count < 5) {
+        for i in 0..19 { into_int[i] = 165; into_float[i] = 90; }
+        let chunk_i = Simd.LoadInt32Tail(aligned, 0, count);
+        let chunk_f = Simd.LoadFloat32Tail(unaligned, 1, count);
+        Assert(Simd.Float32x4ToRawBits(chunk_f) == chunk_i);
+        if (count == 0) { Assert(chunk_i == Simd.Int32x4(0, 0, 0, 0)); }
+        if (count == 1) { Assert(chunk_i == Simd.Int32x4(0x7f812345, 0, 0, 0)); }
+        if (count == 2) { Assert(chunk_i == Simd.Int32x4(0x7f812345, -2147483648, 0, 0)); }
+        if (count == 3) { Assert(chunk_i == Simd.Int32x4(0x7f812345, -2147483648, 1, 0)); }
+        if (count == 4) { Assert(chunk_i == words); }
+        Simd.StoreInt32Tail(into_int, 1, count, chunk_i);
+        Simd.StoreFloat32Tail(into_float, 2, count, chunk_f);
+        let size:int32 = count * 4;
+        for i in 0..19 {
+            if (i < 1 || i >= 1 + size) { AssertEq(into_int[i], 165); } else { AssertEq(into_int[i], gold[i - 1]); }
+            if (i < 2 || i >= 2 + size) { AssertEq(into_float[i], 90); } else { AssertEq(into_float[i], gold[i - 2]); }
+        }
+        count += 1;
+    }
+    let empty = Bytes.New(0);
+    let end_zero = Simd.LoadFloat32Tail(aligned, aligned.Len() as int32, 0);
+    Assert(Simd.Float32x4ToRawBits(end_zero) == Simd.LoadInt32Tail(empty, 0, 0));
+    Simd.StoreFloat32Tail(empty, 0, 0, end_zero);
+    AssertEq(empty.Len(), 0);
+}
+
+fn ordered_dot() {
+    // (2^24 + 1) rounds to 2^24 before subtracting 2^24, then +0,+1.
+    let left = soa.float32_column(5);
+    let right = soa.float32_column(5);
+    left.set_bits(0, 0x4b800000);
+    left.set_bits(1, 0x3f800000);
+    left.set_bits(2, 0xcb800000);
+    left.set_bits(3, 0);
+    left.set_bits(4, 0x3f800000);
+    for i in 0..5 { right.set_bits(i as int32, 0x3f800000); }
+    let score = soa_float.dot_bits(left, 0, right, 0, 5);
+    let word:uint32 = match (score) {
+        Result.Ok(bits) => bits,
+        Result.Err(code) => code as uint32,
+    };
+    AssertEq(word, 0x3f800000 as uint32);
+}
+
+fn main() {
+    let args = os.args();
+    if (args.Len() != 0) {
+        let mode = args.Get(0);
+        if (mode == "full-window") {
+            write_full(failed_data, 1, Simd.Int32x4(0, 0, 0, 0));
+        } else if (mode == "tail-window") {
+            Simd.StoreFloat32Tail(failed_data, 5, 3, Simd.Float32x4(1.0, 2.0, 3.0, 4.0));
+        } else if (mode == "ordered-nan") {
+            let nan = Simd.Float32x4FromRawBits(Simd.Int32x4(0x7fc00001, 0, 0, 0));
+            let number = Simd.Float32x4(0.0, 0.0, 0.0, 0.0);
+            let lanes = Simd.LessFloat32(nan, number);
+            AssertEq(Simd.Lane(lanes, 0), 0);
+        } else {
+            Assert(false);
+        }
+        Io.Println("simd failure suffix must not execute");
+        return;
+    }
+    integer_cases();
+    float_cases();
+    memory_cases();
+    ordered_dot();
+    Io.Println("simd windows contract: ok");
+}

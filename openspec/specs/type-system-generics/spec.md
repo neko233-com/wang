@@ -402,7 +402,7 @@ The built-in Wang package soa MUST group rows by column in a contiguous little-e
 
 ### Requirement: Checked binary32 vector byte access
 
-Simd.LoadFloat32 and Simd.StoreFloat32 MUST operate on one unaligned little-endian 16-byte range in bytes. A load MUST return a value copy; a store MUST validate the entire range before mutation. A load directly followed by a store MUST preserve all binary32 words without scalar conversion.
+Simd.LoadFloat32 and Simd.StoreFloat32 MUST operate on one unaligned little-endian 16-byte range in bytes. A load MUST return a value copy; a store MUST validate the entire range before mutation. A load directly followed by a store MUST preserve all binary32 words without scalar conversion. The full-width Load and Store forms for both lane types MUST check the concrete byte buffer before erased coercion and validate the unmodified signed int32 offset before payload access. Ordinary lossless widening to int32 is allowed; an erased operand does not prove the required buffer or offset type.
 
 #### Scenario: Exact lane bits
 

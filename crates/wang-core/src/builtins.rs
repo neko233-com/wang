@@ -2254,12 +2254,12 @@ fn simd_memory(op: SimdOp, memory: SimdMemory, args: &[Value], module: usize, sp
         let end = start.checked_add(width).ok_or_else(bounds)?;
         Ok(start..end)
     };
+    let offset = |value: i64| -> R<i64> {
+        i32::try_from(value).map(i64::from).map_err(|_| bounds())
+    };
     if op.is_tail() {
         const WORD: usize = std::mem::size_of::<u32>();
         let limit = usize::from(SimdOp::TAIL_MAX);
-        let offset = |value: i64| -> R<i64> {
-            i32::try_from(value).map(i64::from).map_err(|_| bounds())
-        };
         let width = |count: i64| -> R<usize> {
             usize::try_from(count).ok().filter(|&count| count <= limit)
                 .map(|count| count * WORD).ok_or_else(bounds)
@@ -2297,9 +2297,9 @@ fn simd_memory(op: SimdOp, memory: SimdMemory, args: &[Value], module: usize, sp
         };
     }
     match (memory.writes, args) {
-        (false, [Value::Bytes(data), Value::Int(offset)]) => {
+        (false, [Value::Bytes(data), Value::Int(offset_value)]) => {
             let data = data.borrow();
-            let bytes = data.get(window(*offset, SimdMemory::WIDTH)?).ok_or_else(bounds)?;
+            let bytes = data.get(window(offset(*offset_value)?, SimdMemory::WIDTH)?).ok_or_else(bounds)?;
             let (chunks, _) = bytes.as_chunks::<4>();
             let words: [u32; 4] = std::array::from_fn(|i| u32::from_le_bytes(chunks[i]));
             Ok(match memory.element {
@@ -2307,7 +2307,7 @@ fn simd_memory(op: SimdOp, memory: SimdMemory, args: &[Value], module: usize, sp
                 SimdElement::Float32 => Value::Float32x4(Float32x4(words.map(f32::from_bits))),
             })
         }
-        (true, [Value::Bytes(data), Value::Int(offset), vector]) => {
+        (true, [Value::Bytes(data), Value::Int(offset_value), vector]) => {
             let words = match (memory.element, vector) {
                 (SimdElement::Int32, Value::Int32x4(v)) => v.0.map(|lane| lane as u32),
                 (SimdElement::Float32, Value::Float32x4(v)) => v.0.map(f32::to_bits),
@@ -2315,7 +2315,7 @@ fn simd_memory(op: SimdOp, memory: SimdMemory, args: &[Value], module: usize, sp
             };
             let mut data = data.borrow_mut();
             // Validate the entire unaligned window before touching the first byte.
-            let bytes = data.get_mut(window(*offset, SimdMemory::WIDTH)?).ok_or_else(bounds)?;
+            let bytes = data.get_mut(window(offset(*offset_value)?, SimdMemory::WIDTH)?).ok_or_else(bounds)?;
             for (dst, word) in bytes.chunks_exact_mut(4).zip(words) {
                 dst.copy_from_slice(&word.to_le_bytes());
             }

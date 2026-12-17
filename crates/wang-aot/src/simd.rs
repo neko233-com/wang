@@ -9,6 +9,8 @@ use wang_core::ir::{
 use wang_core::value::Int32x4;
 
 mod reduction;
+#[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+mod windows_contract;
 
 pub(super) fn check_type(ty: &Type) -> Result<(), String> {
     if !ty.is_simd128() && ty.contains_simd128() {
@@ -400,16 +402,19 @@ impl AotCompiler<'_> {
         let done = builder.create_block();
         let result_ty = if memory.writes { types::I64 } else { vector_type };
         builder.append_block_param(done, result_ty);
-        let missing = builder.ins().icmp_imm_s(IntCC::Equal, data, 0);
-        builder.ins().brif(missing, invalid, &[], inspect, &[]);
+        let has_header = builder.ins().icmp_imm_s(IntCC::NotEqual, data, 0);
+        // Check the unmodified carrier: reducing to i32 first could turn an
+        // unproved input into a different, apparently valid byte offset.
+        let last_offset = builder.ins().iconst(types::I64, i64::from(i32::MAX));
+        let valid_offset = builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, offset, last_offset);
+        let checked_header = builder.ins().band(has_header, valid_offset);
+        builder.ins().brif(checked_header, inspect, &[], invalid, &[]);
 
         builder.switch_to_block(inspect);
         let ptr = builder.ins().load(types::I64, MemFlagsData::new(), data, 0);
         let len = builder.ins().load(types::I64, MemFlagsData::new(), data, 8);
-        let offset32 = builder.ins().ireduce(types::I32, offset);
-        let offset = builder.ins().sextend(types::I64, offset32);
-        // Unsigned comparison rejects negatives. Subtract from len instead of
-        // adding to offset, and guard the subtraction against short buffers.
+        // Subtract from len instead of adding to offset, and guard the
+        // subtraction against short buffers.
         let width = builder.ins().iconst(types::I64, SimdMemory::WIDTH as i64);
         let enough = builder
             .ins()

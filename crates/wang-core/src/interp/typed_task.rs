@@ -1,7 +1,7 @@
 //! Direct lexical pairs or one bounded checked task group. Neither a Wang Value nor a
 //! process-wide handle carries the observer. Worker VMs only get load access.
 use super::*;
-use crate::builtins::typed_result::{has_root_role, Observer, RootThread};
+use crate::builtins::typed_result::{has_root_role, join_all, Observer, RootThread};
 use crate::ir::{CheckedHelperInput, CheckedHelperPlan, CheckedOwnerAction, CheckedRootTasks, CheckedTypedAwait, CheckedTypedHandoff, CheckedTypedLaunch, TypedTaskKind};
 use crate::scheduler::{OwnedScheduler, OwnedTypedText, SchedulerBinding};
 use std::time::{Duration, Instant};
@@ -37,6 +37,7 @@ enum Phase {
     // Slots never leave the entry VM except for a consuming retired wait.
     // On error the root retains every unobserved sibling during close.
     Group { step: usize, slots: Vec<GroupSlot> },
+    JoinAll(JoinAllWindow),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,6 +101,15 @@ struct GroupSlot {
     offer: usize,
     observe: usize,
     observer: Option<Observer>,
+}
+
+struct JoinAllWindow {
+    source: crate::ir::CheckedTaskJoinAll,
+    originals: [usize; 3],
+    root: RootThread,
+    next: usize,
+    slots: [Option<Observer>; 2],
+    hub: Option<Arc<join_all::Hub>>,
 }
 
 #[derive(Clone)]
@@ -226,7 +236,7 @@ impl Grant {
 
     pub(super) fn allows_detached_shape(&self) -> bool {
         !self.program.has_stock_typed_observation()
-            && !matches!(self.phase, Phase::Group { .. }) && !self.serial && self.helper.is_none() && !self.has_stock_payload()
+            && !matches!(self.phase, Phase::Group { .. } | Phase::JoinAll(_)) && !self.serial && self.helper.is_none() && !self.has_stock_payload()
             && !self.sites.as_ref().is_some_and(|sites| sites.alternative.is_some())
     }
 
@@ -266,6 +276,13 @@ impl Grant {
                     offer: slot.offer, observe: slot.observe, observer: None,
                 }).collect();
                 phase = Phase::Group { step: 0, slots };
+                (None, false, None)
+            }
+            CheckedRootTasks::JoinAll(group) => {
+                phase = Phase::JoinAll(JoinAllWindow {
+                    source: group.row.clone(), originals: group.originals.map(|expr| expr as *const Expr as usize),
+                    root: owner, next: 0, slots: [None, None], hub: None,
+                });
                 (None, false, None)
             }
             CheckedRootTasks::Single(site) => (Some(Sites::new(&site, owner)), false, None),
@@ -723,6 +740,94 @@ impl<H: Host> Vm<H> {
         Ok(true)
     }
 
+    fn bind_typed_join_all(
+        &mut self, module: usize, scopes: &mut Vec<HashMap<String, Value>>,
+        name: &str, init: &Expr,
+    ) -> Result<bool, RuntimeError> {
+        let error_at = |span: crate::Span, code: &'static str| RuntimeError::new(module, span,
+            format!("typed Task.JoinAll failed: {code}")).with_code(code);
+        let state = || error_at(init.span, "E_TYPED_TASK_STATE");
+        let program = self.project.clone().ok_or_else(state)?;
+        let grant = self.typed_task.as_ref().ok_or_else(state)?;
+        let Phase::JoinAll(window) = &grant.phase else { return Err(state()); };
+        if !grant.matches(&program) || module != program.entry || self.call_depth != 1
+            || self.publication_phase != PublicationPhase::OneShotMain || !window.root.is_current()
+            || self.in_worker || self.current_task.is_some() || self.cancel_flag.is_some()
+            || !self.ordinary_owner.as_ref().is_some_and(|owner| owner.is_fresh_global_free_entry())
+        {
+            return Err(error_at(init.span, "E_TYPED_TASK_OWNER"));
+        }
+        let entry = program.functions.get(&program.main_key().ok_or_else(state)?).ok_or_else(state)?;
+        let body = executable_body(&program, entry).ok().flatten().ok_or_else(state)?;
+        let next = window.next;
+        let expected = *window.originals.get(next).ok_or_else(state)?;
+        let Statement::Bind { name: local, init: original } =
+            &body.instructions.get(next).ok_or_else(state)?.op else { return Err(state()); };
+        if expected != init as *const Expr as usize || !std::ptr::eq(original, init) || local != name
+            || !program.typed_task_join_all.as_ref().is_some_and(|row| row == &window.source)
+            || !window.slots.iter().enumerate().all(|(i, slot)| slot.is_some() == (i < next))
+            || !grant.owns_scheduler(&self.scheduler) || window.hub.is_some() != (next > 0)
+        { return Err(state()); }
+
+        if let Some(expected_launch) = window.source.launches.get(next) {
+            let root = window.root;
+            let launch = program.typed_task_launch(init).filter(|row| *row == expected_launch).ok_or_else(state)?;
+            let worker = program.functions.get(&launch.worker).ok_or_else(state)?;
+            let (_, capture) = crate::ir::typed_task_launch_operands(init).ok_or_else(state)?;
+            self.require_committed_effect(PublicationEffect::Worker, module, init.span)?;
+            let Value::Int(n) = self.eval(module, scopes, capture)? else { return Err(state()); };
+            let capture = crate::ir::TypedTaskCapture::checked(TypedTaskKind::Int32, n).ok_or_else(state)?;
+            let deny = || error_at(init.span, "E_TYPED_TASK_ADMISSION");
+            let reservation = self.ordinary_owner.as_ref().and_then(|owner| owner.reserve()).ok_or_else(deny)?;
+            if next == 0 {
+                self.scheduler = Some(SchedulerBinding::Owned(OwnedScheduler::new(2, self.fs_grants.clone())));
+            }
+            let queue = self.scheduler.as_ref().ok_or_else(state)?.queue();
+            let grant = self.typed_task.as_mut().ok_or_else(state)?;
+            let Phase::JoinAll(window) = &mut grant.phase else { return Err(state()); };
+            if next != window.next { return Err(state()); }
+            let scheduler = queue.identity();
+            let hub = window.hub.get_or_insert_with(|| Arc::new(join_all::Hub::new(root, scheduler)));
+            grant.serial_scheduler = Some(scheduler);
+            // Exact in-order offers. Failed registration/enqueue gives the
+            // original admission error and never observes an incomplete group.
+            window.slots[next] = Some(queue.submit_typed_join_all(
+                program.clone(), worker.module, worker.name.clone(), capture, root, reservation, hub, next,
+            ).ok_or_else(deny)?);
+            window.next += 1;
+            #[cfg(test)]
+            SCOPED_OFFERS.with(|witness| {
+                if let Some(n) = witness.get() { witness.set(Some(n + 1)); }
+            });
+        } else {
+            if next != 2 || !window.source.binds(&program, init) { return Err(state()); }
+            let scheduler = grant.serial_scheduler.ok_or_else(state)?;
+            let locals = scopes.last_mut().ok_or_else(state)?;
+            if locals.contains_key(name) { return Err(state()); }
+            let hub = window.hub.as_ref().ok_or_else(state)?;
+            if let Err(failure) = hub.wait(scheduler, Duration::from_secs(2)) {
+                let span = failure.ordinal.and_then(|ordinal| body.instructions.get(ordinal))
+                    .and_then(|original| match &original.op {
+                        Statement::Bind { init, .. } => Some(init.span),
+                        _ => None,
+                    }).unwrap_or(init.span);
+                // Preserve the selected original error and leave every
+                // unconsumed observer rooted for the existing error terminal.
+                return Err(error_at(span, failure.code));
+            }
+            let grant = self.typed_task.as_mut().ok_or_else(state)?;
+            let Phase::JoinAll(window) = &mut grant.phase else { return Err(state()); };
+            let [a, b] = &mut window.slots;
+            let a = a.take().ok_or_else(state)?.wait_retired(scheduler, Duration::ZERO)
+                .map_err(|code| error_at(init.span, code))?;
+            let b = b.take().ok_or_else(state)?.wait_retired(scheduler, Duration::ZERO)
+                .map_err(|code| error_at(init.span, code))?;
+            locals.insert(name.to_owned(), Value::list(vec![Value::Int(i64::from(a)), Value::Int(i64::from(b))]));
+            grant.phase = Phase::Consumed;
+        }
+        Ok(true)
+    }
+
     pub(super) fn bind_typed_task(
         &mut self, module: usize, scopes: &mut Vec<HashMap<String, Value>>,
         name: &str, init: &Expr,
@@ -730,6 +835,9 @@ impl<H: Host> Vm<H> {
         let Some(grant) = &self.typed_task else { return Ok(false); };
         if matches!(grant.phase, Phase::Group { .. }) {
             return self.bind_typed_group(module, scopes, name, init);
+        }
+        if matches!(grant.phase, Phase::JoinAll(_)) {
+            return self.bind_typed_join_all(module, scopes, name, init);
         }
         let Some(sites) = &grant.sites else { return Ok(false); };
         let (launch, root_thread) = (sites.launch.site, sites.root);

@@ -907,13 +907,28 @@ impl Scheduler {
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn submit_typed_join_all(
+        self: &Arc<Self>, program: Arc<CheckedProject>, module: usize, name: String,
+        capture: crate::ir::TypedTaskCapture, owner: crate::builtins::typed_result::RootThread,
+        reservation: ordinary_ownership::Reservation,
+        group: &Arc<crate::builtins::typed_result::join_all::Hub>, ordinal: usize,
+    ) -> Option<crate::builtins::typed_result::Observer> {
+        if !matches!(capture, crate::ir::TypedTaskCapture::Int32(_)) { return None; }
+        // Pin this reservation's original scope before it can become a
+        // runnable job. No second packet consumer or worker authority.
+        let watch = group.register(ordinal, owner, self.identity(), reservation.close_signal())?;
+        self.submit_typed_input(program, module, name, TypedInput::Integer(capture), owner,
+            crate::builtins::typed_result::ResultWidth::I32, reservation, Some(watch))
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(crate) fn submit_typed_width(
         self: &Arc<Self>, program: Arc<CheckedProject>, module: usize, name: String,
         capture: crate::ir::TypedTaskCapture, owner: crate::builtins::typed_result::RootThread,
         width: crate::builtins::typed_result::ResultWidth,
         reservation: ordinary_ownership::Reservation,
     ) -> Option<crate::builtins::typed_result::Observer> {
-        self.submit_typed_input(program, module, name, TypedInput::Integer(capture), owner, width, reservation)
+        self.submit_typed_input(program, module, name, TypedInput::Integer(capture), owner, width, reservation, None)
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -923,7 +938,7 @@ impl Scheduler {
         reservation: ordinary_ownership::Reservation,
     ) -> Option<crate::builtins::typed_result::Observer> {
         self.submit_typed_input(program, module, name, TypedInput::Text(capture), owner,
-            crate::builtins::typed_result::ResultWidth::I32, reservation)
+            crate::builtins::typed_result::ResultWidth::I32, reservation, None)
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -944,7 +959,7 @@ impl Scheduler {
         let fields = crate::ir::stock_record_fields(&program, key)?;
         let tag = crate::builtins::typed_result::StockRecordTag { key: Arc::from(key.as_str()), fields };
         self.submit_typed_input(program, module, name, TypedInput::Record(capture, tag), owner,
-            crate::builtins::typed_result::ResultWidth::Record, reservation)
+            crate::builtins::typed_result::ResultWidth::Record, reservation, None)
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -953,6 +968,7 @@ impl Scheduler {
         capture: TypedInput, owner: crate::builtins::typed_result::RootThread,
         width: crate::builtins::typed_result::ResultWidth,
         reservation: ordinary_ownership::Reservation,
+        watch: Option<crate::builtins::typed_result::join_all::Watch>,
     ) -> Option<crate::builtins::typed_result::Observer> {
         if matches!(&capture, TypedInput::Text(_)) {
             let worker = program.functions.get(&format!("m{module}::{name}"))?;
@@ -979,7 +995,7 @@ impl Scheduler {
             TypedInput::Record(_, _) => None,
             _ => crate::builtins::typed_result::reserve_width(owner, self.identity(), width, reservation),
         }?;
-        let retirement = observer.prepare_retirement();
+        let retirement = observer.prepare_retirement_with_group(watch);
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         self.try_enqueue(Work::Ordinary(Job {
             scheduler: self.clone(), program, module, name, args: Vec::new(),

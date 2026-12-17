@@ -471,6 +471,7 @@ pub struct CheckedProject {
     hosted_source_only: bool,
     typed_task_sources: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     pub(crate) typed_task_group: bool,
+    pub(crate) typed_task_join_all: Option<crate::ir::CheckedTaskJoinAll>,
     typed_task_alternatives: Vec<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     typed_task_prior: Vec<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
     typed_helper_rows: std::collections::BTreeMap<String, Vec<typed_tasks::Pair>>,
@@ -525,12 +526,12 @@ impl CheckedProject {
     }
 
     pub fn uses_typed_tasks(&self) -> bool {
-        self.typed_task_sources.is_some() || !self.typed_task_alternatives.is_empty()
-            || !self.typed_helper_rows.is_empty()
+        self.typed_task_sources.is_some() || self.typed_task_join_all.is_some()
+            || !self.typed_task_alternatives.is_empty() || !self.typed_helper_rows.is_empty()
     }
 
     pub(crate) fn has_stock_typed_observation(&self) -> bool {
-        self.typed_task_pairs().any(|(_, wait)| wait.mode.requires_stock())
+        self.typed_task_join_all.is_some() || self.typed_task_pairs().any(|(_, wait)| wait.mode.requires_stock())
     }
 
     pub(crate) fn uses_serial_typed_pair(&self) -> bool { !self.typed_task_prior.is_empty() }
@@ -551,8 +552,9 @@ impl CheckedProject {
     }
 
     pub fn typed_task_launch(&self, expr: &Expr) -> Option<&crate::ir::CheckedTypedLaunch> {
-        self.typed_task_pairs()
-            .map(|(launch, _)| launch).find(|launch| launch.binds(self, expr))
+        self.typed_task_pairs().map(|(launch, _)| launch)
+            .chain(self.typed_task_join_all.iter().flat_map(|group| group.launches.iter()))
+            .find(|launch| launch.binds(self, expr))
     }
 
     pub(crate) fn typed_record_worker(&self) -> Option<&str> { self.typed_record_worker.as_deref() }
@@ -1063,6 +1065,7 @@ enum ExprContext {
     FixedFieldReceiver,
     Float64OperandHint,
     IntegerOperandHint,
+    SimdFullWindowOffset,
     // The enclosing bare unsigned sign chain has already checked its sign.
     UnsignedLiteralTail,
 }
@@ -2169,6 +2172,7 @@ impl Checker {
             hosted_source_only: self.profile == ExecutorProfile::HostedHotPod,
             typed_task_sources: self.typed_tasks.launch.clone().zip(self.typed_tasks.wait.clone()),
             typed_task_group: self.typed_tasks.grouped,
+            typed_task_join_all: self.typed_tasks.join_all.clone(),
             typed_task_alternatives: self.typed_tasks.alternatives.clone(),
             typed_task_prior: self.typed_tasks.prior.clone(),
             typed_helper_rows: self.typed_tasks.closed_helpers.clone(),
@@ -3105,6 +3109,15 @@ impl Checker {
         // passing through resolve_type. Only direct 128-bit slots are supported.
         if !actual.is_simd128() && actual.contains_simd128() {
             self.error(self.current_module, e.span, format!("cannot store SIMD vectors (`int32x4` or `float32x4`) in `{actual}`"));
+            self.set_type(e.id, Type::Error);
+            return Type::Error;
+        }
+        if context == ExprContext::SimdFullWindowOffset
+            && matches!(actual, Type::Any | Type::TypeParam | Type::GenericSlot { .. })
+        {
+            self.error_code(self.current_module, e.span, "E_SIMD_OFFSET", format!(
+                "SIMD byte window requires a concrete int32 offset, found `{actual}`"
+            ));
             self.set_type(e.id, Type::Error);
             return Type::Error;
         }
@@ -5367,19 +5380,20 @@ impl Checker {
                     self.set_res(id, Res::Simd { op });
                     return Some(ret);
                 }
-                let ret = if matches!(op, SimdOp::LoadFloat32 | SimdOp::StoreFloat32)
-                    && args.len() == params.len()
-                {
-                    // An erased generic may pass ordinary expected-type
-                    // coercion, but cannot prove the concrete buffer ABI.
+                let ret = if op.memory().is_some() && args.len() == params.len() {
+                    // The prefix forms returned above. Check the full-window
+                    // buffer before contextual coercion for both lane classes.
                     let actual = self.check_expr(&args[0], None);
                     if actual != Type::Bytes && !actual.is_error() {
                         self.error_code(module, args[0].span, "E_SIMD_BUFFER", format!(
-                            "`{name}` requires a concrete `bytes` buffer, found `{actual}`"
+                            "type mismatch: `{name}` requires a concrete `bytes` buffer, found `{actual}`"
                         ));
                     }
-                    for (arg, ty) in args[1..].iter().zip(&params[1..]) {
-                        self.check_expr(arg, Some(ty));
+                    // Keep ordinary contextual typing and lossless widening
+                    // for signed scalars, not restoration from an erased slot.
+                    self.check_expr_context(&args[1], Some(&params[1]), ExprContext::SimdFullWindowOffset);
+                    if let Some(vector) = args.get(2) {
+                        self.check_expr(vector, Some(&params[2]));
                     }
                     ret
                 } else {

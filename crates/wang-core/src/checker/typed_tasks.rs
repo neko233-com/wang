@@ -19,6 +19,7 @@ pub(super) struct Sites {
     // checker metadata, not Wang values or runtime observers.
     queued: std::collections::VecDeque<(String, CheckedTypedLaunch)>,
     pub(super) grouped: bool,
+    pub(super) join_all: Option<crate::ir::CheckedTaskJoinAll>,
     pub(super) helper: bool,
     helper_nominations: std::collections::BTreeSet<String>,
     pub(super) closed_helpers: std::collections::BTreeMap<String, Vec<Pair>>,
@@ -313,6 +314,7 @@ impl Checker {
             self.check_typed_launch(name, mutable, args, init, span);
             return true;
         }
+        if self.check_typed_join_all_binding(name, mutable, annotation, init, span) { return true; }
         let Some((operand, mode)) = crate::ir::typed_wait_operand(init) else { return false; };
         let stock_observation = mode.requires_stock();
         let ExprKind::Ident(task) = &operand.kind else { return false };
@@ -387,6 +389,54 @@ impl Checker {
         true
     }
 
+    fn check_typed_join_all_binding(
+        &mut self, name: &str, mutable: bool, annotation: Option<&TypeRef>, init: &Expr, span: Span,
+    ) -> bool {
+        let Some([left, right]) = crate::ir::typed_join_all_operands(init) else { return false; };
+        let is_ticket = |expr: &Expr| matches!(&expr.kind, ExprKind::Ident(local)
+            if self.lookup_local(local).is_some_and(|local| matches!(&local.ty, Type::TaskResult(_))));
+        if !is_ticket(left) && !is_ticket(right) { return false; }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let stock = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        let stock = false;
+        let module = self.current_module;
+        let int_kind = TypedTaskKind::Int32;
+        let sites = &self.typed_tasks;
+        let ordered = matches!((&left.kind, &right.kind),
+            (ExprKind::Ident(a), ExprKind::Ident(b)) if a != b
+                && sites.ticket.as_ref() == Some(a)
+                && sites.queued.front().is_some_and(|(name, row)| name == b && row.result == int_kind));
+        if !stock || !sites.in_entry || sites.helper || mutable || self.scopes.len() != 2
+            || !sites.grouped || sites.queued.len() != 1 || !sites.prior.is_empty()
+            || sites.wait.is_some() || sites.join.is_some() || sites.join_all.is_some()
+            || !sites.alternatives.is_empty() || !ordered
+            || !sites.launch.as_ref().is_some_and(|row| row.result == int_kind)
+            || self.is_local("Task") || self.lookup_global(module, "Task").is_some()
+            || self.modules[module].aliases.contains_key("Task")
+        {
+            self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
+                "Task.JoinAll requires the exact two original int32 tickets in launch order in stock main");
+            return true;
+        }
+        let want = crate::ir::CheckedTaskJoinAll::result_type();
+        if annotation.is_some_and(|ty| self.resolve_type(ty, module) != want) {
+            self.error_code(module, span, "E_TYPED_TASK_TYPE", "Task.JoinAll result must be ReadOnlyList<int32>");
+            return true;
+        }
+        let a = self.typed_tasks.launch.take().expect("checked first ticket");
+        let (_, b) = self.typed_tasks.queued.pop_front().expect("checked second ticket");
+        self.typed_tasks.ticket = None;
+        self.typed_tasks.join_all = Some(crate::ir::CheckedTaskJoinAll {
+            site: init.id, uses: [left.id, right.id], launches: [a, b],
+        });
+        self.set_type(left.id, int_kind.task_type());
+        self.set_type(right.id, int_kind.task_type());
+        self.set_type(init.id, want.clone());
+        self.declare(name, want, false, span);
+        true
+    }
+
     fn check_typed_launch(&mut self, name: &str, mutable: bool, args: &[TypeRef], init: &Expr, span: Span) {
         let module = self.current_module;
         if !self.profile.admits_typed_tasks() {
@@ -416,6 +466,7 @@ impl Checker {
             return;
         }
         if !self.typed_tasks.in_entry || (depth != 2 && !in_owner_block) || mutable
+            || self.typed_tasks.join_all.is_some()
             || (serial && (!allow_serial
                 || (!group && (self.typed_tasks.grouped || self.typed_tasks.wait.is_none())) || self.typed_tasks.join.is_some()
                 || self.typed_tasks.ticket.as_deref() == Some(name)
@@ -571,10 +622,11 @@ impl Checker {
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.typed_tasks.grouped {
-            if self.typed_tasks.queued.is_empty() && self.typed_tasks.wait.is_some()
+            if self.typed_tasks.queued.is_empty()
+                && (self.typed_tasks.wait.is_some() || self.typed_tasks.join_all.is_some())
                 && project.main_key().and_then(|key| project.functions.get(&key))
                     .is_some_and(|main| matches!(crate::ir::CheckedRootTasks::ordinary(project, main),
-                        Some(crate::ir::CheckedRootTasks::Group(_))))
+                        Some(crate::ir::CheckedRootTasks::Group(_) | crate::ir::CheckedRootTasks::JoinAll(_))))
             { return Vec::new(); }
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
                 "E_TYPED_TASK_CONTEXT", "expected ordered int32 group observations and a bounded return; group cancellation requires exactly two launches, cancel-and-join of the first, and await of the second")];
@@ -1149,6 +1201,47 @@ mod tests {
                         if sites.len() == count && sites.iter().all(|site| site.handoff.wait().launch == site.handoff.launch().site)));
             }
         }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_join_all_rebinds_one_terminal_to_two_exact_lexical_offers() {
+        let source = r#"
+            async fn worker(n: int32) -> int32 { return n; }
+            fn main() -> int32 {
+                let a: Task<int32> = Task.Launch(worker, 7);
+                let b: Task<int32> = Task.Launch(worker, 9);
+                let all: ReadOnlyList<int32> = Task.JoinAll(a, b);
+                return all[1] - all[0];
+            }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(source.into(), stock).unwrap();
+        let main = &project.functions[&project.main_key().unwrap()];
+        let Some(crate::ir::CheckedRootTasks::JoinAll(group)) = crate::ir::CheckedRootTasks::ordinary(&project, main)
+            else { panic!("missing original two-slot terminal"); };
+        assert_eq!(project.typed_task_pairs().count(), 0, "not two fake waits");
+        assert!(group.row.binds(&project, group.originals[2]));
+        assert!(crate::ir::CheckedRootTasks::deadline(&project, main).is_none());
+
+        for bad in [
+            source.replace("JoinAll(a, b)", "JoinAll(b, a)"),
+            source.replace("JoinAll(a, b)", "JoinAll(a, a)"),
+            source.replace("let all:", "let alias = a; let all:").replace("JoinAll(a, b)", "JoinAll(alias, b)"),
+            source.replace("let all:", "var all:"),
+            source.replace("ReadOnlyList<int32>", "List<int32>"),
+            source.replace("all[1] - all[0]", "all[2] - all[0]"),
+            source.replace("all[1] - all[0]", "all[0] - all[0]"),
+            source.replace("return all", "let later = await b; return all"),
+            source.replace("return all", "all[1] = 7; return all"),
+            source.replace("let all:", "let c: Task<int32> = Task.Launch(worker, 10); let all:"),
+        ] {
+            assert!(checked(bad.clone(), stock).is_err(), "{bad}");
+        }
+        for profile in [ExecutorProfile::Ordinary, ExecutorProfile::FreshSourceTyped,
+            ExecutorProfile::ColdTypedRoot, ExecutorProfile::ColdTypedDeadline, ExecutorProfile::FreestandingWin64Typed,
+            ExecutorProfile::FreestandingWin64StockDeadline]
+        { assert!(checked(source.into(), profile).is_err()); }
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

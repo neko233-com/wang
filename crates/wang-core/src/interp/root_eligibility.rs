@@ -195,6 +195,9 @@ impl<'p> Pass<'p> {
             if self.project.typed_task_await(expression).is_some() {
                 return Ok(());
             }
+            if self.project.typed_task_join_all.as_ref().is_some_and(|row| row.binds(self.project, expression)) {
+                return if self.staged_deadline { Err(Declined::Identity) } else { Ok(()) };
+            }
         }
         let resolution = self.project.resolutions.get(expression.id as usize).ok_or(Declined::Identity)?;
         match &expression.kind {

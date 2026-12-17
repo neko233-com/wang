@@ -417,6 +417,54 @@ mod tests {
 
     #[test]
     #[ignore = "requires empty local runner-owned WANG_TEST_TYPED_SCALAR_ROOT"]
+    fn stock_join_all_returns_ordered_results_or_the_original_peer_failure() {
+        let root = fixture_root();
+        for (name, check) in [("ok", ""), ("peer_failed", "Assert(false);")] {
+            let source = format!(r#"
+                async fn left(n: int32) -> int32 {{ return n; }}
+                async fn right(n: int32) -> int32 {{ {check} return n; }}
+                fn main() -> int32 {{
+                    let a: Task<int32> = Task.Launch(left, 7);
+                    let b: Task<int32> = Task.Launch(right, 9);
+                    let all: ReadOnlyList<int32> = Task.JoinAll(a, b);
+                    return all[1] - all[0];
+                }}
+            "#);
+            assert!(source.len() < 1024);
+            let path = root.join(format!("join_all_{name}.wang"));
+            let mut file = OpenOptions::new().create_new(true).write(true)
+                .share_mode(7).custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(&path).unwrap();
+            file.write_all(source.as_bytes()).unwrap();
+            file.flush().unwrap();
+            let project = Project::discover(&path).unwrap();
+            assert!(build_fresh_cli_source(&project, None).is_err(), "nonstock caller cannot admit group");
+            let stock = build_fresh_cli_run_source(&path, None)
+                .unwrap_or_else(|error| panic!("{:?}", error.into_diagnostics()));
+            drop(file);
+            assert!(fs::read_dir(&root).unwrap().next().is_none(), "owned fixture residue");
+            let witness = RouteWitness::arm();
+            let (actual, offers) = crate::interp::typed_task::with_scoped_offer_witness(|| {
+                Vm::<StdHost>::run_fresh_cli_run_source(stock, Vec::new(), |errors| {
+                    panic!("JoinAll pool should retire: {errors:?}")
+                })
+            });
+            assert_eq!(offers, 2);
+            assert_eq!(witness.count(), 0);
+            match (name, actual) {
+                ("ok", Ok(2)) => {} // Inverted order would return -2.
+                ("peer_failed", Err(FreshCliFailure::Run(errors))) => {
+                    let [primary] = errors.as_slice() else { panic!("expected retirement without debt: {errors:?}"); };
+                    assert_eq!(primary.code.as_deref(), Some("E_TYPED_TASK_FAILED"));
+                    assert_eq!(primary.span.map(|span| span.start),
+                        source.find("Task.Launch(right, 9)").map(|start| start as u32));
+                }
+                (_, other) => panic!("{name}: unexpected JoinAll result {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires empty local runner-owned WANG_TEST_TYPED_SCALAR_ROOT"]
     fn stock_typed_nonadjacent_scalar_frame_rebinds_and_resumes_without_a_vm() {
         let root = fixture_root();
         let sum = "let observed: int32 = await ticket; return carried + observed;";

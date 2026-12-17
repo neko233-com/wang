@@ -5,6 +5,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
+pub(crate) mod join_all;
+
 /// Wang's worker ID distinguishes worker roles, but every untagged
 /// Rust thread starts with ID 1. The checked grant additionally binds
 /// a real thread identity, private to this one execution.
@@ -161,6 +163,7 @@ pub(crate) struct RetirementProducer {
     retirement: Arc<Retirement>,
     width: ResultWidth,
     record: Option<StockRecordTag>,
+    group: Option<join_all::Watch>,
 }
 
 impl RetirementProducer {
@@ -218,11 +221,17 @@ impl RetirementProducer {
                 (Some(TaskOutcome::Cancelled), None) => Ok(RetiredTerminal::Cancelled(exit)),
                 _ => Err("E_TYPED_TASK_STATE"),
             });
+        let notice = self.group.as_ref().map(|_| join_all::Notice::of(&packet));
         let waker = {
             let mut state = self.retirement.state.lock().expect("typed retirement");
             state.packet = Some(packet);
             state.waker.take()
         };
+        if let (Some(group), Some(notice)) = (self.group, notice) {
+            // Publish outside the slot and packet gates. Only a physically
+            // retired, already installed exact packet can wake this owner.
+            group.publish(notice);
+        }
         self.retirement.ready.notify_one();
         if let Some(waker) = waker {
             // Scheduling consumes a wake outside task, ledger and packet
@@ -396,12 +405,17 @@ pub(crate) fn settle_checked_deadline(id: i64, outcome: crate::scheduler::typed_
 impl Observer {
     // Only the normal leaf offer prepares this pair. Deadline keeps its
     // original close and observation protocol.
+    #[cfg(test)]
     pub(crate) fn prepare_retirement(&mut self) -> RetirementProducer {
+        self.prepare_retirement_with_group(None)
+    }
+
+    pub(crate) fn prepare_retirement_with_group(&mut self, group: Option<join_all::Watch>) -> RetirementProducer {
         assert!(self.retirement.is_none(), "typed dispatch is unique");
         let retirement = Arc::new(Retirement::default());
         self.retirement = Some(retirement.clone());
 
-        RetirementProducer { slot: self.slot.clone(), retirement, width: self.width, record: self.record.clone() }
+        RetirementProducer { slot: self.slot.clone(), retirement, width: self.width, record: self.record.clone(), group }
     }
 
     pub(crate) fn subscribe(self, scheduler: u64) -> Result<CompletionSubscription, &'static str> {

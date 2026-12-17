@@ -98,7 +98,7 @@ pub(crate) use task_result::{AuthoredLeafRejection, CheckedOwnerAction, CheckedR
 pub use task_result::leaf as typed_task_leaf;
 pub(crate) use task_result::{
     launch_operands as typed_task_launch_operands, signature as typed_task_signature,
-    typed_wait_operand, TypedObservation, TypedResultShape,
+    typed_join_all_operands, typed_wait_operand, CheckedTaskJoinAll, TypedObservation, TypedResultShape,
 };
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod await_condition;
