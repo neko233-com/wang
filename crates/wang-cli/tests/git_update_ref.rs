@@ -236,6 +236,7 @@ impl Fixture {
         let names: Vec<_> = rows.iter().filter(|r| r.get("git").is_some()).map(|row| {
             assert_eq!(row["git"].as_str(), Some(self.url.as_str()));
             assert_eq!(row["tag"].as_str(), Some("main"));
+            assert_eq!(row["selector"].as_str(), Some("branch"));
             assert_eq!(row["commit"].as_str(), Some(commit));
             row["name"].as_str().unwrap()
         }).collect();
@@ -363,10 +364,10 @@ fn transitive_pins_bind_the_checkout_and_the_published_graph() {
 
     // An otherwise ordinary future package version has a newer lock
     // format. Reject before publication; ordinary reuse still selects B.
-    fs::write(f.origin.join("wang.lock"), b"version = 2\n").unwrap();
+    fs::write(f.origin.join("wang.lock"), b"version = 3\n").unwrap();
     f.git(&f.origin, &["add", "wang.lock"]);
     let c = f.commit(33);
-    f.reject(&aliases, "shared", "unsupported dependency lock version 2");
+    f.reject(&aliases, "shared", "unsupported dependency lock version 3");
     assert!(!third.join("wang.lock").exists() && !fourth.join("wang.lock").exists());
     f.run_graph(&aliases, b"44\n");
     assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), b);

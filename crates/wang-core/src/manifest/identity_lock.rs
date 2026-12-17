@@ -114,11 +114,7 @@ fn resolve_with_mode(
     let pin = lock.git_entry(name, declared)?
         .ok_or_else(|| format!("dependency {name} is not pinned by this wang.lock"))?;
     let reference = dependency.tag.as_deref().or(dependency.branch.as_deref());
-    if pin.tag.as_deref() != reference {
-        return Err(format!(
-            "wang.lock reference does not match dependency {name}"
-        ));
-    }
+    graph::check_reference(name, Some(pin), dependency)?;
     let commit = pin
         .commit
         .as_ref()

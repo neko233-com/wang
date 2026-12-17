@@ -2,7 +2,7 @@
 //! independently maintained declaring package lock are distinct inputs.
 use super::{
     ambiguous_git_pin, ensure_commit, git_head, load_lock, ref_tip, resolve_dependency, update,
-    Dependency, LockFile, LockPackage, Manifest, Project, LOCK_VERSION,
+    Dependency, LockFile, LockPackage, LockSelector, Manifest, Project, LOCK_VERSION,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -48,16 +48,34 @@ pub(super) fn select<'a>(
     Ok(row)
 }
 
-/// Lock v1 stores the selector spelling for both tags and branches. A
-/// different spelling (or pinned default HEAD vs named ref) is stale, even
-/// if the origin, dependency alias or commit happens to be unchanged.
+fn declared_selector(name: &str, dep: &Dependency) -> Result<LockSelector, String> {
+    if dep.tag.as_deref().or(dep.branch.as_deref())
+        .is_some_and(|reference| !super::valid_lock_ref_name(reference)) {
+        return Err(format!("invalid Git reference for dependency {name}"));
+    }
+    match (&dep.tag, &dep.branch) {
+        (Some(_), None) => Ok(LockSelector::Tag),
+        (None, Some(_)) => Ok(LockSelector::Branch),
+        (None, None) => Ok(LockSelector::Head),
+        _ => Err(format!("dependency {name} cannot select both a Git tag and branch")),
+    }
+}
+
+/// Legacy default HEAD is unambiguous; a named v1 pin cannot prove its kind.
 pub(super) fn check_reference(
     name: &str, selected: Option<&LockPackage>, dependency: &Dependency,
 ) -> Result<(), String> {
     let reference = dependency.tag.as_deref().or(dependency.branch.as_deref());
-    if selected.is_some_and(|pin| pin.tag.as_deref() != reference) {
+    let kind = declared_selector(name, dependency)?;
+    if selected.is_some_and(|pin| pin.tag.as_deref() != reference
+        || pin.selector.is_some_and(|selector| selector != kind)) {
         return Err(format!(
             "wang.lock reference does not match dependency {name}; align its declaring lock or explicitly update the application lock"
+        ));
+    }
+    if selected.is_some_and(|pin| pin.selector.is_none() && pin.tag.is_some()) {
+        return Err(format!(
+            "legacy named Git pin for dependency {name} has no selector kind; run wang get --update in the lock-owning package"
         ));
     }
     Ok(())
@@ -107,7 +125,10 @@ impl Selections {
         } else {
             old.or(owner)
         };
-        let source = (mode == Mode::Update)
+        let selector = declared_selector(name, dep)?;
+        // A cached checkout is not proof of which ref was selected.
+        // Resolve the exact remote ref before originating a new lock pin.
+        let source = (mode == Mode::Update || (mode == Mode::Get && required.is_none()))
             .then(|| update::remote_ref(name, dep))
             .transpose()?;
         let path = resolve_dependency(root, dep)?;
@@ -153,7 +174,7 @@ impl Selections {
                 }
                 Some(pin.to_owned())
             } else if mode == Mode::Get {
-                Some(git_head(&path)?)
+                return Err("missing exact input for generated dependency lock".into());
             } else {
                 None
             };
@@ -176,6 +197,7 @@ impl Selections {
             Some(LockPackage {
                 name: name.to_owned(),
                 git: Some(origin.to_owned()),
+                selector: Some(selector),
                 tag: reference.cloned(),
                 commit: Some(commit),
             })
@@ -236,6 +258,7 @@ impl Walk<'_> {
                 self.rows.push(LockPackage {
                     name: name.clone(),
                     git: None,
+                    selector: None,
                     tag: None,
                     commit: None,
                 });

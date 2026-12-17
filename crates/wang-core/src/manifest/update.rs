@@ -1,5 +1,5 @@
 //! Only explicit Git updates advance beyond the current pin.
-use super::{git_head, is_commit_id, Dependency, LockPackage};
+use super::{git_head, is_commit_id, Dependency, LockPackage, LockSelector};
 use std::path::Path;
 use std::process::Command;
 
@@ -29,9 +29,10 @@ pub(super) fn check_tag(
     pin: Option<&LockPackage>,
     commit: &str,
 ) -> Result<(), String> {
-    // Lock v1 uses the same field for branches and tags. When the current
-    // declaration is a tag, a pin with that name must still peel to it.
-    if let Some(old) = pin.filter(|p| dep.tag.is_some() && p.tag == dep.tag) {
+    // Ambiguous legacy pins retain the conservative immutable-tag guard.
+    if let Some(old) = pin.filter(|p| dep.tag.is_some() && p.tag == dep.tag
+        && p.selector != Some(LockSelector::Branch))
+    {
         if old.commit.as_deref() != Some(commit) {
             return Err(format!(
                 "locked Git tag changed for dependency {name}; select a different tag explicitly"

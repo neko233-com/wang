@@ -462,7 +462,8 @@ fn ref_tip(repo: &Path, reference: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-const LOCK_VERSION: u32 = 1;
+const LEGACY_LOCK_VERSION: u32 = 1;
+const LOCK_VERSION: u32 = 2;
 
 fn load_lock(root: &Path) -> Result<Option<LockFile>, String> {
     read_lock(root).map(|lock| lock.map(|(parsed, _)| parsed))
@@ -482,12 +483,13 @@ pub(crate) fn read_lock(root: &Path) -> Result<Option<(LockFile, String)>, Strin
 pub(crate) fn parse_lock(path: &Path, text: &str) -> Result<LockFile, String> {
     let lock: LockFile = toml::from_str(text)
         .map_err(|err| format!("invalid dependency lock {}: {err}", path.display()))?;
-    if lock.version != LOCK_VERSION {
+    if !matches!(lock.version, LEGACY_LOCK_VERSION | LOCK_VERSION) {
         return Err(format!(
-            "unsupported dependency lock version {} in {}; expected {}",
+            "unsupported dependency lock version {} in {}; expected version 1 or {}",
             lock.version, path.display(), LOCK_VERSION,
         ));
     }
+    lock.check_selectors()?;
     Ok(lock)
 }
 
@@ -600,11 +602,33 @@ pub(crate) struct LockFile {
     packages: Vec<LockPackage>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LockSelector {
+    Head,
+    Branch,
+    Tag,
+}
+
+/// Admission for a component path under refs/heads or refs/tags. Reject
+/// revision operators, filesystem traversal and empty/dot ref components
+/// without invoking Git. Explicit remote resolution still uses check-ref-format.
+fn valid_lock_ref_name(name: &str) -> bool {
+    !name.is_empty() && !name.ends_with('.') && !name.contains("..")
+        && !name.contains("@{")
+        && !name.bytes().any(|b| b <= b' ' || b == 0x7f || b"~^:?*[\\".contains(&b))
+        && name.split('/').all(|part| !part.is_empty()
+            && !part.starts_with('.') && !part.ends_with(".lock"))
+}
+
 #[derive(Serialize, Deserialize)]
 struct LockPackage {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     git: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selector: Option<LockSelector>,
+    // Kept on the wire as "tag": the name of either named selector.
     #[serde(skip_serializing_if = "Option::is_none")]
     tag: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -617,6 +641,22 @@ fn ambiguous_git_pin(name: &str) -> String {
 }
 
 impl LockFile {
+    fn check_selectors(&self) -> Result<(), String> {
+        for row in &self.packages {
+            let valid = match (self.version, row.git.is_some(), row.selector) {
+                (LEGACY_LOCK_VERSION, _, None) => true,
+                (LOCK_VERSION, false, None) => row.tag.is_none() && row.commit.is_none(),
+                (LOCK_VERSION, true, Some(LockSelector::Head)) => row.tag.is_none(),
+                (LOCK_VERSION, true, Some(LockSelector::Tag | LockSelector::Branch)) =>
+                    row.tag.as_deref().is_some_and(valid_lock_ref_name),
+                _ => false,
+            };
+            if !valid {
+                return Err(format!("invalid wang.lock selector for dependency {}", row.name));
+            }
+        }
+        Ok(())
+    }
     fn git_entry(&self, name: &str, git: &str) -> Result<Option<&LockPackage>, String> {
         let mut rows = self.packages.iter().filter(|row| {
             row.name == name && row.git.as_deref() == Some(git)
@@ -629,6 +669,7 @@ impl LockFile {
     }
 
     fn encode(&self) -> Result<String, String> {
+        self.check_selectors()?;
         // This format has no parent-package namespace. Do not write a
         // transitive conflict that the very next build would reject.
         let mut keys = HashSet::new();
