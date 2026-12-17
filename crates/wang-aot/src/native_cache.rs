@@ -10,6 +10,8 @@ use wang_core::driver::CheckedNativeSource;
 
 use super::{AotCompiler, MetadataEvidence};
 
+pub(super) mod fragments;
+
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 mod windows;
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -58,6 +60,8 @@ pub(super) trait Store {
     fn image(&self) -> &Key;
     fn load(&self, key: &EntryKey) -> Option<Product>;
     fn save(&self, key: &EntryKey, object: &[u8], metadata: &MetadataEvidence);
+    fn load_leaves(&self, key: &EntryKey) -> fragments::Rows { let _ = key; Default::default() }
+    fn save_leaves(&self, key: &EntryKey, rows: &fragments::Rows) { let _ = (key, rows); }
 }
 
 pub(super) fn store(cache: &NativeObjectCache) -> &dyn Store {
@@ -92,15 +96,28 @@ fn root_scope(root: &Path, entry: &Path) -> Key {
 pub(super) fn key(
     store: &dyn Store, origin: &CheckedNativeSource, compiler: &AotCompiler<'_>,
 ) -> EntryKey {
+    key_with_input(store, origin, compiler, TAG, origin.fingerprint())
+}
+
+pub(super) fn leaf_key(
+    store: &dyn Store, origin: &CheckedNativeSource, compiler: &AotCompiler<'_>,
+) -> EntryKey {
+    key_with_input(store, origin, compiler, b"wang-native-scalar-fixed-rbp-bank-key/1", origin.fragment_context())
+}
+
+fn key_with_input(
+    store: &dyn Store, origin: &CheckedNativeSource, compiler: &AotCompiler<'_>,
+    domain: &[u8], input_digest: &Key,
+) -> EntryKey {
     let mut input = Sha256::new();
     let mut field = |bytes: &[u8]| {
         input.update((bytes.len() as u64).to_le_bytes());
         input.update(bytes);
     };
-    field(TAG);
+    field(domain);
     field(b"native-bin-self-link-without-plugins");
     field(store.image());
-    field(origin.fingerprint());
+    field(input_digest);
     if let Some(plan) = &compiler.root_plan {
         plan.bind_compat_cache(&mut field);
     }
@@ -253,13 +270,17 @@ enum EntryBytes {
 // observed absence, or a complete bounded read from an admitted plain handle,
 // lets placement consider reusing the name.
 fn read_entry_bytes(path: &Path) -> EntryBytes {
+    read_bounded_entry_bytes(path, MAX_PROTECTED)
+}
+
+fn read_bounded_entry_bytes(path: &Path, cap: usize) -> EntryBytes {
     let observed = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return EntryBytes::Missing,
         Err(_) => return EntryBytes::Unavailable,
     };
     let plain_bounded = |meta: &fs::Metadata| {
-        meta.is_file() && !is_reparse(meta) && meta.len() <= MAX_PROTECTED as u64
+        meta.is_file() && !is_reparse(meta) && meta.len() <= cap as u64
     };
     if !plain_bounded(&observed) { return EntryBytes::Unavailable; }
     let Ok(mut file) = open_options(true).read(true).open(path) else {
@@ -368,6 +389,52 @@ impl<P: Protector> Store for FilesystemStore<P> {
         }
         // Keep the lease through selection and final rename.
         drop(lease);
+    }
+
+    fn load_leaves(&self, key: &EntryKey) -> fragments::Rows {
+        let bucket = bucket(&key.scope);
+        (0..WAYS).find_map(|way| {
+            let (_, opened) = self.read_leaf_bank(&leaf_path(&self.directory, bucket, way));
+            opened.and_then(|(found, rows)| (&found == key).then_some(rows))
+        }).unwrap_or_default()
+    }
+
+    fn save_leaves(&self, key: &EntryKey, rows: &fragments::Rows) {
+        let Some(data) = fragments::encode_bank(key, rows) else { return; };
+        let Some(blob) = self.protector.protect(&data) else { return; };
+        if blob.len() > fragments::MAX_BLOB { return; }
+        let bucket = bucket(&key.scope);
+        // Same process lease and finite owned staging slots as the complete
+        // object. Neither primary nor leaf writer waits on cache custody.
+        let Ok(lease) = open_options(false).read(true).write(true).create(true).truncate(false)
+            .open(lease_path(&self.directory, bucket)) else { return; };
+        let Ok(meta) = lease.metadata() else { return; };
+        if !meta.is_file() || meta.len() != 0 || is_reparse(&meta) || lease.try_lock().is_err() {
+            return;
+        }
+        if let Some(way) = choose_way(&key.scope, |way| self.read_leaf_bank(&leaf_path(&self.directory, bucket, way)).0) {
+            let target = leaf_path(&self.directory, bucket, way);
+            let _ = publish(&self.directory, bucket, &target, &blob);
+        }
+    }
+}
+
+fn leaf_path(directory: &Path, bucket: usize, way: usize) -> PathBuf {
+    directory.join(format!("scalar-bank-{bucket}-{way}"))
+}
+
+impl<P: Protector> FilesystemStore<P> {
+    fn read_leaf_bank(&self, path: &Path) -> (Placement, Option<(EntryKey, fragments::Rows)>) {
+        match read_bounded_entry_bytes(path, fragments::MAX_BLOB) {
+            EntryBytes::Missing => (Placement::Recyclable, None),
+            EntryBytes::Unavailable => (Placement::Unavailable, None),
+            EntryBytes::Complete(bytes) => {
+                let opened = self.protector.unprotect(&bytes).and_then(|bytes| fragments::decode_bank(&bytes));
+                let placement = opened.as_ref().map_or(Placement::Recyclable,
+                    |(key, _)| Placement::Authenticated(key.scope));
+                (placement, opened)
+            }
+        }
     }
 }
 

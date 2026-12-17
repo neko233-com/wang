@@ -1691,7 +1691,13 @@ impl<'a> AotCompiler<'a> {
         Ok(())
     }
 
-    fn compile(mut self) -> Result<(Vec<u8>, String, MetadataEvidence), String> {
+    fn compile(self) -> Result<(Vec<u8>, String, MetadataEvidence), String> {
+        self.compile_with_leaf_cache(None)
+    }
+
+    fn compile_with_leaf_cache(
+        mut self, mut leaves: Option<&mut native_cache::fragments::Bank<'_>>,
+    ) -> Result<(Vec<u8>, String, MetadataEvidence), String> {
         if let Some(plan) = &self.root_plan {
             plan.verify(&self)?;
         }
@@ -1730,9 +1736,26 @@ impl<'a> AotCompiler<'a> {
                 builder.seal_all_blocks();
                 builder.finalize(self.module.target_config());
             }
+            let proved = leaves.as_deref_mut().and_then(|bank| {
+                let module = self.program.modules.get(f.module)?;
+                bank.prove(&ctx.func, &f, module)
+            });
+            let cached = proved.and_then(|key| leaves.as_deref()?.previous(&key).cloned())
+                .filter(|_| cranelift_codegen::verify_function(&ctx.func, self.module.isa()).is_ok());
+            if let (Some(key), Some(fragment), Some(bank)) = (proved, cached, leaves.as_deref_mut()) {
+                self.module.define_function_bytes(func_id, u64::from(fragment.alignment), &fragment.code, &[])
+                    .map_err(|e| format!("cannot define cached scalar AOT function {}: {:?}", f.key, e))?;
+                bank.record(key, fragment, true);
+                continue;
+            }
             self.module
                 .define_function(func_id, &mut ctx)
                 .map_err(|e| format!("cannot define AOT function `{}`: {:?}", f.key, e))?;
+            if let (Some(key), Some(bank)) = (proved, leaves.as_deref_mut()) {
+                if let Some(fragment) = native_cache::fragments::Fragment::from_backend(&ctx) {
+                    bank.record(key, fragment, false);
+                }
+            }
         }
         if self.test_mode {
             self.emit_test_main()?;
@@ -7614,11 +7637,22 @@ fn build_bin_impl_symbols(
         .filter(|(source, _)| native_cache::admitted(source, build, &compiler, plugins))
         .map(|(source, store)| (store, native_cache::key(store, source, &compiler)));
     let lookup = entry.as_ref().map(|(store, key)| (*store, key));
+    let leaf_plan = cache.filter(|(source, _)| {
+        // Require the same actual backend/checked root as the complete
+        // object cache. Do not change stock frame/unwind/probe settings.
+        let flags = compiler.module.isa().flags();
+        native_cache::admitted(source, build, &compiler, plugins)
+            && !symbols.enabled() && origin.is_none() && compiler.program.globals.is_empty()
+            && flags.unwind_info() && !flags.preserve_frame_pointers() && !flags.enable_probestack()
+    }).map(|(source, store)| (store, native_cache::leaf_key(store, source, &compiler)));
+    let mut leaf_bank = None;
     let private_labels = symbols.enabled().then(|| std::mem::take(&mut compiler.private_symbols));
     // Names are fixed at declaration. Keep the audit witness only in this
     // invocation, not in the returned product or a cache sidecar.
-    let ((object, thunks, metadata), hit) =
-        native_cache::get_or_codegen(lookup, || compiler.compile()).map_err(AotError::unsupported)?;
+    let ((object, thunks, metadata), hit) = native_cache::get_or_codegen(lookup, || {
+        leaf_bank = leaf_plan.map(|(store, key)| native_cache::fragments::Bank::open(store, key));
+        compiler.compile_with_leaf_cache(leaf_bank.as_mut())
+    }).map_err(AotError::unsupported)?;
     if let Some(labels) = private_labels {
         if hit || !thunks.is_empty() {
             return Err(AotError::unsupported(private_symbols::UNSUPPORTED));
@@ -7628,6 +7662,9 @@ fn build_bin_impl_symbols(
     if timing {
         if hit { eprintln!("[timing] codegen=skipped (native object cache hit)"); }
         else { eprintln!("[timing] codegen={:?}", tb.elapsed()); }
+        if let Some(bank) = &leaf_bank {
+            eprintln!("[timing] scalar-leaf-backend: reused={} compiled={}", bank.reused, bank.compiled);
+        }
     }
     let host = if plugins { host_runtime_path() } else { None };
     let obj_name = if triple.binary_format == BinaryFormat::Coff {
@@ -7677,6 +7714,7 @@ fn build_bin_impl_symbols(
         if let Some((store, key)) = entry.as_ref() {
             store.save(key, &object, &metadata);
         }
+        if let Some(bank) = &leaf_bank { bank.save(); }
     }
     let linked_bytes = fs::metadata(&exe_path)
         .map_err(|e| AotError::config(format!("cannot size linked image: {e}")))?.len();

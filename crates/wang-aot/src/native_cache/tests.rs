@@ -67,11 +67,14 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         for bucket in 0..BUCKETS {
-            for way in 0..WAYS { let _ = fs::remove_file(entry_path(&self.0, bucket, way)); }
+            for way in 0..WAYS {
+                let _ = fs::remove_file(entry_path(&self.0, bucket, way));
+                let _ = fs::remove_file(leaf_path(&self.0, bucket, way));
+            }
             for index in 0..STAGES_PER_BUCKET { let _ = fs::remove_file(stage_path(&self.0, bucket, index)); }
             let _ = fs::remove_file(lease_path(&self.0, bucket));
         }
-        for name in ["wang.toml", "wang.lock", "main.wang", "value.wang", "relink.obj", "relink.exe"] {
+        for name in ["wang.toml", "wang.lock", "main.wang", "value.wang", "tools.wang", "relink.obj", "relink.exe", "relink-uncached.exe"] {
             let _ = fs::remove_file(self.0.join(name));
         }
         for name in ["vendor/wang.toml", "vendor/lib.wang"] {
@@ -661,4 +664,97 @@ fn native_root_cache_own_sharing_refusal_does_not_offer_that_way() {
     drop(held);
     assert_eq!(store.placement(&occupied), Placement::Recyclable, "fully readable invalid data is recyclable");
     assert_eq!(fs::read(&occupied).unwrap(), b"owned test way");
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn scalar_leaf_codegen_reuses_only_unchanged_branch_inside_one_checked_native_root() {
+    let fixture = Fixture::new();
+    fixture.write("wang.toml", "[package]\nname='leaf-bank'\nentry='main.wang'\n");
+    fixture.write("main.wang", r#"
+import "value.wang" as value;
+import "tools.wang" as tools;
+fn main() { Io.Println(value.Dep(3) + tools.Independent(4)); }
+"#);
+    fixture.write("value.wang", "pub fn Dep(x: int64) -> int64 { return x + 5; }");
+    fixture.write("tools.wang", "pub fn Independent(x: int64) -> int64 { return x * 7; }");
+
+    let before = build_native_source(&fixture.0, None).unwrap();
+    let store = fixture.store(57, 37);
+    let compiler = plan(&before, false);
+    assert!(admitted(&before, before.build(), &compiler, false));
+    let whole_before = key(&store, &before, &compiler);
+    let leaves = leaf_key(&store, &before, &compiler);
+    let mut cold = fragments::Bank::open(&store, leaves);
+    let (before_object, _, metadata) = compiler.compile_with_leaf_cache(Some(&mut cold)).unwrap();
+    assert_eq!((cold.compiled, cold.reused), (2, 0));
+    let obj = fixture.0.join("relink.obj");
+    let exe = fixture.0.join("relink.exe");
+    fs::write(&obj, &before_object).unwrap();
+    let image = crate::linker::prepare_ordinary_pe(&before_object, &obj, crate::WindowsSubsystem::Console).unwrap();
+    crate::linker::write_prepared_pe(image, &exe).unwrap();
+    let before_image = fs::read(&exe).unwrap();
+    store.save(&whole_before, &before_object, &metadata);
+    cold.save();
+    drop(cold);
+
+    fixture.write("value.wang", "pub fn Dep(x: int64) -> int64 { return x + 6; }");
+    let after = build_native_source(&fixture.0, None).unwrap();
+    let reader = fixture.store(57, 37);
+    let compiler = plan(&after, false);
+    let whole_after = key(&reader, &after, &compiler);
+    assert_ne!(whole_before, whole_after);
+    assert!(reader.load(&whole_after).is_none());
+    assert_eq!(leaf_key(&reader, &after, &compiler), leaves);
+    let mut warm = fragments::Bank::open(&reader, leaves);
+    let (changed, _, _) = compiler.compile_with_leaf_cache(Some(&mut warm)).unwrap();
+    assert_eq!((warm.compiled, warm.reused), (1, 1));
+    assert_ne!(before_object, changed);
+    let uncached = plan(&after, false).compile().unwrap().0;
+    assert_eq!(changed, uncached, "same input produces identical ordinary COFF");
+    let image = crate::linker::prepare_ordinary_pe(&changed, &obj, crate::WindowsSubsystem::Console).unwrap();
+    crate::linker::write_prepared_pe(image, &exe).unwrap();
+    let changed_image = fs::read(&exe).unwrap();
+    let uncached_exe = fixture.0.join("relink-uncached.exe");
+    let fresh_pe = crate::linker::prepare_ordinary_pe(&uncached, &obj, crate::WindowsSubsystem::Console).unwrap();
+    crate::linker::write_prepared_pe(fresh_pe, &uncached_exe).unwrap();
+    let fresh_image = fs::read(&uncached_exe).unwrap();
+    assert_ne!(before_image, changed_image);
+    assert_eq!(fresh_image, changed_image, "same input produces identical linked PE bytes");
+    fn exception_directory(image: &[u8]) -> Option<(u32, u32, &[u8])> {
+        let pe = object::read::pe::PeFile64::parse(image).unwrap();
+        let dir = pe.data_directory(object::pe::IMAGE_DIRECTORY_ENTRY_EXCEPTION)?;
+        let rva = dir.virtual_address.get(object::LittleEndian);
+        let size = dir.size.get(object::LittleEndian);
+        let rows = dir.data(image, &pe.section_table()).unwrap();
+        Some((rva, size, rows))
+    }
+    assert_eq!(exception_directory(&fresh_image), exception_directory(&changed_image),
+        "linked PE retains exactly the stock exception directory");
+    fs::write(&obj, &changed).unwrap();
+    warm.save();
+    let mut mismatched = leaves;
+    mismatched.exact[0] ^= 1;
+    assert!(reader.load_leaves(&mismatched).is_empty(), "valid bytes are scoped to the exact contextual pin");
+    let mut wrong_frame = reader.load_leaves(&leaves);
+    wrong_frame.values_mut().next().expect("published leaf").code[0] ^= 1;
+    assert!(fragments::encode_bank(&leaves, &wrong_frame).is_none(),
+        "a fragment without the stock RBP envelope cannot be published");
+
+    fixture.write("value.wang", "pub fn Dep(x: string) -> int64 { return 6; }");
+    assert!(build_native_source(&fixture.0, None).is_err(), "an old fragment cannot check a stale import");
+    assert_eq!(fs::read(&obj).unwrap(), changed);
+    assert_eq!(fs::read(&exe).unwrap(), changed_image);
+
+    let bank = (0..WAYS).map(|way| leaf_path(&fixture.0, bucket(&leaves.scope), way))
+        .find(|name| reader.read_leaf_bank(name).1.is_some()).unwrap();
+    let mut corrupt = fs::read(&bank).unwrap();
+    corrupt[0] ^= 1;
+    fs::write(&bank, corrupt).unwrap();
+    assert!(reader.load_leaves(&leaves).is_empty());
+    fixture.write("value.wang", "pub fn Dep(x: int64) -> int64 { return x + 6; }");
+    let checked_again = build_native_source(&fixture.0, None).unwrap();
+    let mut miss = fragments::Bank::open(&reader, leaves);
+    assert_eq!(plan(&checked_again, false).compile_with_leaf_cache(Some(&mut miss)).unwrap().0, changed);
+    assert_eq!((miss.compiled, miss.reused), (2, 0));
 }

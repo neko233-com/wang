@@ -14,6 +14,7 @@ use crate::source::Diagnostic;
 pub struct CheckedNativeSource {
     build: Build,
     fingerprint: [u8; 32],
+    fragment_context: [u8; 32],
 }
 
 impl CheckedNativeSource {
@@ -24,6 +25,12 @@ impl CheckedNativeSource {
     pub fn fingerprint(&self) -> &[u8; 32] {
         &self.fingerprint
     }
+
+    /// Exact selected root/profile/configuration/policy context, not an
+    /// executable identity. The AOT leaf lane must bind its own fresh
+    /// checked module, signature and lowered operation proof.
+    #[doc(hidden)]
+    pub fn fragment_context(&self) -> &[u8; 32] { &self.fragment_context }
 
     /// Native pruning is independent of the checker. The AOT key also binds
     /// the current pruning set, including these caller-supplied exclusions.
@@ -73,8 +80,9 @@ pub fn build_native_source(
         input.bytes(&data);
         input.bytes(config.lock_digest.as_ref().map_or(&[][..], |value| value.as_slice()));
     }
+    let fragment_context = input.0.clone().finalize().into();
     checked_identity(&build.program, &mut input);
-    Ok(CheckedNativeSource { build, fingerprint: input.0.finalize().into() })
+    Ok(CheckedNativeSource { build, fingerprint: input.0.finalize().into(), fragment_context })
 }
 
 /// Uncached filesystem check for the local freestanding MSVC link route.

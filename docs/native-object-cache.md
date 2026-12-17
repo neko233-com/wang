@@ -61,6 +61,54 @@ misses. Bad cache data never authorizes a
 stale build; the existing compiler and link run instead. Occupied stage
 names or a busy lease may skip cache publication without blocking a build.
 
+### Closed signed scalar fragments on a whole-object miss
+
+The same opt-in command can reuse a few small machine-code leaves within
+one checked program when the complete object misses. It still reads and
+checks the whole current graph, lowers each candidate to current Cranelift
+IR, rebuilds the current object and metadata, and links a new PE. Only a
+verified ordinary Win64 Int64 free function with up to two plain parameters
+and a short single block of constants, addition, subtraction, multiplication
+and return is eligible. Candidates must retain the exact stock Win64
+RBP prologue/epilogue and two matching internal frame records. No
+additional frame storage, spills, saved registers, calls, control flow,
+memory, tasks, globals, relocations, trap paths or probes are admitted.
+The ordinary object and PE retain their existing unwind emission policy;
+this does not add unwind metadata or verify OS unwinding. Existing
+project authorization and the complete-object key are unchanged.
+
+Fragment admission binds the exact compiler, selected configuration and
+policy, CPU/ABI, module bytes and canonical current lowered function.
+The compiler-owned bank authenticates the record and payload before
+reusing the already emitted bytes; it is not an import format or a
+sandbox against the same user. Missing, unavailable, malformed or stale
+fragments use the regular backend. The bank shares the existing finite
+writer/stage names; its four small published records add under 100 KiB
+logical data. No other host, target, or non-incremental route uses it.
+
+Under WANG_AOT_TIMING, scalar-leaf-backend reports reused fragments and
+newly compiled fragments retained in this narrow bank. The counts do not
+include ordinary calls/functions ineligible for the bank, do not count
+whole-object hits, and are not per-module semantic caching. The focused
+scalar_leaf_codegen_reuses_only_unchanged_branch_inside_one_checked_native_root
+case exercises dependent versus independent leaves in one actual linked
+graph, compares same-input cached and uncached COFF and linked PE bytes
+(including the existing exception directory), checks a frontend refusal
+leaves the old products, and checks an invalid cache record recompiles
+rather than injecting its bytes.
+
+**Focused Windows x64 evidence.** On Foshan, changing only the dependent
+leaf in the same three-module graph reduced newly compiled eligible leaves
+from 2 to 1 and increased reused leaves from 0 to 1. For the identical
+edited source, the cached and uncached builds produced byte-identical COFF
+and linked PE, including the existing PE exception directory. A damaged
+bank was a miss and recomputed both leaves. The focused fixture completed
+in 1.606 seconds; that is not a speed measurement for the compiler or a
+release benchmark. It exercised actual Cranelift AOT and native linking
+with an isolated authenticated TestIdentity store, not stock CLI execution,
+Windows DPAPI or launching the PE. It does not verify general per-module
+checking or incremental code generation.
+
 ### Tiny A/B verification
 
 Use the focused `native_cache::tests::native_root_cache_reuses_unrelated_coff_after_declared_dependency_edit`
