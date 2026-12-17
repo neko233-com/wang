@@ -51,8 +51,12 @@ pub(super) fn offline_git_command(root: &Path, args: &[&str]) -> Command {
             "core.fsmonitor=false",
             "-c",
             "core.untrackedCache=false",
-        ])
-        .arg("-C")
+        ]);
+    // Identity reads open packed objects too. Use the same per-process
+    // path support as the named cache writer without changing OS settings.
+    #[cfg(windows)]
+    git.args(["-c", "core.longpaths=true"]);
+    git.arg("-C")
         .arg(root)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -466,5 +470,12 @@ mod offline_command_tests {
             assert_eq!(settings.get(OsStr::new(key)).copied(), Some(Some(OsStr::new(value))));
         }
         assert_eq!(command.get_args().next(), Some(OsStr::new("--literal-pathspecs")));
+        #[cfg(windows)]
+        {
+            let before_checkout: Vec<_> =
+                command.get_args().take_while(|arg| *arg != OsStr::new("-C")).collect();
+            assert!(before_checkout.windows(2).any(|pair| pair ==
+                [OsStr::new("-c"), OsStr::new("core.longpaths=true")]));
+        }
     }
 }
