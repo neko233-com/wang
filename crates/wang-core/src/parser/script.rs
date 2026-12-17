@@ -160,6 +160,7 @@ impl Parser {
             is_pub: false,
             is_async: false,
             type_params: Vec::new(),
+            type_bounds: Vec::new(),
             annotations: Vec::new(),
             params,
             ret: Some(named(if mode == ScriptEntry::Echo {

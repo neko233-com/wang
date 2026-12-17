@@ -49,6 +49,8 @@ pub struct FnDecl {
     pub is_pub: bool,
     pub is_async: bool,
     pub type_params: Vec<String>,
+    /// Optional source-written bounds keyed by parameter declaration ordinal.
+    pub type_bounds: Vec<(usize, TypeRef)>,
     pub annotations: Vec<Annotation>,
     pub params: Vec<Param>,
     pub ret: Option<TypeRef>,

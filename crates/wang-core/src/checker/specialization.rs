@@ -13,6 +13,9 @@ const TEMPLATE_STATEMENTS: usize = 128;
 const TEMPLATE_COMPOSITION_HOPS: usize = 16;
 
 pub(super) fn plain_template_slots(decl: &FnDecl) -> Option<&[String]> {
+    if !decl.type_bounds.is_empty() {
+        return Some(&decl.type_params);
+    }
     if !decl.annotations.is_empty() {
         return None;
     }
@@ -510,6 +513,7 @@ impl Checker {
             .chain(self.interfaces.values().flat_map(|i| &i.methods))
             .filter(|f| f.is_specialization_template())
         {
+            if self.nominal_bounds.interface(&f.key).is_some() { continue; }
             let owner = method_owner(f).and_then(|key| self.structs.get(key));
             if let Some(reason) = declaration_problem(f, owner) {
                 failures.push((f.module, f.span, "E_GENERIC_DECL", reason.to_owned()));
@@ -590,6 +594,9 @@ impl Checker {
         args: &[Expr],
         span: Span,
     ) -> Type {
+        if self.nominal_bounds.interface(&template.key).is_some() {
+            return self.specialize_nominal_bound(template, call, args, span);
+        }
         let owner_key = method_owner(template);
         let Some(slots) = self.scalar_specialization.verified.get(&template.key).cloned() else {
             return Type::Error;
@@ -691,10 +698,36 @@ impl Checker {
         let concrete: Vec<_> = inferred.into_iter().take(template.type_params.len())
             .map(|ty| ty.expect("verified type parameter has an input")).collect();
         let result_type = slots.result.resolve(&concrete);
+        let Some(name) = self.enqueue_specialization(template, &slots.params, concrete, &result_type, span) else {
+            return Type::Error;
+        };
+        let (namespace, _) = template.key.rsplit_once("::").expect("checked template key");
+        let key = format!("{namespace}::{name}");
+        let resolution = if let Some(owner) = owner_key {
+            Res::UserMethod { key, owner: owner.to_owned() }
+        } else {
+            direct_resolution(template.module, name)
+        };
+        self.set_res(call, resolution);
+        result_type
+    }
+
+    pub(super) fn enqueue_specialization(
+        &mut self, template: &FnDef, slots: &[Option<usize>], concrete: Vec<Type>,
+        result_type: &Type, span: Span,
+    ) -> Option<String> {
         let mut name = format!("{PREFIX}{}", template.name);
         for ty in &concrete {
             name.push('$');
-            name.push_str(&ty.key());
+            if matches!(ty, Type::Struct(_)) {
+                // The fully qualified key is data, not a namespace separator
+                // in the private instance identifier consumed by both backends.
+                use std::fmt::Write as _;
+                name.push_str("nominal_");
+                for byte in ty.key().bytes() { write!(name, "{byte:02x}").unwrap(); }
+            } else {
+                name.push_str(&ty.key());
+            }
         }
         let (namespace, _) = template.key.rsplit_once("::").expect("checked template key");
         let key = format!("{namespace}::{name}");
@@ -703,7 +736,7 @@ impl Checker {
                 self.error_code(self.current_module, span, "E_GENERIC_BUDGET", format!(
                     "checked scalar generic specialization is limited to {SCALAR_INSTANCE_LIMIT} distinct instances"
                 ));
-                return Type::Error;
+                return None;
             }
             self.scalar_specialization.instances += 1;
             let mut instance = template.clone();
@@ -717,7 +750,7 @@ impl Checker {
                 concrete_types: concrete.clone(),
             });
             instance.statements = Default::default();
-            for ((_, ty), slot) in instance.params.iter_mut().zip(&slots.params) {
+            for ((_, ty), slot) in instance.params.iter_mut().zip(slots) {
                 if let Some(slot) = *slot {
                     *ty = concrete[slot].clone();
                 }
@@ -725,22 +758,17 @@ impl Checker {
             instance.ret = result_type.clone();
             let mut next = self.types.len() as ExprId;
             crate::ast::renumber_block(instance.body.as_mut().expect("checked template body"), &mut next);
+            if !self.rebase_nominal_bound(template, &instance, &concrete, span) { return None; }
             self.types.resize(next as usize, Type::Void);
             self.resolutions.resize(next as usize, Res::None);
             self.functions.insert(key.clone(), instance);
             self.scalar_specialization.pending.push_back(key.clone());
         }
-        let resolution = if let Some(owner) = owner_key {
-            Res::UserMethod { key, owner: owner.to_owned() }
-        } else {
-            direct_resolution(template.module, name)
-        };
-        self.set_res(call, resolution);
-        result_type
+        Some(name)
     }
 }
 
-fn direct_resolution(module: usize, name: String) -> Res {
+pub(super) fn direct_resolution(module: usize, name: String) -> Res {
     Res::Fn {
         module,
         name,

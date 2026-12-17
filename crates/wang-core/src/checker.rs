@@ -19,6 +19,7 @@ mod payload_enum;
 mod patterns;
 mod generic_class;
 mod specialization;
+mod nominal_bound;
 mod sum;
 
 pub use generic_class::is_generic_class_instance_key;
@@ -817,11 +818,32 @@ pub(crate) fn check_with_watch_bodies(
 }
 
 pub(crate) fn check_with_executor_profile(
+    modules: Vec<ModuleUnit>,
+    entry: usize,
+    allowed: Option<&std::collections::BTreeSet<String>>,
+    watch: Option<&mut WatchBodyCheck<'_>>,
+    profile: ExecutorProfile,
+) -> Result<CheckedProject, Vec<Diagnostic>> {
+    check_profile(modules, entry, allowed, watch, profile, false)
+}
+
+/// Exactly the stock filesystem run/build preflights that can later choose
+/// an ordinary output may parse ordinary bounded declarations alongside their
+/// normal proofs. This grants nothing and does not change the executor.
+pub(crate) fn check_with_stock_ordinary_branch(
+    modules: Vec<ModuleUnit>, entry: usize,
+    allowed: Option<&std::collections::BTreeSet<String>>, profile: ExecutorProfile,
+) -> Result<CheckedProject, Vec<Diagnostic>> {
+    check_profile(modules, entry, allowed, None, profile, true)
+}
+
+fn check_profile(
     mut modules: Vec<ModuleUnit>,
     entry: usize,
     allowed: Option<&std::collections::BTreeSet<String>>,
     mut watch: Option<&mut WatchBodyCheck<'_>>,
     profile: ExecutorProfile,
+    stock_ordinary_branch: bool,
 ) -> Result<CheckedProject, Vec<Diagnostic>> {
     debug_assert!(watch.is_none() || profile == ExecutorProfile::Ordinary);
     let mut next_id: ExprId = 0;
@@ -836,6 +858,7 @@ pub(crate) fn check_with_executor_profile(
     let payload_non_file_modules = payload_enum::non_file_modules(&modules);
     let mut checker = Checker {
         profile,
+        ordinary_nominal_bounds: profile == ExecutorProfile::Ordinary || stock_ordinary_branch,
         typed_tasks: Default::default(),
         modules,
         entry,
@@ -878,6 +901,7 @@ pub(crate) fn check_with_executor_profile(
         async_views: Default::default(),
         generic_params: std::collections::HashSet::new(),
         scalar_specialization: Default::default(),
+        nominal_bounds: Default::default(),
         class_specialization: Default::default(),
         checking_channel_payload: false,
         allowed: allowed.cloned(),
@@ -1050,6 +1074,9 @@ pub(crate) fn check_with_executor_profile(
     diagnostics.extend(window::check_consumers(&project));
     diagnostics.extend(initialization::check(&project));
     if diagnostics.is_empty() {
+        if let Some(error) = checker.nominal_bound_typed_mix(&project) {
+            return Err(vec![error]);
+        }
         project.dense_lists = crate::ir::collect_dense_lists(&project);
         Ok(project)
     } else {
@@ -1072,6 +1099,7 @@ enum ExprContext {
 
 struct Checker {
     profile: ExecutorProfile,
+    ordinary_nominal_bounds: bool,
     typed_tasks: typed_tasks::Sites,
     modules: Vec<ModuleUnit>,
     entry: usize,
@@ -1115,6 +1143,7 @@ struct Checker {
     async_views: async_view::Boundary,
     generic_params: std::collections::HashSet<String>,
     scalar_specialization: specialization::ScalarSpecialization,
+    nominal_bounds: nominal_bound::NominalBounds,
     class_specialization: generic_class::ClassSpecialization,
     checking_channel_payload: bool,
 }
@@ -1311,6 +1340,11 @@ impl Checker {
                 continue;
             }
             self.reject_explicit_params(module, &method.params, "interface signatures");
+            if !method.type_bounds.is_empty() {
+                self.error_code(module, method.span, "E_GENERIC_BOUND_DECL",
+                    "interface methods cannot declare generic bounds");
+                continue;
+            }
             if !method.type_params.is_empty() {
                 self.error_code(
                     module, method.span, "E_INTERFACE_GENERIC_UNSUPPORTED",
@@ -1443,6 +1477,13 @@ impl Checker {
     }
 
     fn register_struct(&mut self, module: usize, decl: StructDecl) {
+        // Reject the new syntax before the generic-class declaration can
+        // remain an unmaterialized template and skip method registration.
+        if let Some(method) = decl.methods.iter().find(|method| !method.type_bounds.is_empty()) {
+            self.error_code(module, method.span, "E_GENERIC_BOUND_DECL",
+                "generic bounds are supported only on ordinary free functions");
+            return;
+        }
         let key = format!("m{}::{}", module, decl.name);
         if decl.is_value {
             if !(1..=4).contains(&decl.fields.len()) {
@@ -1791,6 +1832,9 @@ impl Checker {
             .map(|t| self.resolve_free_signature_type(t, module, slot_scope))
             .unwrap_or(Type::Void);
         self.generic_params.clear();
+        if !decl.type_bounds.is_empty() && !self.declare_nominal_bound(module, &key, &decl, &params, &ret) {
+            return;
+        }
         self.async_views.note(&key, &decl);
         let is_extern = decl.body.is_none();
         let take_params: std::sync::Arc<[usize]> = decl.params.iter().enumerate()
@@ -2009,7 +2053,12 @@ impl Checker {
         let start = watch.as_ref().map(|_| std::time::Instant::now());
         let mut entries: Vec<_> = self.functions.values()
             .filter(|f| f.generic_instance.is_none()).cloned().collect();
-        entries.sort_by(|a, b| a.key.cmp(&b.key));
+        // Prove bounded declarations symbolically before any direct caller
+        // can request an instance, even if those declarations are never called.
+        entries.sort_by(|a, b| {
+            let ordinary = |f: &FnDef| self.nominal_bounds.interface(&f.key).is_none();
+            (ordinary(a), &a.key).cmp(&(ordinary(b), &b.key))
+        });
         for f in &entries {
             self.check_function_body(f, watch.as_deref_mut());
         }
@@ -2026,12 +2075,15 @@ impl Checker {
 
     fn check_function_body(&mut self, f: &FnDef, mut watch: Option<&mut WatchBodyCheck<'_>>) {
         let is_template = f.is_specialization_template();
-        if f.body.is_none() || (is_template && !self.scalar_specialization.is_verified(&f.key)) {
+        let nominal_bound = self.nominal_bounds.interface(&f.key).map(str::to_owned);
+        if f.body.is_none() || (is_template && nominal_bound.is_none()
+            && !self.scalar_specialization.is_verified(&f.key)) {
             return;
         }
-        if is_template {
+        if is_template && nominal_bound.is_none() {
             self.scalar_specialization.enter_template_body(&f.key);
         }
+        let prior_errors = self.diagnostics.len();
         self.current_module = f.module;
         self.current_ret = f.ret.clone();
         self.generic_params = f.type_params.iter().cloned().collect();
@@ -2057,7 +2109,12 @@ impl Checker {
             }
         }
         for (name, ty) in &f.params {
-            self.declare(name, ty.clone(), false, f.span);
+            let body_ty = match (&nominal_bound, ty) {
+                (Some(interface), Type::GenericSlot { declaration, ordinal: 0 }) if *declaration == f.key =>
+                    Type::Struct(interface.clone()),
+                _ => ty.clone(),
+            };
+            self.declare(name, body_ty, false, f.span);
         }
         let body = f.body.as_ref().unwrap();
         // A watch body replay does not carry the private helper's affine
@@ -2089,6 +2146,9 @@ impl Checker {
         }
         if let Some(outer) = typed_outer {
             self.finish_typed_helper_body(f, outer);
+        }
+        if nominal_bound.is_some() {
+            self.prove_nominal_bound(f, prior_errors);
         }
         self.scopes.clear();
         self.scalar_specialization.leave_template_body();
@@ -4339,6 +4399,9 @@ impl Checker {
             let base_ty = self.check_expr(base, None);
             if base_ty.is_error() {
                 return Type::Error;
+            }
+            if let Some(result) = self.check_nominal_bound_call(call, &base_ty, name, args, callee.span) {
+                return result;
             }
             if let Type::Struct(key) = &base_ty {
                 let method_key = format!("{}::{}", key, name);

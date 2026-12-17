@@ -1,0 +1,16 @@
+import "rules.wang" as rules;
+import "other.wang" as other;
+
+fn Score<T: rules.ICounter>(actor: T, extra: int32, boost: bool) -> int32 {
+    let base = actor.Read(extra);
+    if (boost) { return base + actor.Read(1); }
+    return base;
+}
+
+fn main() {
+    let first = new rules.Actor { bias: 10 };
+    let second = new other.Actor { bias: 20 };
+    Io.Println(Score(first, 5, true));
+    Io.Println(Score(second, 5, false));
+    Io.Println(Score(first, 2, false));
+}

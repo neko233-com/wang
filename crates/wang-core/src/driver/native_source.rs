@@ -3,7 +3,7 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use super::{check_loaded, check_loaded_with_executor, Build};
+use super::{check_loaded, check_loaded_with_stock_ordinary_branch, Build};
 use crate::checker::{CheckedProject, ExecutorProfile};
 use crate::loader;
 use crate::manifest::{ModulePolicy, Project};
@@ -115,7 +115,7 @@ pub fn build_freestanding_win64_source(
         ExecutorProfile::Ordinary
     };
     let loaded = loader::load(&project, profile)?;
-    let build = check_loaded_with_executor(&project, profile, loaded, executor)?;
+    let build = check_loaded_with_stock_ordinary_branch(&project, profile, loaded, executor)?;
     Ok(FreestandingWin64Source { build })
 }
 

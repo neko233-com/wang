@@ -1,0 +1,5 @@
+pub interface ICounter { fn Read(extra: int32) -> int32; }
+pub class Actor implements ICounter {
+    readonly bias: int32;
+    fn Read(extra: int32) -> int32 { return self.bias + extra; }
+}

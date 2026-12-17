@@ -9238,6 +9238,39 @@ mod tests {
     }
 
     #[test]
+    fn concrete_nominal_bound_uses_private_class_handle_signatures() {
+        use cranelift_object::object::{self, Object, ObjectSymbol, SymbolScope};
+        let program = wang_core::driver::build_sources("main.wang", &[
+            ("main.wang".into(), include_str!("../../../tests/fixtures/nominal-bounded-generics/main.wang").into()),
+            ("rules.wang".into(), include_str!("../../../tests/fixtures/nominal-bounded-generics/rules.wang").into()),
+            ("other.wang".into(), include_str!("../../../tests/fixtures/nominal-bounded-generics/other.wang").into()),
+        ]).unwrap();
+        let build = Build::from_checked(program, std::path::PathBuf::from("."), "bounded", "0.1.0");
+        let compiler = AotCompiler::new(&build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false).unwrap();
+        let functions: Vec<_> = compiler.program.functions.values()
+            .filter(|f| f.generic_instance.is_some()).collect();
+        assert_eq!(functions.len(), 2);
+        let mut symbols = Vec::new();
+        for f in functions {
+            assert!(matches!(f.params[0].1, Type::Struct(_)));
+            let origin = f.generic_instance.as_ref().unwrap();
+            assert!(!compiler.funcs.contains_key(&origin.template));
+            let (id, sig) = &compiler.funcs[&f.key];
+            assert_eq!(sig.params.iter().map(|p| p.value_type).collect::<Vec<_>>(),
+                [types::I64, types::I64, types::I8]);
+            assert_eq!(sig.returns[0].value_type, types::I64);
+            assert_eq!(compiler.module.declarations().get_function_decl(*id).linkage, Linkage::Local);
+            symbols.push(symbol_for(&f.key));
+        }
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let object = object::File::parse(bytes.as_slice()).unwrap();
+        for symbol in symbols {
+            let emitted = object.symbols().find(|entry| entry.name().ok() == Some(symbol.as_str())).unwrap();
+            assert!(emitted.is_definition() && emitted.scope() == SymbolScope::Compilation);
+        }
+    }
+
+    #[test]
     fn concrete_scalar_generic_instances_for_methods_use_checked_receiver_abi() {
         let build = in_memory_build(r#"
             class Choice {

@@ -197,7 +197,7 @@ fn check_fresh_cli_source(
     };
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
     let _ = stock_run;
-    let build = check_loaded_with_executor(project, profile, loaded, executor)?;
+    let build = check_loaded_with_stock_ordinary_branch(project, profile, loaded, executor)?;
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     let deadline = executor == checker::ExecutorProfile::FreshSourceTypedDeadline
         && checked_deadline_entry(&build.program);
@@ -306,15 +306,31 @@ pub(crate) fn check_loaded(
 }
 
 fn check_loaded_with_executor(
-    project: &Project,
-    profile: Option<&str>,
-    mut loaded: loader::LoadedProject,
+    project: &Project, profile: Option<&str>, loaded: loader::LoadedProject,
     executor: checker::ExecutorProfile,
 ) -> Result<Build, Vec<Diagnostic>> {
+    check_loaded_with_stock_branch(project, profile, loaded, executor, false)
+}
+
+fn check_loaded_with_stock_ordinary_branch(
+    project: &Project, profile: Option<&str>, loaded: loader::LoadedProject,
+    executor: checker::ExecutorProfile,
+) -> Result<Build, Vec<Diagnostic>> {
+    check_loaded_with_stock_branch(project, profile, loaded, executor, true)
+}
+
+fn check_loaded_with_stock_branch(
+    project: &Project, profile: Option<&str>, mut loaded: loader::LoadedProject,
+    executor: checker::ExecutorProfile, stock_ordinary_branch: bool,
+) -> Result<Build, Vec<Diagnostic>> {
     let policy = BuildPolicy::for_project(project, profile);
-    let program = checker::check_with_executor_profile(
-        std::mem::take(&mut loaded.modules), loaded.entry, policy.allowed.as_ref(), None, executor,
-    )?;
+    let modules = std::mem::take(&mut loaded.modules);
+    let allowed = policy.allowed.as_ref();
+    let program = if stock_ordinary_branch {
+        checker::check_with_stock_ordinary_branch(modules, loaded.entry, allowed, executor)?
+    } else {
+        checker::check_with_executor_profile(modules, loaded.entry, allowed, None, executor)?
+    };
     Ok(build_from_loaded(project, loaded, Arc::new(program), policy))
 }
 
@@ -518,7 +534,7 @@ pub(crate) fn build_typed_cold_pack_source(
     let one_import_free_source = loaded.modules.len() == 1 && loaded.modules.first().is_some_and(|module| {
         !module.ast.items.iter().any(|item| matches!(item, Item::Import(_)))
     });
-    let build = check_loaded_with_executor(project, profile, loaded, cold_typed_executor(true))?;
+    let build = check_loaded_with_stock_ordinary_branch(project, profile, loaded, cold_typed_executor(true))?;
     if build.program.uses_typed_tasks() {
         if !one_import_free_source || !build.program.globals.is_empty() {
             return Err(cold_typed_error("E_ARCHIVE_TYPED_SOURCE", "typed cold roots require one import-free global-free source"));

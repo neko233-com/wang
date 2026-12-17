@@ -488,11 +488,15 @@ impl Parser {
     fn parse_fn_signature(&mut self, start: Span) -> FnDecl {
         let (name, _) = self.expect_ident("function name");
         let mut type_params = Vec::new();
+        let mut type_bounds = Vec::new();
         if self.eat(&TokenKind::Lt).is_some() {
             loop {
                 let (param, span) = self.expect_ident("type parameter");
                 if type_params.iter().any(|existing| existing == &param) {
                     self.error(span, format!("duplicate type parameter `{}`", param));
+                }
+                if self.eat(&TokenKind::Colon).is_some() {
+                    type_bounds.push((type_params.len(), self.parse_type()));
                 }
                 type_params.push(param);
                 if self.eat(&TokenKind::Comma).is_none() {
@@ -545,6 +549,7 @@ impl Parser {
             is_pub: false,
             is_async: false,
             type_params,
+            type_bounds,
             annotations: Vec::new(),
             params,
             ret,
