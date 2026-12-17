@@ -127,7 +127,9 @@ impl Checker {
             if prefix.is_empty() {
                 calls.push(result);
             } else {
-                if !(2..=MAX_STOCK_HELPER_CALLS).contains(&prefix.len()) { return; }
+                // The lowered plan independently bounds complete root pairs
+                // and calls. Nomination just scans that plausible prefix.
+                if prefix.len() > 2 * MAX_STOCK_TYPED_PAIRS + MAX_STOCK_HELPER_CALLS { return; }
                 for stmt in prefix {
                     let Stmt::Let { init, mutable: false, .. } = stmt else { return; };
                     calls.push(init);
@@ -135,6 +137,9 @@ impl Checker {
             }
             let mut nominated = std::collections::BTreeSet::new();
             for call in calls {
+                if crate::ir::typed_task_launch_operands(call).is_some()
+                    || crate::ir::typed_wait_operand(call).is_some()
+                { continue; }
                 let ExprKind::Call { callee, args } = &call.kind else { return; };
                 let ExprKind::Ident(name) = &callee.kind else { return; };
                 let [arg] = args.as_slice() else { return; };
@@ -1422,6 +1427,48 @@ mod tests {
                 .replace("Task.Launch(worker, i)", "Task.Launch(worker, i as int32)"),
             src.replace("let final: Task<int32> = Task.Launch(worker, sum);", "")
                 .replace("let r = Task.JoinResult(final);", "let r: Result<int32, int32> = Result.Ok(sum);"),
+        ] { assert!(checked(bad.clone(), profile).is_err(), "unexpectedly accepted: {bad}"); }
+        for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
+            ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
+        { assert!(checked(src.into(), profile).is_err()); }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn stock_root_and_private_helper_share_one_closed_action_stream() {
+        let src = r#"
+            async fn inc(n: int32) -> int32 { return n + 1; }
+            async fn reject(n: int32) -> int32 { Assert(false); return n; }
+            fn decorate(n: int32) -> int32 {
+                let task: Task<int32> = Task.Launch(reject, n);
+                let observed = Task.JoinResult(task);
+                return match (observed) { Result.Ok(v) => v, Result.Err(e) => n + e };
+            }
+            fn main() -> int32 {
+                let first: Task<int32> = Task.Launch(inc, 7);
+                let seed = await first;
+                let middle = decorate(seed);
+                let last: Task<int32> = Task.Launch(inc, middle);
+                let value = await last;
+                return value;
+            }
+        "#;
+        let profile = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(src.into(), profile).unwrap();
+        let proof = crate::ir::CheckedTypedHelperCall::checked(&project).unwrap();
+        use crate::ir::CheckedOwnerAction::{Call, Pair};
+        let [Pair(first), Call(0), Pair(last)] = proof.entry.as_slice() else { panic!("exact mixed root order"); };
+        assert_eq!(proof.calls[0].input, crate::ir::CheckedHelperInput::RootRetired(first.wait().site));
+        assert!(matches!(&last.capture().kind, ExprKind::Ident(name) if name == "middle"));
+        let main = &project.functions[&project.main_key().unwrap()];
+        assert!(crate::ir::CheckedRootTasks::deadline(&project, main).is_none());
+        for bad in [
+            src.replace("let middle = decorate(seed);", "let alias = seed; let middle = decorate(alias);"),
+            src.replace("let seed = await first;", "var seed = await first;"),
+            src.replace("let seed = await first;", "").replace("decorate(seed)", "decorate(8)"),
+            src.replace("let value = await last;", "").replace("return value;", "return middle;"),
+            src.replace("decorate(seed)", "decorate(seed + 1)"),
+            src.replace("let middle = decorate(seed);", "if (true) { Assert(true); } let middle = decorate(seed);"),
         ] { assert!(checked(bad.clone(), profile).is_err(), "unexpectedly accepted: {bad}"); }
         for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
             ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]

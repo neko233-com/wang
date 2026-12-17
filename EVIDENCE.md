@@ -12,8 +12,11 @@
 |---|---|
 | [`bd20b96b`](https://github.com/neko233-com/wang/commit/bd20b96bc5a4c2eb81a6c4bbcce4ab1b0533812e) / `19f245ab88a95850367ea0e86269020b597015c7` | Windows x64 本机跨修复轮次累计 116 个不同的定向用例通过，并保留修复前的失败记录；两个行为样本各在 VM 与真实独立 Win64 PE 对拍。Windows 长路径 Git 缓存的完整定向组通过。不是在最终提交上重跑全部 116 项。 |
 | [`cb8b113f`](https://github.com/neko233-com/wang/commit/cb8b113f48c7f7e740f6b86c7413bce496451ffc) / `dbd5389098c9bbdd39e4643a9a640fedc4a6de61` | 该精确树的 18 项受影响范围检查通过：1 项真实 stock 执行、7 项 Core、6 项解析器、4 项 AOT。核对了测试进程退出与临时产物清理。 |
+| [`28cef9bc`](https://github.com/neko233-com/wang/commit/28cef9bc8c1ab5387696ededa9d79bbec8107618) / `3215f9c9196a51f54b8cdc2ee4d84e000c6ad6e9` | 本机 Win64 独立重建宏关闭（OFF）的 FS 对象，合并后的 191,964 字节与版本库 stock 对象逐字节相同（SHA-256 `D5FD83F6D16115CF9E89855F6D8BBEF1FC731A76BC0C47DC0169B4C82F67B1FB`）。编译器退出 0、双 EOF 后，仅回收一个已核准的同作业 `vctip.exe` 辅助进程，编译作业不记为自然退役；合并自然退出 0、双 EOF，最终均无残留进程，本轮对象及临时目录已清理。 |
 
-两批覆盖可能重叠，不合计为新的去重用例总数，也不推定后续候选通过。本节不构成 Windows 整仓、MSI 实装、长稳或跨平台签收；没有启用私有 typed-frame `ROLE`，没有执行 D07 C 归档宿主路径，也没有运行 GitHub Actions。按 [PLAN.md](PLAN.md) 的同一口径，总进度估算仍为 **79.30%**，完整基础契约仍为 **7/25**。
+前两批覆盖可能重叠，不合计为新的去重用例总数，也不推定后续候选通过。本节不构成 Windows 整仓、MSI 实装、长稳或跨平台签收；没有启用私有 typed-frame `ROLE`，没有执行 D07 C 归档宿主路径，也没有运行 GitHub Actions。按 [PLAN.md](PLAN.md) 的同一口径，总进度估算仍为 **79.30%**，完整基础契约仍为 **7/25**。
+
+上述 OFF 对拍只核对默认对象字节，没有构建 ON、启用 `ROLE`、改动跟踪资产或运行生成的程序。该次作业没有记录实际载入模块的完整清单；从启动前到退出、能核对遗漏的受控映像载入观测仍须另行验证。OFF 结果不替代完整生产收据。
 
 ## 进度基线
 

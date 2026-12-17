@@ -96,6 +96,14 @@ The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.Join
 - **AND** an empty range produces no range offer; only its proved continuation can proceed
 - **AND** no observer or side effect is carried over the backedge; a hard error, exhausted fuel or cancellation prevents later turns and calls
 
+#### Scenario: Compose a closed root pair and a borrowed helper on one scheduler
+
+- **GIVEN** the original straight-line entry has immutable Int32 launch/await pairs and exact calls to admitted recoverable helpers
+- **WHEN** a root await or a helper call returns its retired scalar receipt
+- **THEN** later original actions may use that exact prior binding on the same root scheduler
+- **AND** a helper suspends only the next unopened root actions, restores the exact continuation once on complete custody, and cannot resume it after cancellation, a hard failure or an unmatched observation
+- **AND** mixed caller branches or loops, root Result transformations, ticket aliases, and live overlapping ownership remain unsupported
+
 #### Scenario: Do not mint authority from another route
 
 - **GIVEN** the syntax appears in native, archive, hosted or reopened execution, or outside the checked serial stock ownership region

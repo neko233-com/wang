@@ -458,6 +458,9 @@ mod tests {
             ("helper_range_empty", "let", "", "", 0, Ok(1), old),
             ("helper_range_budget_shared", "let", "", "", 0, Err("E_TYPED_TASK_RANGE_BUDGET"), old),
             ("helper_range_hard", "let", "Assert(n != 1);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("helper_mixed_root", "let", "", "", 0, Ok(10), old),
+            ("helper_mixed_root_hard", "let", "Assert(n != 7);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("helper_mixed_helper_hard", "let", "", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("text_same", "let", "", "", 0, Ok(7), ("string", "森林", "int32", "")),
             ("text_distinct", "let", "", "", 0, Ok(9), ("string", "森琳", "int32", "")),
             ("text_over_limit", "let", "", "", 0, Err("E_TYPED_TASK_CAPTURE_LENGTH"), ("string", "森林", "int32", "")),
@@ -655,6 +658,25 @@ mod tests {
                         return a - b;
                     }}
                 "#)
+            } else if name.starts_with("helper_mixed_") {
+                let rejection = if name == "helper_mixed_helper_hard" { "Assert(n != 8);" } else { "Assert(false);" };
+                format!(r#"
+                    async fn inc(n: int32) -> int32 {{ {check} return n + 1; }}
+                    async fn reject(n: int32) -> int32 {{ {rejection} return n; }}
+                    fn decorate(n: int32) -> int32 {{
+                        let task: Task<int32> = Task.Launch(reject, n);
+                        let observed = Task.JoinResult(task);
+                        return match (observed) {{ Result.Ok(v) => v, Result.Err(e) => n + e }};
+                    }}
+                    fn main() -> int32 {{
+                        let first: Task<int32> = Task.Launch(inc, 7);
+                        let seed = await first;
+                        let middle = decorate(seed);
+                        let last: Task<int32> = Task.Launch(inc, middle);
+                        let value = await last;
+                        return value;
+                    }}
+                "#).lines().map(str::trim).collect::<Vec<_>>().join("\n")
             } else if name.starts_with("helper_range_") {
                 let (first, second) = match name {
                     "helper_range_empty" => (0, "0"),
@@ -888,6 +910,9 @@ mod tests {
                 "helper_range_repeated" => 8,
                 "helper_range_empty" | "helper_range_hard" => 2,
                 "helper_range_budget_shared" => 18,
+                "helper_mixed_root" => 3,
+                "helper_mixed_root_hard" => 1,
+                "helper_mixed_helper_hard" => 2,
                 "helper_recoverable_hard" | "helper_recoverable_unselected" => 1,
                 "serial_chain" => 3,
                 "serial_ok" | "serial_failed_middle" => 2,

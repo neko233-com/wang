@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::exit;
@@ -21,6 +21,7 @@ use wang_core::Vm;
 
 #[cfg(test)]
 mod library_profile_tests;
+mod analysis_transport;
 mod bundle;
 mod build_plan;
 mod hot_session;
@@ -296,6 +297,7 @@ enum Command {
         #[arg(default_value = ".")]
         path: PathBuf,
         /// Keep a TCP NDJSON endpoint open while/after the program runs.
+        /// Each request is at most 4096 wire bytes, including any newline.
         #[arg(long)]
         serve: bool,
         /// TCP address for `--serve`.
@@ -1150,6 +1152,9 @@ fn analysis_command(
         .ok()
         .and_then(|value| value.get("cmd").and_then(|cmd| cmd.as_str()).map(str::to_string))
         .unwrap_or_default();
+    if command == "quit" {
+        return (serde_json::json!({"event": "bye"}), true);
+    }
     let state = sink.snapshot();
     let response = match command.as_str() {
         "snapshot" | "all" => analysis_json(&state, 0, 0.0, None),
@@ -1176,14 +1181,13 @@ fn analysis_command(
             "error": state.error,
             "updated_ms": state.updated_ms,
         }),
-        "quit" => serde_json::json!({"event": "bye"}),
         "" => serde_json::json!({"event": "error", "message": "expected {\"cmd\":\"...\"}"}),
         other => serde_json::json!({
             "event": "error",
             "message": format!("unknown command `{other}`; use snapshot|heap|stack|profile|status|quit"),
         }),
     };
-    (response, command == "quit")
+    (response, false)
 }
 
 fn serve_analysis_client(
@@ -1191,42 +1195,42 @@ fn serve_analysis_client(
     sink: &AnalysisSink,
     quit: &AtomicBool,
 ) {
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    use analysis_transport::{IO_TIMEOUT, READ_FRAGMENT_BYTES, read_request, write_response};
+
+    // Use blocking I/O with a finite timeout on the accepted socket, even
+    // on systems that inherit the listener's nonblocking mode.
+    if stream.set_nonblocking(false).is_err()
+        || stream.set_read_timeout(Some(IO_TIMEOUT)).is_err()
+        || stream.set_write_timeout(Some(IO_TIMEOUT)).is_err()
+    {
+        return;
+    }
     let mut writer = match stream.try_clone() {
         Ok(writer) => writer,
         Err(_) => return,
     };
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    loop {
-        if quit.load(Ordering::Relaxed) {
+    let mut reader = BufReader::with_capacity(READ_FRAGMENT_BYTES, stream);
+    let mut request = Vec::new();
+    while let Ok(true) = read_request(&mut reader, quit, &mut request) {
+        if quit.load(Ordering::Acquire) {
             break;
         }
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {
-                let (response, should_quit) = analysis_command(line.trim(), sink);
-                let _ = writeln!(
-                    writer,
-                    "{}",
-                    serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string())
-                );
-                let _ = writer.flush();
-                if should_quit {
-                    quit.store(true, Ordering::Relaxed);
-                    break;
-                }
-            }
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                continue;
-            }
-            Err(_) => break,
+        let Ok(line) = std::str::from_utf8(&request) else {
+            break;
+        };
+        let (response, should_quit) = analysis_command(line.trim(), sink);
+        if quit.load(Ordering::Acquire) {
+            break;
+        }
+        let mut reply = serde_json::to_vec(&response).unwrap_or_else(|_| b"{}".to_vec());
+        reply.push(b'\n');
+        let delivered = write_response(&mut writer, quit, &reply);
+        if should_quit {
+            quit.store(true, Ordering::Release);
+            break;
+        }
+        if !matches!(delivered, Ok(true)) {
+            break;
         }
     }
 }
@@ -1237,7 +1241,7 @@ fn serve_analysis(
     quit: Arc<AtomicBool>,
 ) {
     loop {
-        if quit.load(Ordering::Relaxed) {
+        if quit.load(Ordering::Acquire) {
             break;
         }
         match listener.accept() {
@@ -1282,12 +1286,12 @@ fn cmd_analysis(
         }
         let wait_start = Instant::now();
         while idle_timeout > 0
-            && !quit.load(Ordering::Relaxed)
+            && !quit.load(Ordering::Acquire)
             && wait_start.elapsed() < Duration::from_secs(idle_timeout)
         {
             std::thread::sleep(Duration::from_millis(50));
         }
-        quit.store(true, Ordering::Relaxed);
+        quit.store(true, Ordering::Release);
         let _ = handle.join();
         return match result {
             Ok(_) => Ok(()),

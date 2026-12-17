@@ -53,6 +53,8 @@ struct HelperWindow {
     calls: Vec<(usize, usize, CheckedHelperInput)>,
     // Write once per original call, only after its exact owner plan closes.
     retired: Vec<i32>,
+    root_retired: std::collections::BTreeMap<ExprId, i32>,
+    continuation: Option<std::collections::VecDeque<OwnerAction>>,
     templates: Vec<(usize, HelperTemplate)>,
 }
 
@@ -103,6 +105,7 @@ struct GroupSlot {
 #[derive(Clone)]
 enum OwnerAction {
     Pair(Sites),
+    Call(usize),
     Choose {
         site: ExprId, original: usize, root: RootThread, function: usize,
         yes: std::collections::VecDeque<Self>, no: std::collections::VecDeque<Self>,
@@ -118,6 +121,7 @@ impl OwnerAction {
         let function = owner as *const FnDef as usize;
         actions.into_iter().map(|action| match action {
             CheckedOwnerAction::Pair(site) => Self::Pair(Sites::new(&site, root)),
+            CheckedOwnerAction::Call(ordinal) => Self::Call(ordinal),
             CheckedOwnerAction::Choose { condition, yes, no } => Self::Choose {
                 site: condition.id, original: condition as *const Expr as usize, root, function,
                 yes: Self::bind(yes, root, owner), no: Self::bind(no, root, owner),
@@ -174,7 +178,7 @@ impl Grant {
     fn owner_frame(&self, project: &Arc<CheckedProject>, depth: usize) -> Option<OwnerFrame> {
         if !self.matches(project) { return None; }
         match (&self.helper, depth) {
-            (None, 1) => {
+            (window, 1) if window.as_ref().is_none_or(|state| state.phase != HelperPhase::Active) => {
                 let main = project.functions.get(&project.main_key()?)?;
                 Some(OwnerFrame { function: main as *const FnDef as usize, call: None })
             }
@@ -200,7 +204,8 @@ impl Grant {
 
     pub(super) fn consumed(&self) -> bool {
         if self.helper.as_ref().is_some_and(|window|
-            window.phase != HelperPhase::Spent || window.retired.len() != window.calls.len())
+            window.phase != HelperPhase::Spent || window.retired.len() != window.calls.len()
+                || window.continuation.is_some())
         { return false; }
         match &self.phase {
             Phase::Consumed => self.ranges.is_empty(),
@@ -270,6 +275,8 @@ impl Grant {
                 (Some(Sites::new(first, owner)), true, None)
             }
             CheckedRootTasks::Helper(call) => {
+                let main = program.functions.get(&program.main_key()?)?;
+                actions = Some(OwnerAction::bind(call.entry, owner, main));
                 let templates: Vec<_> = call.plans.into_iter().map(|(helper, plan)| {
                     let template = match plan {
                         CheckedHelperPlan::Plain(site) => HelperTemplate::Plain(Sites::new(&site, owner)),
@@ -281,9 +288,9 @@ impl Grant {
                 let serial = templates.iter().any(|(_, template)| matches!(template, HelperTemplate::Recoverable(_)));
                 let calls: Vec<_> = call.calls.into_iter()
                     .map(|site| (site.original as *const Expr as usize, site.owner, site.input)).collect();
-                phase = Phase::Consumed; // Inactive templates own no observations.
                 (None, serial, Some(HelperWindow { phase: HelperPhase::Ready, root: owner,
-                    retired: Vec::with_capacity(calls.len()), calls, templates }))
+                    retired: Vec::with_capacity(calls.len()), calls, templates,
+                    root_retired: Default::default(), continuation: None }))
             }
             CheckedRootTasks::Join([yes, no]) => {
                 let mut sites = Sites::new(&yes, owner);
@@ -428,22 +435,22 @@ impl<H: Host> Vm<H> {
         let Some(target) = project.functions.get(&format!("m{module}::{name}")) else { return Ok(false); };
         let target = target as *const FnDef as usize;
         if !window.templates.iter().any(|(original, _)| target == *original) { return Ok(false); }
-        let valid_scheduler = match (window.retired.len(), grant.serial_scheduler, &self.scheduler) {
-            (0, None, None) => true,
-            (1.., Some(id), Some(binding @ SchedulerBinding::Owned(_))) => binding.queue().identity() == id,
-            _ => false,
-        };
-        if window.phase != HelperPhase::Ready || !grant.matches(project) || self.call_depth != 1
-            || self.publication_phase != PublicationPhase::OneShotMain || !valid_scheduler
+        let ordinal = window.retired.len();
+        if window.phase != HelperPhase::Ready || grant.owner_frame(project, self.call_depth).is_none()
+            || self.call_depth != 1 || self.publication_phase != PublicationPhase::OneShotMain
+            || !grant.owns_scheduler(&self.scheduler)
             || !window.root.is_current() || self.in_worker || self.current_task.is_some() || self.cancel_flag.is_some()
             || !self.ordinary_owner.as_ref().is_some_and(|o| o.is_fresh_global_free_entry())
-            || !matches!(grant.phase, Phase::Consumed) || grant.sites.is_some()
-            || grant.actions.is_some() || !grant.ranges.is_empty() || !grant.remaining.is_empty()
+            || !matches!(grant.phase, Phase::Ready) || grant.sites.is_some()
+            || !grant.ranges.is_empty() || !grant.remaining.is_empty() || window.continuation.is_some()
+            || !matches!(grant.actions.as_ref().and_then(|rows| rows.front()),
+                Some(OwnerAction::Call(next)) if *next == ordinal)
         { return Err(fail()); }
-        let &(original, owner, input) = window.calls.get(window.retired.len()).ok_or_else(fail)?;
+        let &(original, owner, input) = window.calls.get(ordinal).ok_or_else(fail)?;
         let expected = match input {
             CheckedHelperInput::Literal(bits) => bits,
             CheckedHelperInput::Retired(slot) => *window.retired.get(slot).ok_or_else(fail)?,
+            CheckedHelperInput::RootRetired(site) => *window.root_retired.get(&site).ok_or_else(fail)?,
         };
         if original != call as *const Expr as usize
             || !matches!(values, [Value::Int(bits)] if *bits == i64::from(expected))
@@ -451,6 +458,12 @@ impl<H: Host> Vm<H> {
         let window = grant.helper.as_mut().ok_or_else(fail)?;
         let (original_target, template) = window.templates.get(owner).ok_or_else(fail)?;
         if target != *original_target { return Err(fail()); }
+        // Transfer the exact original suffix once. No later action has a live
+        // slot yet, and only the successful helper exit can put it back.
+        let mut continuation = grant.actions.take().ok_or_else(fail)?;
+        let Some(OwnerAction::Call(next)) = continuation.pop_front() else { return Err(fail()); };
+        if next != ordinal { return Err(fail()); }
+        window.continuation = Some(continuation);
         window.phase = HelperPhase::Active;
         match template {
             HelperTemplate::Plain(site) => {
@@ -484,11 +497,13 @@ impl<H: Host> Vm<H> {
             || grant.serial_scheduler.is_some_and(|old| old != id)
             || window.retired.len() >= window.calls.len()
         { return false; }
+        let Some(continuation) = window.continuation.take() else { return false; };
         grant.serial_scheduler = Some(id);
         grant.sites = None;
-        grant.actions = None;
+        grant.actions = Some(continuation);
         window.retired.push(result);
         if window.retired.len() < window.calls.len() { window.phase = HelperPhase::Ready; }
+        grant.next_owner_action();
         true
     }
 
@@ -868,6 +883,17 @@ impl<H: Host> Vm<H> {
             } else {
                 Value::Int(i64::from(observer.wait_retired(scheduler, budget).map_err(fail)?))
             };
+            if self.call_depth == 1 {
+                if let Some(window) = &mut grant.helper {
+                    // This value came from the exact retired root observer,
+                    // not from a similarly named local or from the caller.
+                    let Value::Int(bits) = &value else { return Err(state()); };
+                    if wait.mode != crate::ir::TypedObservation::Await
+                        || wait.result != TypedTaskKind::Int32 || window.phase == HelperPhase::Active
+                        || window.root_retired.insert(wait.site, i32::try_from(*bits).map_err(|_| state())?).is_some()
+                    { return Err(state()); }
+                }
+            }
             scopes.last_mut().ok_or_else(state)?.insert(name.to_owned(), value);
             // Only a successful exact retired packet permits the next
             // pair. Timeout/cancel/failure return with Consumed and no offer.
