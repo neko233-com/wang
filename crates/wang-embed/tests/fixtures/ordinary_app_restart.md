@@ -34,9 +34,11 @@ automatic VM recovery, transactionality across files, or power-loss proof.
    header, matching Embed DLL and import library, producer EXE, and
    consumer EXE against that candidate. Reuse one already owned build root;
    do not rebuild the full workspace for the fixture. Compile only the
-   same-source producer target, then in a bounded owned Job select
+   same-source producer target (`cargo test --no-run --locked --offline -j1
+   -p wang-embed --test ordinary_app_producer` on the sole warm writer),
+   then in a bounded owned Job select
    ordinary_app_restart_producer::stage_exact_ordinary_app_restart_archives
-   with exact, ignored, single-thread execution. Its absolute fixed-drive
+   with `--exact --ignored --nocapture --test-threads=1`. Its absolute fixed-drive
    output and working directory must be the same preapproved empty
    directory. Supply WANG_D07_RESTART_SOURCE and WANG_D07_RESTART_TREE
    (exact lowercase Git IDs), WANG_D07_RESTART_OUTPUT, and
@@ -50,9 +52,19 @@ automatic VM recovery, transactionality across files, or power-loss proof.
    separately owned output paths. Review its actual Embed DLL import
    and bind the exact sibling DLL, not a static or ambient Wang runtime.
    The C process also compares the actual loaded DLL path.
-3. Use the reviewed bounded Win64 Job supervisor (not direct execution).
-   Provide a separate fresh, approved empty directory for run state. Launch
-   exactly two C processes after a successful producer/compile stage:
+3. Use the prepared-only `scripts/verify-windows-ordinary-app-restart.ps1`
+   adapter, not direct execution. The adapter accepts `-Plan`, its uppercase
+   `-PlanSha256`, and an approved `-ScratchRoot`; only the optional switch
+   `-VerifyPreparedOnly` stops after admission without launching either App.
+   Its plan schema is `wang-ordinary-app-restart-assay/1`, with source, tree,
+   an independently approved producer-binding path/hash, and held input
+   roles. Its binding schema is `wang-ordinary-app-restart-producer-binding/1`,
+   target `x86_64-pc-windows-msvc` and purpose
+   `ordinary-unsigned-explicit-app-restore`. Review the one producer and one
+   native C compile receipts, corroborate the same-source SDK manifest and
+   actual import role, and approve the exact plan bytes before live use.
+   The adapter creates one fresh run state directory and launches
+   exactly two C processes after the separately completed preflight:
    first arguments are write, absolute archive A, absolute archive B,
    absolute sibling DLL; next arguments are read, absolute archive B,
    absolute sibling DLL. Each process starts in that same run-state

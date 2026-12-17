@@ -14,6 +14,7 @@ if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchite
 }
 $lf = [string][char]10
 $utf8 = [Text.UTF8Encoding]::new($false,$true)
+$helperRoot=$PSScriptRoot
 
 $holds=[Collections.Generic.List[object]]::new()
 # Two independently pinned raw byte identities per helper: exact canonical
@@ -35,7 +36,7 @@ $helpers=[ordered]@{
 $usedHelpers=[ordered]@{}
 function Read-Helper([string]$Leaf) {
     # Canonical reviewed source bytes; the module remains held through import.
-    $path=Join-Path $PSScriptRoot $Leaf
+    $path=Join-Path $helperRoot $Leaf
     $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
     $holds.Add($stream)
     if ($stream.Length -lt 1 -or $stream.Length -gt 65536) { throw "Wrong helper size: $Leaf" }
@@ -147,7 +148,7 @@ function Confirm-PreparedArchive($Archive,$Main,$Logic) {
 
 # The generic Launch helper inherits stdin. This fixed-role adapter
 # instead uses its pre-exec Job, stream, completion and stop primitives.
-function Start-OrdinaryApp($Files,[string]$Cwd,$Environment) {
+function Start-OrdinaryApp($Files,[string]$Cwd,$Environment,[string]$Mode = 'rollback') {
     $si=[Diagnostics.ProcessStartInfo]::new($Files.consumer.Path)
     $si.WorkingDirectory=$Cwd
     $si.UseShellExecute=$false
@@ -167,7 +168,18 @@ function Start-OrdinaryApp($Files,[string]$Cwd,$Environment) {
     $si.StandardErrorEncoding=[Text.Encoding]::UTF8
     $si.Environment.Clear()
     foreach ($name in $Environment.Keys) { $si.Environment[$name]=$Environment[$name] }
-    $argv=@($Files.first.Path,$Files.second.Path,$Files.rejected.Path,$Files.embed.Path)
+    # Only two restart argv projections besides the original rollback.
+    # No caller-provided argument vector can enter this launch boundary.
+    if ($Mode -ceq 'rollback') {
+        $argv=@($Files.first.Path,$Files.second.Path,$Files.rejected.Path,$Files.embed.Path)
+        $stage='ordinary-app-c'
+    } elseif ($Mode -ceq 'restart-write') {
+        $argv=@('write',$Files.first.Path,$Files.second.Path,$Files.embed.Path)
+        $stage='ordinary-app-restart-write'
+    } elseif ($Mode -ceq 'restart-read') {
+        $argv=@('read',$Files.second.Path,$Files.embed.Path)
+        $stage='ordinary-app-restart-read'
+    } else { throw 'Unsupported ordinary App Job role.' }
     foreach ($arg in $argv) { $si.ArgumentList.Add($arg) }
 
     $job=[WangResumableJob]::new()
@@ -189,7 +201,7 @@ function Start-OrdinaryApp($Files,[string]$Cwd,$Environment) {
         $stderr=$errReader.ReadToEndAsync()
         Need ($timer.ElapsedMilliseconds -lt 10000) 'App deadline expired before resume'
         $child=[pscustomobject]@{
-            Job=$job; Process=$process; Stage='ordinary-app-c'; BudgetMs=10000
+            Job=$job; Process=$process; Stage=$stage; BudgetMs=10000
             Timer=$timer; OutReader=$outReader; ErrReader=$errReader; ErrorOutput=$stderr
             OutTap=$outTap; ErrTap=$errTap; InitialActive=$initial; HeldEvidenceImage=$Files.consumer
             CreatedUtc=$created; BeforeExecution=$true; Arguments=$argv
