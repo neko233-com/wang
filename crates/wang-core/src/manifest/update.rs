@@ -1,7 +1,7 @@
 //! Only explicit Git updates advance beyond the current pin.
 use super::{identity_lock::offline_git_command, git_head, is_commit_id, Dependency, LockPackage, LockSelector};
 use std::path::{Path, PathBuf};
-use std::{ffi::OsString, fs};
+use std::fs;
 use std::process::Command;
 
 pub(super) fn remote_ref(name: &str, dep: &Dependency) -> Result<String, String> {
@@ -60,7 +60,7 @@ pub(super) fn refresh_to_tip(
         git.arg("-C").arg(repo);
         if named {
             super::configure_named_git(&mut git);
-            bind_checkout(&mut git, repo);
+            bind_checkout(&mut git);
         }
         if named && matches!(args.first().copied(), Some("fetch" | "checkout")) {
             // Local recurse configuration must not extend the exact named
@@ -156,18 +156,17 @@ pub(super) fn installed_named_slot(cache: &Path, name: &str) -> Result<PathBuf, 
     Ok(actual)
 }
 
-fn bind_checkout(cmd: &mut Command, repo: &Path) {
-    let mut git_dir = OsString::from("--git-dir=");
-    git_dir.push(repo.join(".git"));
-    let mut work_tree = OsString::from("--work-tree=");
-    work_tree.push(repo);
-    cmd.arg(git_dir).arg(work_tree);
+fn bind_checkout(cmd: &mut Command) {
+    // Both callers set -C to the validated cache root. Bind its exact
+    // checkout without feeding Git for Windows a canonical verbatim path
+    // in --git-dir, or allowing discovery of an ancestor repository.
+    cmd.args(["--git-dir=.git", "--work-tree=."]);
 }
 
 fn offline_named_command(repo: &Path) -> Command {
     let mut git = offline_git_command(repo, &[]);
     super::configure_named_git(&mut git);
-    bind_checkout(&mut git, repo);
+    bind_checkout(&mut git);
     git
 }
 

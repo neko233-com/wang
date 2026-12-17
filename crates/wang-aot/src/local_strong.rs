@@ -417,6 +417,12 @@ impl<'a> Scan<'a> {
                     } else {
                         return None;
                     };
+                    // This proof owns a distinct live row in the outer iteration.
+                    // Do not broaden the single-loop proof by wrapping it in
+                    // an otherwise ownerless outer range.
+                    if matches!(next, RangeContext::NestedInner(_)) && self.locals.len() == mark {
+                        return None;
+                    }
                     let induction = self.lexical_bindings.len();
                     self.lexical_bindings.push((binding, None, false));
                     self.block(inner, body, next)?;
