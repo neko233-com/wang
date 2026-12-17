@@ -160,7 +160,7 @@ $fsObj = ($sources | Where-Object { [System.IO.Path]::GetFileName($_.Source) -eq
 function Invoke-RuntimeCompiler($entry, [string]$entryFlags) {
     if ($ready) {
         $flags = $entryFlags.Split(' ')
-        & $cl @flags $entry.Source "/Fo$($entry.Object)"
+        & $cl @flags $entry.Source "/Fo$($entry.Object)" | ForEach-Object { Write-Host $_ }
         if ($LASTEXITCODE) { throw "cl failed for $($entry.Source) (exit $LASTEXITCODE)" }
     } else {
         # Drive cl through a temp .bat that calls vcvars first, mirroring the
@@ -183,7 +183,8 @@ function Invoke-RuntimeCompiler($entry, [string]$entryFlags) {
 
 function Build-Types($entry) {
     $marker = Get-TypesMarker
-    $stage = Join-Path $assetDir '.runtime-types-x64-windows.stage'
+    # Keep a concrete .obj suffix so MSVC writes to the reserved /Fo path.
+    $stage = Join-Path $assetDir '.runtime-types-x64-windows.stage.obj'
     # A stable /Fo basename avoids adding a fresh GUID to CodeView on every
     # build. Refuse an occupied slot, including debris from an interrupted run.
     $reservation = [IO.File]::Open($stage, 'CreateNew', 'Write', 'None')
@@ -192,7 +193,13 @@ function Build-Types($entry) {
         $reservation.Dispose()
         $inputFile = [pscustomobject]@{Source = $entry.Source; Object = $stage}
         Invoke-RuntimeCompiler $inputFile "$clFlags /DWANG_TYPES_SOURCE_MARKER=$marker"
-        if ((Get-Item -LiteralPath $stage -Force).Length -eq 0) { throw 'Empty types object.' }
+        $size = (Get-Item -LiteralPath $stage -Force).Length
+        if ($size -lt 20 -or $size -gt 16MB) { throw 'Invalid Windows types object size.' }
+        $coff = [IO.File]::ReadAllBytes($stage)
+        if ($coff[0] -ne 0x64 -or $coff[1] -ne 0x86 -or
+            !([Text.Encoding]::ASCII.GetString($coff).Contains($marker, [StringComparison]::Ordinal))) {
+            throw 'Windows types object is not AMD64 COFF with the expected source marker.'
+        }
         if ($marker -cne (Get-TypesMarker)) { throw 'Windows types inputs changed during compilation.' }
         # Same-directory replacement. On failure keep the previous object,
         # never replace it by the empty reservation or by a partial /Fo file.

@@ -210,7 +210,7 @@ fn main() {
 
 `reflect.get(type, annotation, key)` accepts named keys and the Java-style `"value"` fallback for the first positional argument. Annotation names are case-sensitive. Prefer PascalCase names in business code (for example, `@Route` and `DemoController.wang`); keep conventional project entry files such as `src/main.wang` and `src/lib.wang`.
 
-The initial static derives are supported only in local standalone Win64 MSVC server AOT (`wang build-bin . --backend native --mode server --no-plugins`). They generate ordinary `Equals` or `ToString` methods for concrete classes with direct `bool` or integer fields. An exact handwritten method wins; these derives do not redefine `==`. VM, archives and client hot reload do not support this initial feature.
+The initial static derives are supported only in local standalone Win64 MSVC server AOT (`wang build-bin . --backend native --mode server --no-plugins`). They generate ordinary `Equals` or `ToString` methods for concrete classes with direct `bool` or integer fields. An exact handwritten method wins; these derives do not redefine `==`. Class-level `@Default` generates a receiverless `Config.Default()` that creates a fresh object using supported scalar field defaults. A matching handwritten `static fn Default() -> Config` takes precedence. Field-level `@Default` migration is unchanged. VM, archives and client hot reload do not support these class derives.
 
 ## Open Git packages
 

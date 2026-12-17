@@ -1631,7 +1631,7 @@ impl<'a> AotCompiler<'a> {
         for f in self.reachable.clone() {
             if self.frame_replaces_main(&f.key) { continue; }
             let sig = signature_for(&f, self)?;
-            let linkage = authored_function_linkage(&f);
+            let linkage = if self.program.is_associated_backing(&f.key) { Linkage::Local } else { authored_function_linkage(&f) };
             let label = self.private_symbols.label(&f.key)
                 .map(str::to_owned).unwrap_or_else(|| symbol_for(&f.key));
             let id = self

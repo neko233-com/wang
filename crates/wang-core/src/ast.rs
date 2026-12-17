@@ -96,6 +96,7 @@ pub struct StructDecl {
     pub implements_spans: Vec<Span>,
     pub fields: Vec<FieldDecl>,
     pub methods: Vec<FnDecl>,
+    pub associated: Vec<FnDecl>,
     pub span: Span,
 }
 
@@ -543,7 +544,7 @@ impl ModuleAst {
                     }
                 }
                 Item::Struct(s) => {
-                    for method in &mut s.methods {
+                    for method in s.methods.iter_mut().chain(&mut s.associated) {
                         if let Some(body) = &mut method.body {
                             renumber_block_observed(body, next, observe);
                         }

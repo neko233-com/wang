@@ -610,9 +610,18 @@ impl Parser {
         self.expect(&TokenKind::LBrace, "expected `{` after class name");
         let mut fields = Vec::new();
         let mut methods = Vec::new();
+        let mut associated = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let member_annotations = self.parse_annotations();
             let member_pub = self.eat(&TokenKind::Pub).is_some();
+            if matches!(self.peek(), TokenKind::Ident(name) if name == "static")
+                && self.tokens.get(self.pos + 1).is_some_and(|token| token.kind == TokenKind::Fn)
+            {
+                self.advance();
+                associated.push(self.parse_fn(false, member_pub, member_annotations));
+                self.eat(&TokenKind::Semi);
+                continue;
+            }
             if self.at(&TokenKind::Fn) || self.at(&TokenKind::Extern) || self.at(&TokenKind::Async)
             {
                 let mut is_extern = false;
@@ -687,6 +696,7 @@ impl Parser {
             implements_spans,
             fields,
             methods,
+            associated,
             span: start.join(end),
         }
     }

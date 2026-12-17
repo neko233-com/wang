@@ -28,25 +28,30 @@ pub(super) struct Origin {
 }
 
 #[derive(Clone, Copy)]
-enum Kind { Equals, Text, Json }
+enum Kind { Equals, Text, Json, Default }
 
 impl Kind {
     fn method(self) -> &'static str {
-        match self { Self::Equals => "Equals", Self::Text | Self::Json => "ToString" }
+        match self { Self::Equals => "Equals", Self::Text | Self::Json => "ToString", Self::Default => "Default" }
     }
 
     fn result(self) -> &'static str {
-        match self { Self::Equals => "bool", Self::Text | Self::Json => "string" }
+        match self { Self::Equals => "bool", Self::Text | Self::Json => "string", Self::Default => unreachable!("nominal factory") }
     }
 }
 
 fn is_derive(annotation: &Annotation) -> bool { matches!(annotation.name.as_str(), "Equals" | "ToString") }
 
+fn class_derive(annotation: &Annotation) -> bool { is_derive(annotation) || annotation.name == "Default" }
+
+pub(super) fn factory_name(class: &str) -> String { format!("#default${class}") }
+
 fn any(attrs: &[Annotation]) -> bool { attrs.iter().any(is_derive) }
 
 pub(super) fn present(modules: &[ModuleUnit]) -> bool {
     modules.iter().flat_map(|module| &module.ast.items).any(|item| match item {
-        Item::Struct(item) => any(&item.annotations) || item.methods.iter().any(|m| any(&m.annotations))
+        Item::Struct(item) => !item.associated.is_empty() || item.annotations.iter().any(class_derive)
+            || item.methods.iter().any(|m| any(&m.annotations))
             || item.fields.iter().any(|f| any(&f.annotations)),
         Item::Interface(item) => any(&item.annotations) || item.methods.iter().any(|m| any(&m.annotations)),
         Item::Fn(item) => any(&item.annotations),
@@ -59,6 +64,7 @@ pub(super) fn present(modules: &[ModuleUnit]) -> bool {
 fn arg(annotation: &Annotation) -> Option<Kind> {
     match (annotation.name.as_str(), annotation.args.as_slice()) {
         ("Equals", []) => Some(Kind::Equals),
+        ("Default", []) => Some(Kind::Default),
         ("ToString", [AnnoArg::Named(key, AnnoValue::Str(mode))]) if key == "type" => match mode.as_str() {
             "text" => Some(Kind::Text),
             "json" => Some(Kind::Json),
@@ -118,6 +124,7 @@ fn binary(op: BinOp, left: Expr, right: Expr, span: Span) -> Expr {
 fn generate(decl: &StructDecl, kind: Kind, span: Span) -> FnDecl {
     let mut params = Vec::new();
     let value = match kind {
+        Kind::Default => unreachable!("separate factory generation"),
         Kind::Equals => {
             params.push(Param {
                 name: "other".into(), ty: TypeRef::named(&decl.name, span), span, mode: ParamMode::Borrow,
@@ -149,6 +156,55 @@ fn generate(decl: &StructDecl, kind: Kind, span: Span) -> FnDecl {
         body: Some(Block { stmts: vec![Stmt::Return { value: Some(value), span }], span }),
         dll: None, span,
     }
+}
+
+fn default_field(field: &crate::ast::FieldDecl, span: Span) -> Option<Expr> {
+    let ty = plain_name(&field.ty).and_then(Type::from_name)?;
+    let mut attrs = field.annotations.iter()
+        .filter(|attr| attr.name == crate::ast::HOT_FIELD_DEFAULT_ANNOTATION);
+    let value = match attrs.next() {
+        None => None,
+        Some(attr) => {
+            if attrs.next().is_some() { return None; }
+            Some(match attr.args.as_slice() {
+                [AnnoArg::Pos(value)] => value,
+                [AnnoArg::Named(key, value)] if key == "value" => value,
+                _ => return None,
+            })
+        }
+    };
+    let kind = match (ty, value) {
+        (Type::Bool, None) => ExprKind::Bool(false),
+        (Type::Bool, Some(AnnoValue::Bool(value))) => ExprKind::Bool(*value),
+        (Type::Int(_) | Type::UInt(_), None) => ExprKind::Int(0),
+        (Type::Int(width), Some(AnnoValue::Int(value))) if width.wrap(*value) == *value => ExprKind::Int(*value),
+        (Type::UInt(width), Some(AnnoValue::Int(value))) if *value >= 0 && (*value as u64) <= width.max() => ExprKind::Int(*value),
+        _ => return None,
+    };
+    Some(expression(kind, span))
+}
+
+fn generate_factory(decl: &StructDecl, span: Span) -> Option<FnDecl> {
+    if !scalar_fields(decl) { return None; }
+    let fields = decl.fields.iter().map(|field| Some((field.name.clone(), default_field(field, span)?)))
+        .collect::<Option<Vec<_>>>()?;
+    let value = expression(ExprKind::StructLit {
+        module: None, name: decl.name.clone(), type_args: Vec::new(), fields,
+    }, span);
+    Some(FnDecl {
+        name: "Default".into(), is_pub: true, is_async: false, type_params: Vec::new(),
+        type_bounds: Vec::new(), annotations: Vec::new(), params: Vec::new(),
+        ret: Some(TypeRef::named(&decl.name, span)),
+        body: Some(Block { stmts: vec![Stmt::Return { value: Some(value), span }], span }),
+        dll: None, span,
+    })
+}
+
+fn matches_factory(method: &FnDecl, name: &str) -> bool {
+    method.name == "Default" && method.is_pub && !method.is_async && method.dll.is_none()
+        && method.body.is_some() && method.type_params.is_empty() && method.type_bounds.is_empty()
+        && method.annotations.is_empty() && method.params.is_empty()
+        && method.ret.as_ref().and_then(plain_name) == Some(name)
 }
 
 fn reject_other(
@@ -189,9 +245,9 @@ pub(super) fn expand(
             let mut pending = BTreeMap::new();
             let error = |span, code, message| Diagnostic::error_code(Some(source.clone()), span, code, message);
             let mut bad = false;
-            for attr in decl.annotations.iter().filter(|attr| is_derive(attr)) {
+            for attr in decl.annotations.iter().filter(|attr| class_derive(attr)) {
                 let Some(kind) = arg(attr) else {
-                    diagnostics.push(error(attr.span, ARGUMENT, "use @Equals or @ToString(type = text|json)"));
+                    diagnostics.push(error(attr.span, ARGUMENT, "use @Default, @Equals or @ToString(type = text|json)"));
                     bad = true;
                     continue;
                 };
@@ -199,6 +255,11 @@ pub(super) fn expand(
                     diagnostics.push(error(attr.span, COLLISION, "two derives would generate the same method"));
                     bad = true;
                 }
+            }
+            if !decl.associated.is_empty() && !pending.contains_key("Default") {
+                diagnostics.push(error(decl.associated[0].span, CONTEXT,
+                    "static fn Default requires an annotated local class"));
+                continue;
             }
             if bad || pending.is_empty() { continue; }
             if !local || decl.is_value || !decl.type_params.is_empty() || !decl.implements.is_empty()
@@ -213,6 +274,33 @@ pub(super) fn expand(
                 let key = format!("m{}::{}::{name}", module.id, decl.name);
                 if origins.len() == MAX_GENERATED || origins.contains_key(&key) {
                     diagnostics.push(error(annotation, COLLISION, "duplicate or excessive derive request"));
+                    continue;
+                }
+                if matches!(kind, Kind::Default) {
+                    if decl.methods.iter().any(|method| method.name == name)
+                        || decl.fields.iter().any(|field| field.name == name)
+                    {
+                        diagnostics.push(error(annotation, COLLISION, "Default conflicts with an instance member"));
+                        continue;
+                    }
+                    let generated = match decl.associated.as_slice() {
+                        [] => {
+                            let Some(factory) = generate_factory(decl, annotation) else {
+                                diagnostics.push(error(annotation, FIELD,
+                                    "generated Default requires direct bool/integer fields and exact scalar defaults"));
+                                continue;
+                            };
+                            decl.associated.push(factory);
+                            true
+                        }
+                        [method] if matches_factory(method, &decl.name) => false,
+                        [first, ..] => {
+                            diagnostics.push(error(first.span, COLLISION,
+                                "expected one static fn Default() returning the exact class"));
+                            continue;
+                        }
+                    };
+                    origins.insert(key, Origin { module: module.id, annotation, generated });
                     continue;
                 }
                 let mut handwritten = decl.methods.iter().filter(|method| method.name == name);

@@ -55,7 +55,25 @@ class Manual {
     Comment: string;
     fn ToString() -> string { return self.Comment; }
 }
+@Default
+class Fresh {
+    static: bool;
+    @Default(value = 7) Number: int32;
+}
+@Default
+class ManualDefault {
+    Comment: string;
+    static fn Default() -> ManualDefault { return new ManualDefault { Comment: "manual-default" }; }
+}
 fn main() {
+    let one = Fresh.Default();
+    let two = Fresh.Default();
+    one.Number = 99;
+    Io.Println(one.Number);
+    Io.Println(two.Number);
+    Io.Println(two.static);
+    let custom = ManualDefault.Default();
+    Io.Println(custom.Comment);
     let first = new Pair { Flag: true, Value: -7 };
     let equal = new Pair { Flag: true, Value: -7 };
     let different = new Pair { Flag: false, Value: -7 };
@@ -91,15 +109,22 @@ fn main() {
     assert_eq!(run.status.and_then(|s| s.code()), Some(0), "{:?}", run.stderr);
     assert!(run.stderr.is_empty());
     let stdout = String::from_utf8(run.stdout).unwrap();
-    assert_eq!(stdout, concat!("true\nfalse\nPair(Flag=true, Value=-7)\n",
+    assert_eq!(stdout, concat!("99\n7\nfalse\nmanual-default\ntrue\nfalse\nPair(Flag=true, Value=-7)\n",
         "{\"Flag\":false,\"Total\":18446744073709551615}\nmanual-wins\n"));
 
     fs::write(&path, r#"
 @ToString(type = yaml)
 class Invalid { Flag: bool; }
+@Default
+class Wrong {
+    Flag: bool;
+    static fn Default() -> bool { return false; }
+}
 fn main() {}
 "#).unwrap();
     let invalid = fixture.cli("check .");
     assert_eq!(invalid.status.and_then(|s| s.code()), Some(1));
-    assert!(String::from_utf8_lossy(&invalid.stderr).contains("E_DERIVE_ARGUMENT"));
+    let stderr = String::from_utf8_lossy(&invalid.stderr);
+    assert!(stderr.contains("E_DERIVE_ARGUMENT"));
+    assert!(stderr.contains("E_DERIVE_COLLISION"));
 }

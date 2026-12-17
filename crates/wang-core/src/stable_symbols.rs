@@ -178,7 +178,7 @@ fn declarations(project: &CheckedProject) -> Vec<Decl<'_>> {
             });
         }
     }
-    for def in project.functions.values().filter(|def| def.generic_instance.is_none()) {
+    for def in project.functions.values().filter(|def| def.generic_instance.is_none() && !project.is_associated_backing(&def.key)) {
         let top_level = def.key == format!("m{}::{}", def.module, def.name);
         result.push(Decl {
             function: Some(def),

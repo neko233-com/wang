@@ -470,6 +470,7 @@ impl ArcTaskHandoffSite {
 #[derive(Clone, Debug)]
 pub struct CheckedProject {
     derive_requests: std::collections::BTreeMap<String, derive::Origin>,
+    associated_backings: std::collections::HashSet<String>,
     // The profile travels with every Arc or cloned checked snapshot.
     hosted_source_only: bool,
     typed_task_sources: Option<(crate::ir::CheckedTypedLaunch, crate::ir::CheckedTypedAwait)>,
@@ -512,6 +513,9 @@ pub struct CheckedProject {
 }
 
 impl CheckedProject {
+    #[doc(hidden)]
+    pub fn is_associated_backing(&self, key: &str) -> bool { self.associated_backings.contains(key) }
+
     #[doc(hidden)]
     pub fn uses_source_derives(&self) -> bool { !self.derive_requests.is_empty() }
 
@@ -890,6 +894,7 @@ fn check_profile(
         resolutions: vec![Res::None; total],
         functions: HashMap::new(),
         extensions: HashMap::new(),
+        default_factories: HashMap::new(),
         structs: HashMap::new(),
         interfaces: HashMap::new(),
         enums: HashMap::new(),
@@ -1132,6 +1137,7 @@ struct Checker {
     resolutions: Vec<Res>,
     functions: HashMap<String, FnDef>,
     extensions: HashMap<String, Vec<extensions::Candidate>>,
+    default_factories: HashMap<String, String>,
     structs: HashMap<String, StructDef>,
     interfaces: HashMap<String, InterfaceDef>,
     enums: HashMap<String, EnumDef>,
@@ -1620,6 +1626,14 @@ impl Checker {
         );
         for method in &decl.methods {
             self.register_method(module, &decl.name, method);
+        }
+        if let [method] = decl.associated.as_slice() {
+            let mut backing = method.clone();
+            backing.name = derive::factory_name(&decl.name);
+            backing.is_pub = false;
+            let backing_key = format!("m{module}::{}", backing.name);
+            self.register_fn(module, backing);
+            self.default_factories.insert(key.clone(), backing_key);
         }
         self.generic_params.clear();
         for interface in &implements {
@@ -2205,6 +2219,7 @@ impl Checker {
             .filter(|f| f.generic_instance.is_none()).cloned().collect();
         fns.sort_by(|a, b| a.key.cmp(&b.key));
         for f in &fns {
+            if self.default_factories.values().any(|key| key == &f.key) { continue; }
             let (kind, owner) = match f.key.rsplit_once("::") {
                 Some((prefix, _)) if prefix.contains("::") => (
                     "method".to_string(),
@@ -2255,6 +2270,7 @@ impl Checker {
             .collect();
         CheckedProject {
             derive_requests: Default::default(),
+            associated_backings: self.default_factories.values().cloned().collect(),
             hosted_source_only: self.profile == ExecutorProfile::HostedHotPod,
             typed_task_sources: self.typed_tasks.launch.clone().zip(self.typed_tasks.wait.clone()),
             typed_task_group: self.typed_tasks.grouped,
@@ -4419,6 +4435,27 @@ impl Checker {
                             format!("module `{}` has no function `{}`", alias, name),
                         );
                         return Type::Error;
+                    }
+                }
+            }
+            if name == "Default" {
+                if let ExprKind::Ident(owner) = &base.kind {
+                    let nominal = format!("m{module}::{owner}");
+                    if !self.is_local(owner) && !is_builtin_namespace(owner)
+                        && !self.modules[module].aliases.contains_key(owner)
+                        && !self.globals.contains_key(&nominal) && !self.functions.contains_key(&nominal)
+                    {
+                        if let Some(factory) = self.default_factories.get(&nominal)
+                            .and_then(|key| self.functions.get(key)).cloned()
+                        {
+                            if !args.is_empty() {
+                                self.error_code(module, call.span, "E_DERIVE_ARGUMENT", "Default takes no arguments");
+                                return Type::Error;
+                            }
+                            self.set_res(call.id, Res::Fn { module, name: factory.name, is_extern: false,
+                                dll: None, take_params: Default::default(), mutable_params: Default::default() });
+                            return factory.ret;
+                        }
                     }
                 }
             }
