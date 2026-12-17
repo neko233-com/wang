@@ -2780,15 +2780,25 @@ impl<H: Host> Vm<H> {
                 let end = end.as_i64().ok_or_else(|| {
                     RuntimeError::new(module, bounds.end.span, "range end is not an integer")
                 })?;
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                let typed_owner = self.begin_typed_owner_range(module, *id, bounds, index, end)?;
                 while bounds.less_than(index, end) {
                     self.check_cancelled(module, span)?;
+                    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                    if typed_owner { self.typed_owner_range_edge(module, *id, bounds, false)?; }
                     scopes.push(HashMap::from([(
                         binding.clone(),
                         int_value(index, &bounds.integer.ty()),
                     )]));
                     let flow = self.exec_block(module, scopes, body, true);
                     scopes.pop();
-                    match flow? {
+                    let flow = flow?;
+                    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                    if typed_owner && !matches!(flow, Flow::Normal) {
+                        return Err(RuntimeError::new(module, span, "invalid transfer in typed owner range")
+                            .with_code("E_TYPED_TASK_STATE"));
+                    }
+                    match flow {
                         Flow::Normal => {}
                         Flow::Jump(Jump::Continue(target)) if target == *id => {}
                         Flow::Jump(Jump::Break(target)) if target == *id => break,
@@ -2796,6 +2806,8 @@ impl<H: Host> Vm<H> {
                     }
                     index = index.wrapping_add(1);
                 }
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                if typed_owner { self.typed_owner_range_edge(module, *id, bounds, true)?; }
                 Ok(Flow::Normal)
             }
             Statement::Jump(jump) => Ok(Flow::Jump(*jump)),

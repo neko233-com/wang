@@ -97,9 +97,11 @@ pub class DateTime {
         return new DateTime { epoch_ms: self.epoch_ms + millis, offset_minutes: self.offset_minutes };
     }
 
+    // Replace only the local calendar date, keeping the full clock and offset.
     pub fn with_date(year: int64, month: int64, day: int64) -> DateTime {
         let p: [int64] = local_parts(self.epoch_ms, self.offset_minutes);
-        return of_at(year, month, day, p[3], p[4], p[5], self.offset_minutes);
+        let epoch_ms = epoch_of_at(year, month, day, p[3], p[4], p[5], self.offset_minutes) + p[6];
+        return new DateTime { epoch_ms: epoch_ms, offset_minutes: self.offset_minutes };
     }
 
     pub fn with_time(hour: int64, minute: int64, second: int64) -> DateTime {
@@ -200,10 +202,14 @@ pub fn of(year: int64, month: int64, day: int64, hour: int64, minute: int64, sec
     return of_at(year, month, day, hour, minute, second, 0);
 }
 
-pub fn of_at(year: int64, month: int64, day: int64, hour: int64, minute: int64, second: int64, offset_minutes: int32) -> DateTime {
+fn epoch_of_at(year: int64, month: int64, day: int64, hour: int64, minute: int64, second: int64, offset_minutes: int32) -> int64 {
     let days: int64 = days_from_civil(year, month, day);
     let local_ms: int64 = days * 86400000 + hour * 3600000 + minute * 60000 + second * 1000;
-    let epoch_ms: int64 = local_ms - (offset_minutes as int64) * 60000;
+    return local_ms - (offset_minutes as int64) * 60000;
+}
+
+pub fn of_at(year: int64, month: int64, day: int64, hour: int64, minute: int64, second: int64, offset_minutes: int32) -> DateTime {
+    let epoch_ms = epoch_of_at(year, month, day, hour, minute, second, offset_minutes);
     return new DateTime { epoch_ms: epoch_ms, offset_minutes: offset_minutes };
 }
 

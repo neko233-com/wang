@@ -7,5 +7,7 @@
 - [x] Add a prior Result-driven branch feeding a later capture, and a hard-worker-failure fixture asserting no later offer.
 - [x] Check explicit nested lexical regions; seal each offer and observation to the same block, then compose with the ordinary serial await outside.
 - [x] Model independently closed conditional arms and authenticate the selected lowered branch before installing its path-local action queue.
+- [x] Re-arm path-local owner actions on a genuinely closed signed-range backedge with shared root fuel and hard debt propagation.
+- [x] Add finite authored repeated recovery, equal/reversed bounds, signed upper endpoint, hard second observation, and pre-offer budget refusal controls.
 - [ ] Run the selected Windows stock source and admission tests when the aggregate source closes.
 - [ ] Confirm unchanged archive/native/existing executor denial during grouped acceptance. Do not mark C02 complete on this slice.

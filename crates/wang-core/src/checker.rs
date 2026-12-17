@@ -2687,9 +2687,11 @@ impl Checker {
                     Err(()) => Type::Int(IntTy::I32),
                 };
                 self.scopes.push(HashMap::new());
-                self.declare(var, var_ty, false, *span);
+                self.declare(var, var_ty.clone(), false, *span);
                 self.loop_depth += 1;
-                self.check_block(body, true);
+                if !self.check_typed_owner_range(body, &var_ty) {
+                    self.check_block(body, true);
+                }
                 self.loop_depth -= 1;
                 self.scopes.pop();
             }

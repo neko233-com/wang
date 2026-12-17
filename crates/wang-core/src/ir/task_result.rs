@@ -294,6 +294,7 @@ pub(crate) struct CheckedGroupSlot<'p> {
 pub(crate) enum CheckedOwnerAction<'p> {
     Pair(CheckedTypedHandoff<'p>),
     Choose { condition: &'p Expr, yes: Vec<Self>, no: Vec<Self> },
+    Repeat { id: super::LoopId, bounds: &'p super::RangeBounds, body: Vec<Self> },
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -302,6 +303,7 @@ impl<'p> CheckedOwnerAction<'p> {
         actions.iter().map(|action| match action {
             Self::Pair(_) => 1,
             Self::Choose { yes, no, .. } => Self::min_pairs(yes).min(Self::min_pairs(no)),
+            Self::Repeat { .. } => 0, // The dynamic range may have zero turns.
         }).sum()
     }
 
@@ -309,6 +311,7 @@ impl<'p> CheckedOwnerAction<'p> {
         match self {
             Self::Pair(site) => check(site),
             Self::Choose { yes, no, .. } => yes.iter().chain(no).all(|action| action.matches_leaves(check)),
+            Self::Repeat { body, .. } => body.iter().all(|action| action.matches_leaves(check)),
         }
     }
 }
@@ -437,6 +440,28 @@ impl<'p> CheckedRootTasks<'p> {
             || project.typed_task_group || project.typed_task_join().is_some()
         { return None; }
 
+        // Repeatable bodies may do only checked scalar/inline Result local
+        // work between offers. No arbitrary calls or heap writes may hide
+        // runaway work or effects behind the bounded root backedge.
+        fn repeat_local(project: &CheckedProject, expr: &Expr, depth: usize) -> bool {
+            if depth == 0 { return false; }
+            let Some(ty) = project.types.get(expr.id as usize) else { return false; };
+            if !matches!(ty, Type::Int(_) | Type::Bool) && ty != &TYPED_JOIN_RESULT_LAYOUT.ty() {
+                return false;
+            }
+            let inner = |e: &Expr| repeat_local(project, e, depth - 1);
+            match &expr.kind {
+                ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Ident(_) =>
+                    matches!(project.resolutions.get(expr.id as usize), Some(Res::None)),
+                ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => inner(expr),
+                ExprKind::Binary { left, right, .. } => inner(left) && inner(right),
+                ExprKind::Match { subject, arms } => inner(subject) && arms.iter().all(|arm|
+                    matches!(&arm.pattern, crate::ast::MatchPattern::InlineSum { .. })
+                        && arm.guard.as_ref().is_none_or(inner) && inner(&arm.result)),
+                _ => false,
+            }
+        }
+
         struct OwnerRegions<'a> {
             project: &'a CheckedProject,
             main: &'a FnDef,
@@ -445,7 +470,7 @@ impl<'p> CheckedRootTasks<'p> {
             rows: usize,
         }
         impl<'a> OwnerRegions<'a> {
-            fn block(&mut self, body: &'a super::Body, depth: usize, can_return: bool,
+            fn block(&mut self, body: &'a super::Body, depth: usize, can_return: bool, repeating: bool,
                 actions: &mut Vec<CheckedOwnerAction<'a>>,
             ) -> Option<()> {
                 if depth > 32 { return None; }
@@ -477,30 +502,50 @@ impl<'p> CheckedRootTasks<'p> {
                         }
                         Statement::Scope(child) => {
                             if pending.is_some() { return None; }
-                            self.block(child, depth + 1, false, actions)?;
+                            self.block(child, depth + 1, false, repeating, actions)?;
                             continue;
                         }
                         Statement::Branch { condition, if_true, if_false } => {
                             if pending.is_some()
                                 || self.project.types.get(condition.id as usize) != Some(&Type::Bool)
+                                || (repeating && !repeat_local(self.project, condition, 32))
                             { return None; }
                             // Preserve ordinary terminal conditional returns
                             // only if no path-local or later task row remains.
                             let allow_return = can_return && self.seen.len() == self.rows;
                             let mut yes = Vec::new();
                             let mut no = Vec::new();
-                            self.block(if_true, depth + 1, allow_return, &mut yes)?;
-                            if let Some(child) = if_false { self.block(child, depth + 1, allow_return, &mut no)?; }
+                            self.block(if_true, depth + 1, allow_return, repeating, &mut yes)?;
+                            if let Some(child) = if_false { self.block(child, depth + 1, allow_return, repeating, &mut no)?; }
                             if !yes.is_empty() || !no.is_empty() {
                                 actions.push(CheckedOwnerAction::Choose { condition, yes, no });
                             }
+                            continue;
+                        }
+                        Statement::Range { id, bounds, body, .. } => {
+                            // Existing evaluated-once, signed, half-open
+                            // range only. No live slot crosses the backedge.
+                            if pending.is_some() || !matches!(bounds.integer, Integer::Signed(_)) {
+                                return None;
+                            }
+                            let mut turn = Vec::new();
+                            if !repeat_local(self.project, &bounds.start, 32) || !repeat_local(self.project, &bounds.end, 32) {
+                                return None;
+                            }
+                            self.block(body, depth + 1, false, true, &mut turn)?;
+                            if turn.is_empty() { return None; }
+                            actions.push(CheckedOwnerAction::Repeat { id: *id, bounds, body: turn });
                             continue;
                         }
                         _ => {}
                     }
                     if pending.is_some() { return None; }
                     match &instruction.op {
-                        Statement::Bind { .. } | Statement::Evaluate(_) | Statement::Assign(_) => {}
+                        Statement::Bind { init, .. } | Statement::Evaluate(init)
+                            if !repeating || repeat_local(self.project, init, 32) => {}
+                        Statement::Assign(store) if !repeating ||
+                            (matches!(store.destination(), super::Place::Local(_))
+                                && store.operands().all(|e| repeat_local(self.project, e, 32))) => {}
                         Statement::Return(Some(_)) if can_return && self.seen.len() == self.rows => {}
                         _ => return None,
                     }
@@ -512,9 +557,9 @@ impl<'p> CheckedRootTasks<'p> {
         if rows == 0 || rows > crate::checker::MAX_STOCK_TYPED_PAIRS { return None; }
         let mut regions = OwnerRegions { project, main, rows, seen: Default::default(), waits: Default::default() };
         let mut actions = Vec::new();
-        regions.block(executable_body(project, main).ok()??, 0, true, &mut actions)?;
+        regions.block(executable_body(project, main).ok()??, 0, true, false, &mut actions)?;
         if regions.seen.len() != rows || CheckedOwnerAction::min_pairs(&actions) == 0 { return None; }
-        if actions.iter().any(|a| matches!(a, CheckedOwnerAction::Choose { .. })) {
+        if actions.iter().any(|a| !matches!(a, CheckedOwnerAction::Pair(_))) {
             return Some(Self::Conditional(actions));
         }
         let mut sites: Vec<_> = actions.into_iter().map(|action| match action {

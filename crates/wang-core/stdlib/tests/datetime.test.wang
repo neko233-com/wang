@@ -30,6 +30,28 @@ fn calendar_arithmetic_crosses_month() {
 }
 
 @test
+fn replacing_calendar_date_keeps_milliseconds_and_fixed_offset() {
+    let east = datetime.parse_iso("1970-01-02T05:29:59.999+05:30");
+    let original = east.with_date(1970, 1, 2);
+    let previous = east.with_date(1970, 1, 1);
+    AssertEq(original.to_epoch_ms(), 86399999);
+    AssertEq(previous.to_epoch_ms(), -1);
+    AssertEq(previous.offset(), 330);
+    AssertEq(previous.format("yyyy-MM-dd'T'HH:mm:ss.SSSZZ"), "1970-01-01T05:29:59.999+05:30");
+    AssertEq(east.day(), 2);
+    AssertEq(east.millisecond(), 999);
+
+    let west = datetime.parse_iso("1970-01-01T18:59:59.042-05:00").with_date(1969, 12, 31);
+    AssertEq(west.to_epoch_ms(), -958);
+    AssertEq(west.offset(), -300);
+    AssertEq(west.millisecond(), 42);
+
+    let leap = datetime.parse_iso("2024-02-28T12:34:56.789+08:00").with_date(2024, 2, 29);
+    AssertEq(leap.to_epoch_ms(), 1709181296789);
+    AssertEq(datetime.of_at(1970, 1, 1, 5, 30, 0, 330).to_epoch_ms(), 0);
+}
+
+@test
 fn parse_round_trip() {
     let value = datetime.parse("2024-02-29 12:34:56", "yyyy-MM-dd HH:mm:ss");
     AssertEq(value.to_epoch_ms(), 1709210096000);

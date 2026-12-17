@@ -61,6 +61,7 @@ pub(super) fn with_scoped_offer_witness<T>(run: impl FnOnce() -> T) -> (T, usize
     (result, offers)
 }
 
+#[derive(Clone)]
 struct Sites {
     launch: CheckedTypedLaunch,
     wait: CheckedTypedAwait,
@@ -81,11 +82,16 @@ struct GroupSlot {
     observer: Option<Observer>,
 }
 
+#[derive(Clone)]
 enum OwnerAction {
     Pair(Sites),
     Choose {
         site: ExprId, original: usize, root: RootThread,
         yes: std::collections::VecDeque<Self>, no: std::collections::VecDeque<Self>,
+    },
+    Repeat {
+        id: crate::ir::LoopId, site: ExprId, original: usize, root: RootThread,
+        turn: std::collections::VecDeque<Self>,
     },
 }
 
@@ -97,8 +103,24 @@ impl OwnerAction {
                 site: condition.id, original: condition as *const Expr as usize, root,
                 yes: Self::bind(yes, root), no: Self::bind(no, root),
             },
+            CheckedOwnerAction::Repeat { id, bounds, body } => Self::Repeat {
+                id, site: bounds.start.id, original: bounds as *const crate::ir::RangeBounds as usize,
+                root, turn: Self::bind(body, root),
+            },
         }).collect()
     }
+}
+
+// One shared non-renewable budget across the root and all nested typed
+// turn plans. It bounds both normal loop body work and task submissions.
+const OWNER_TURN_FUEL: u32 = 32;
+
+struct ActiveRange {
+    id: crate::ir::LoopId,
+    original: usize,
+    remaining: u32,
+    turn: std::collections::VecDeque<OwnerAction>,
+    continuation: std::collections::VecDeque<OwnerAction>,
 }
 
 pub(super) struct Grant {
@@ -107,6 +129,8 @@ pub(super) struct Grant {
     remaining: std::collections::VecDeque<Sites>,
     serial: bool,
     actions: Option<std::collections::VecDeque<OwnerAction>>,
+    ranges: Vec<ActiveRange>,
+    turn_fuel: u32,
     serial_scheduler: Option<u64>,
     helper: Option<HelperPhase>,
     phase: Phase,
@@ -120,7 +144,7 @@ impl Grant {
 
     pub(super) fn consumed(&self) -> bool {
         match &self.phase {
-            Phase::Consumed => true,
+            Phase::Consumed => self.ranges.is_empty(),
             Phase::Group { step, slots } =>
                 *step == slots.len() * 2 && slots.iter().all(|slot| slot.observer.is_none()),
             _ => false,
@@ -194,7 +218,8 @@ impl Grant {
             }
         };
         let mut grant = Self {
-            program: program.clone(), sites: first, remaining, serial, actions, serial_scheduler: None, helper,
+            program: program.clone(), sites: first, remaining, serial, actions,
+            ranges: Vec::new(), turn_fuel: OWNER_TURN_FUEL, serial_scheduler: None, helper,
             phase, deadline: None,
         };
         if grant.actions.is_some() { grant.next_owner_action(); }
@@ -217,7 +242,7 @@ impl Grant {
         let root = RootThread::capture()?;
         Some(Self {
             program: program.clone(), sites: Some(Sites::new(&proved, root)),
-            remaining: Default::default(), serial: false, actions: None, serial_scheduler: None, helper: None,
+            remaining: Default::default(), serial: false, actions: None, ranges: Vec::new(), turn_fuel: 0, serial_scheduler: None, helper: None,
             phase: Phase::Ready,
             deadline: Some(DeadlineRunState {
                 root, observe_budget, close: None,
@@ -306,7 +331,7 @@ impl Vm<crate::host::StdHost> {
             || self.ordinary_owner.is_none() || !program.globals.is_empty()
             || !program.uses_typed_tasks() { return Err(()); }
         self.typed_task = Some(Grant {
-            program: program.clone(), sites: None, remaining: Default::default(), serial: false, actions: None, serial_scheduler: None, helper: None, phase: Phase::Leaf,
+            program: program.clone(), sites: None, remaining: Default::default(), serial: false, actions: None, ranges: Vec::new(), turn_fuel: 0, serial_scheduler: None, helper: None, phase: Phase::Leaf,
             deadline: None,
         });
         self.load(program, false).map_err(|_| ())
@@ -364,6 +389,74 @@ impl<H: Host> Vm<H> {
         let mut selected = if chose_yes { yes } else { no };
         selected.append(actions);
         *actions = selected;
+        grant.next_owner_action();
+        Ok(())
+    }
+
+    pub(super) fn begin_typed_owner_range(
+        &mut self, module: usize, id: crate::ir::LoopId, bounds: &crate::ir::RangeBounds,
+        start: i64, end: i64,
+    ) -> Result<bool, RuntimeError> {
+        let Some(grant) = &mut self.typed_task else { return Ok(false); };
+        let Some(actions) = &grant.actions else { return Ok(false); };
+        let Some(OwnerAction::Repeat { id: expected, site, original, root, .. }) = actions.front() else {
+            return Ok(false);
+        };
+        if *site != bounds.start.id { return Ok(false); }
+        let fail = || RuntimeError::new(module, bounds.start.span, "invalid typed owner range")
+            .with_code("E_TYPED_TASK_OWNER");
+        let program = self.project.as_ref().ok_or_else(fail)?;
+        let identity = bounds as *const crate::ir::RangeBounds as usize;
+        if *expected != id || *original != identity || !root.is_current()
+            || !matches!(bounds.integer, crate::ir::Integer::Signed(_))
+            || grant.sites.is_some() || !matches!(grant.phase, Phase::Ready)
+            || module != program.entry || self.call_depth != 1 || self.in_worker
+            || self.publication_phase != PublicationPhase::OneShotMain || !grant.matches(program)
+            || !self.ordinary_owner.as_ref().is_some_and(|o| o.is_fresh_global_free_entry())
+        { return Err(fail()); }
+
+        // Widen before subtraction; the normal less-than range is half-open.
+        let turns = (i128::from(end) - i128::from(start)).max(0);
+        if turns > i128::from(grant.turn_fuel) {
+            return Err(RuntimeError::new(module, bounds.start.span, "typed owner range exceeds remaining turn budget")
+                .with_code("E_TYPED_TASK_RANGE_BUDGET"));
+        }
+        let actions = grant.actions.as_mut().ok_or_else(fail)?;
+        let Some(OwnerAction::Repeat { turn, .. }) = actions.pop_front() else { return Err(fail()); };
+        let continuation = std::mem::take(actions);
+        grant.ranges.push(ActiveRange { id, original: identity, remaining: turns as u32, turn, continuation });
+        grant.next_owner_action();
+        Ok(true)
+    }
+
+    pub(super) fn typed_owner_range_edge(
+        &mut self, module: usize, id: crate::ir::LoopId, bounds: &crate::ir::RangeBounds,
+        exit: bool,
+    ) -> Result<(), RuntimeError> {
+        let fail = || RuntimeError::new(module, bounds.start.span, "typed range edge still owns an observation")
+            .with_code("E_TYPED_TASK_STATE");
+        let grant = self.typed_task.as_mut().ok_or_else(fail)?;
+        let range = grant.ranges.last_mut().ok_or_else(fail)?;
+        let actions = grant.actions.as_mut().ok_or_else(fail)?;
+        // Only the original Range invocation that selected this frame can
+        // refresh its template, and only from zero outstanding custody.
+        if range.id != id || range.original != bounds as *const crate::ir::RangeBounds as usize
+            || !matches!(grant.phase, Phase::Consumed) || grant.sites.is_some() || !actions.is_empty()
+        { return Err(fail()); }
+        if exit {
+            if range.remaining != 0 { return Err(fail()); }
+            let range = grant.ranges.pop().ok_or_else(fail)?;
+            *actions = range.continuation;
+        } else {
+            if range.remaining == 0 { return Err(fail()); }
+            if grant.turn_fuel == 0 {
+                return Err(RuntimeError::new(module, bounds.start.span, "typed owner range exhausted turn budget")
+                    .with_code("E_TYPED_TASK_RANGE_BUDGET"));
+            }
+            grant.turn_fuel -= 1;
+            range.remaining -= 1;
+            *actions = range.turn.clone();
+        }
         grant.next_owner_action();
         Ok(())
     }

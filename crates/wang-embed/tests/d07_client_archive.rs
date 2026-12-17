@@ -1,5 +1,7 @@
 //! Tiny baseline for subsequent protected client-bundle integration.
 //! These are ordinary unsigned app archives, not protection or trust evidence.
+//! The independent C consumer's grouped opt-in is documented in
+//! fixtures/ordinary_app_rollback.md; this Cargo test does not run it.
 
 use std::{mem::size_of, path::PathBuf, ptr};
 

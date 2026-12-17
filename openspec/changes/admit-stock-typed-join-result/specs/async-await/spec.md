@@ -43,6 +43,17 @@ The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.Join
 - **AND** a hard failure in the selected arm MUST close the original scope and prevent a common subsequent offer
 - **AND** no branch may merge a live observer, skip the required later offer by normal return, or pass an affine handle to an outer scope
 
+#### Scenario: Repeat a closed typed owner range
+
+- **GIVEN** original lowered signed half-open bounds and a checked non-escaping turn of typed source actions
+- **WHEN** the VM runs the bounded range with the evaluated signed endpoints
+- **THEN** every backedge MUST observe empty custody before authorizing the next turn
+- **AND** equal or descending endpoints MUST make no loop offers; the upper endpoint, including a signed maximum, is excluded
+- **AND** the original common continuation may resume only after exact empty-custody exit
+- **AND** the root MUST enforce one shared limit of 32 typed turns, refusing unsafe/exhausted ranges with hard `E_TYPED_TASK_RANGE_BUDGET` before another offer
+- **AND** hard observation/ownership/cancellation failure MUST stop the loop and later common offers under existing root cleanup
+- **AND** unchecked calls or writes, `while`, jumps, early exits, unsigned/inclusive bounds and pending tickets across a turn MUST remain outside this route
+
 #### Scenario: Do not mint authority from another route
 
 - **GIVEN** the syntax appears in native, archive, hosted or reopened execution, or outside the checked serial stock ownership region

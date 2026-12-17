@@ -412,6 +412,12 @@ mod tests {
             ("join_result_path_hard", "let", "Assert(n == 8);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
             ("join_result_nested_yes", "let", "Assert(false);", "", 0, Ok(2), old),
             ("join_result_nested_empty", "let", "Assert(false);", "", 0, Ok(4), old),
+            ("join_result_range", "let", "Assert(false);", "", 0, Ok(4), old),
+            ("join_result_range_equal", "let", "Assert(false);", "", 0, Ok(1), old),
+            ("join_result_range_reverse", "let", "Assert(false);", "", 0, Ok(1), old),
+            ("join_result_range_top", "let", "Assert(false);", "", 0, Ok(2), old),
+            ("join_result_range_hard", "let", "Assert(n != 1);", "", 0, Err("E_TYPED_TASK_FAILED"), old),
+            ("join_result_range_budget", "let", "Assert(false);", "", 0, Err("E_TYPED_TASK_RANGE_BUDGET"), old),
             ("group_ok", "let", "", "", 0, Ok(7), old),
             ("group_four", "let", "", "", 0, Ok(4), old),
             ("group_depend_ok", "let", "", "", 0, Ok(7), old),
@@ -437,7 +443,32 @@ mod tests {
             ("text_over_limit", "let", "", "", 0, Err("E_TYPED_TASK_CAPTURE_LENGTH"), ("string", "森林", "int32", "")),
         ] {
             let path = root.join(format!("{name}.wang"));
-            let source = if name.starts_with("join_result_nested_") {
+            let source = if name.starts_with("join_result_range") {
+                let (start, end) = match name {
+                    "join_result_range_equal" => (3, 3),
+                    "join_result_range_reverse" => (5, 3),
+                    "join_result_range_top" => (i32::MAX - 1, i32::MAX),
+                    "join_result_range_budget" => (0, 33),
+                    _ => (0, 3),
+                };
+                format!(r#"
+                    async fn worker(n: int32) -> int32 {{ {check} return n; }}
+                    async fn increment(n: int32) -> int32 {{ return n + 1; }}
+                    fn main() -> int32 {{
+                        let start: int32 = {start};
+                        let end: int32 = {end};
+                        var sum: int32 = 0;
+                        for i in start..end {{
+                            let t: Task<int32> = Task.Launch(worker, i);
+                            let r = Task.JoinResult(t);
+                            sum += match (r) {{ Result.Ok(n) => n, Result.Err(code) => code }};
+                        }}
+                        let v: Task<int32> = Task.Launch(increment, sum);
+                        let done = await v;
+                        return done;
+                    }}
+                "#)
+            } else if name.starts_with("join_result_nested_") {
                 let initial = if name == "join_result_nested_yes" { 12 } else { 1 };
                 format!(r#"
                     async fn rejected(n: int32) -> int32 {{ {check} return n; }}
@@ -687,7 +718,10 @@ mod tests {
             assert_eq!(offers, match name {
                 "join_result_lexical" => 3,
                 "join_result_path_yes" | "join_result_path_no" | "join_result_nested_yes" => 2,
-                "join_result_nested_empty" => 1,
+                "join_result_nested_empty" | "join_result_range_equal" | "join_result_range_reverse" => 1,
+                "join_result_range" => 4,
+                "join_result_range_top" | "join_result_range_hard" => 2,
+                "join_result_range_budget" => 0,
                 "join_result_path_hard" => 1,
                 "join_result_serial_err" | "join_result_serial_ok" => 2,
                 "join_result_ok" | "join_result_authored_err" | "join_result_unclassified" | "join_result_serial_hard" => 1,

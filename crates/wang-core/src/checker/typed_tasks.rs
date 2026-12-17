@@ -10,6 +10,7 @@ pub(super) struct Sites {
     pub(super) join: Option<(ExprId, CheckedTypedAwait)>,
     checking_arm: Option<ExprId>,
     owner_block_depth: Option<usize>,
+    owner_loop_depth: usize,
     pub(super) alternatives: Vec<(CheckedTypedLaunch, CheckedTypedAwait)>,
     ticket_depth: usize,
     // Only the oldest outstanding ticket may be awaited. Pending rows are
@@ -166,38 +167,54 @@ impl Checker {
         }
     }
 
-    // Set aside mandatory rows, check each arm with an independent local
-    // ticket environment, then union only original source rows. They are
-    // not a runtime queue: executable CFG rebinds them to their own arm.
-    pub(super) fn check_typed_owner_arms(&mut self, yes: &Block, no: Option<&Block>) -> bool {
+    fn can_open_typed_owner_region(&self, parent_depth: usize, parent_loop: usize) -> bool {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         let stock = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         let stock = false;
-        let depth = self.scopes.len();
-        if !stock || !self.typed_tasks.in_entry || self.loop_depth != 0
-            || (depth != 2 && self.typed_tasks.owner_block_depth != Some(depth))
-            || self.typed_tasks.helper.is_some() || self.typed_tasks.record_worker.is_some()
-            || self.typed_tasks.grouped || self.typed_tasks.join.is_some()
-            || (self.typed_tasks.launch.is_some() && self.typed_tasks.wait.is_none())
-        { return false; }
-        for arm in std::iter::once(yes).chain(no) {
-            let local = Sites { in_entry: true, owner: self.typed_tasks.owner.clone(),
-                owner_block_depth: Some(depth + 1), ..Sites::default() };
-            let outer = std::mem::replace(&mut self.typed_tasks, local);
-            self.check_block(arm, true);
-            let mut inside = std::mem::replace(&mut self.typed_tasks, outer);
-            if inside.launch.is_some() != inside.wait.is_some() {
-                self.error_code(self.current_module, arm.span, "E_TYPED_TASK_CONTEXT",
-                    "a conditional owner arm must observe its own task before the merge");
-            }
-            inside.prior.extend(inside.launch.zip(inside.wait));
-            if !inside.prior.is_empty() || !inside.alternatives.is_empty() {
-                self.typed_tasks.span = arm.span;
-            }
-            self.typed_tasks.alternatives.extend(inside.prior);
-            self.typed_tasks.alternatives.extend(inside.alternatives);
+        stock && self.typed_tasks.in_entry && parent_loop == self.typed_tasks.owner_loop_depth
+            && (parent_depth == 2 || self.typed_tasks.owner_block_depth == Some(parent_depth))
+            && self.typed_tasks.helper.is_none() && self.typed_tasks.record_worker.is_none()
+            && !self.typed_tasks.grouped && self.typed_tasks.join.is_none()
+            && (self.typed_tasks.launch.is_none() || self.typed_tasks.wait.is_some())
+    }
+
+    // Checker visits an owned child once. Its rows belong to that syntax
+    // region, not to the enclosing mandatory stream or a runtime iteration.
+    fn check_typed_owner_region(&mut self, body: &Block) {
+        let local = Sites { in_entry: true, owner: self.typed_tasks.owner.clone(),
+            owner_block_depth: Some(self.scopes.len() + 1), owner_loop_depth: self.loop_depth,
+            ..Sites::default() };
+        let outer = std::mem::replace(&mut self.typed_tasks, local);
+        self.check_block(body, true);
+        let mut inside = std::mem::replace(&mut self.typed_tasks, outer);
+        if inside.launch.is_some() != inside.wait.is_some() {
+            self.error_code(self.current_module, body.span, "E_TYPED_TASK_CONTEXT",
+                "a typed owner region must observe its own task before normal exit");
         }
+        inside.prior.extend(inside.launch.zip(inside.wait));
+        if !inside.prior.is_empty() || !inside.alternatives.is_empty() {
+            self.typed_tasks.span = body.span;
+        }
+        self.typed_tasks.alternatives.extend(inside.prior);
+        self.typed_tasks.alternatives.extend(inside.alternatives);
+    }
+
+    pub(super) fn check_typed_owner_arms(&mut self, yes: &Block, no: Option<&Block>) -> bool {
+        if !self.can_open_typed_owner_region(self.scopes.len(), self.loop_depth) { return false; }
+        for arm in std::iter::once(yes).chain(no) {
+            self.check_typed_owner_region(arm);
+        }
+        true
+    }
+
+    // The for-index lexical scope and its loop nesting are already active.
+    // Only this exact checked signed range can establish iteration ownership.
+    pub(super) fn check_typed_owner_range(&mut self, body: &Block, ty: &Type) -> bool {
+        if !matches!(ty, Type::Int(_))
+            || !self.can_open_typed_owner_region(self.scopes.len() - 1, self.loop_depth - 1)
+        { return false; }
+        self.check_typed_owner_region(body);
         true
     }
 
@@ -207,7 +224,8 @@ impl Checker {
         let stock_profile = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         let stock_profile = false;
-        let stock = stock_profile && self.typed_tasks.in_entry && self.loop_depth == 0
+        let stock = stock_profile && self.typed_tasks.in_entry
+            && self.loop_depth == self.typed_tasks.owner_loop_depth
             && self.typed_tasks.helper.is_none() && !self.typed_tasks.grouped && self.typed_tasks.join.is_none();
         let nominated = stock && (depth == 2 || self.typed_tasks.owner_block_depth == Some(depth))
             && (self.typed_tasks.launch.is_none() || self.typed_tasks.wait.is_some());
@@ -238,7 +256,8 @@ impl Checker {
             Some(site) => self.scopes.len() == 3 && init.id == site,
             None => self.scopes.len() == self.typed_tasks.ticket_depth
                 && (self.scopes.len() == 2
-                    || (recoverable && self.typed_tasks.owner_block_depth == Some(self.scopes.len()))),
+                    || (recoverable && self.typed_tasks.owner_block_depth == Some(self.scopes.len())
+                        && self.loop_depth == self.typed_tasks.owner_loop_depth)),
         };
         if !self.typed_tasks.in_entry || !at_lexical_site || mutable || self.typed_tasks.wait.is_some() {
             self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
@@ -300,7 +319,8 @@ impl Checker {
         }
         let serial = self.typed_tasks.launch.is_some();
         let depth = self.scopes.len();
-        let in_owner_block = self.typed_tasks.owner_block_depth == Some(depth);
+        let in_owner_block = self.typed_tasks.owner_block_depth == Some(depth)
+            && self.loop_depth == self.typed_tasks.owner_loop_depth;
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         let allow_serial = self.profile == ExecutorProfile::FreshSourceTypedDeadline;
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
@@ -874,6 +894,43 @@ mod tests {
         for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
             ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
         { assert!(checked(src.into(), profile).is_err()); }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn checked_signed_range_has_a_closed_reusable_turn_and_common_pair() {
+        let src = r#"
+            async fn worker(n: int32) -> int32 { return n + 1; }
+            fn main() -> int32 {
+                let start: int32 = 0;
+                let end: int32 = 3;
+                var sum: int32 = 0;
+                for index in start..end {
+                    let t: Task<int32> = Task.Launch(worker, index);
+                    let a = Task.JoinResult(t);
+                    sum += match (a) { Result.Ok(n) => n, Result.Err(code) => code };
+                }
+                let next: Task<int32> = Task.Launch(worker, sum);
+                let n = await next;
+                return n;
+            }
+        "#;
+        let stock = ExecutorProfile::FreshSourceTypedDeadline;
+        let project = checked(src.into(), stock).unwrap();
+        let main = &project.functions[&project.main_key().unwrap()];
+        let Some(crate::ir::CheckedRootTasks::Conditional(actions)) =
+            crate::ir::CheckedRootTasks::ordinary(&project, main) else { panic!("expected reusable range proof") };
+        use crate::ir::CheckedOwnerAction::{Pair, Repeat};
+        let [Repeat { body, .. }, Pair(common)] = actions.as_slice() else { panic!("wrong merged shape") };
+        assert!(matches!(body.as_slice(), [Pair(inside)] if inside.wait().recoverable));
+        assert!(!common.wait().recoverable);
+        for bad in [
+            src.replace("sum += match", "break; sum += match"),
+            src.replace("sum += match", "continue; sum += match"),
+            src.replace("sum += match", "return sum; sum += match"),
+            src.replace("sum += match", "Io.Println(sum); sum += match"),
+            src.replace("let a = Task.JoinResult(t);", "let a: Result<int32, int32> = Result.Ok(0);"),
+        ] { assert!(checked(bad, stock).is_err()); }
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
