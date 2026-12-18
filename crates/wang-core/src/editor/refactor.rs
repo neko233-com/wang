@@ -45,6 +45,7 @@ const NAME: Refusal = Refusal { code: "E_REFACTOR_NAME", message: "replacement i
 const BOUNDS: Refusal = Refusal { code: "E_REFACTOR_LIMIT", message: "edit count, byte budget, or exact-token validation refused the plan" };
 const PATCH: Refusal = Refusal { code: "E_REFACTOR_OVERLAY", message: "edited in-memory graph does not preserve the exact checked call sites" };
 const PLAN_MISMATCH: Refusal = Refusal { code: "E_REFACTOR_PLAN_MISMATCH", message: "expected rename plan is malformed or does not match the exact checked target and edits" };
+const SYMBOL_MISMATCH: Refusal = Refusal { code: "E_REFACTOR_SYMBOL_MISMATCH", message: "expected symbol is malformed or does not match the checked selection" };
 const STALE: Refusal = Refusal { code: "E_REFACTOR_STALE", message: "the expected snapshot is stale or checked inputs changed before the plan was emitted" };
 
 #[derive(Debug, Serialize)]
@@ -498,7 +499,18 @@ enum PatchMode {
 pub fn plan_rename(
     project: &Path, file: &str, offset: usize, replacement: &str, expected: Option<&str>,
 ) -> Result<RenamePlan, Refusal> {
-    prepare_rename(project, file, offset, replacement, expected, PatchMode::Preview).map(|(plan, _)| plan)
+    prepare_rename(project, file, offset, replacement, expected, None, PatchMode::Preview)
+        .map(|(plan, _)| plan)
+}
+
+/// Preview a rename only for the exact selection previously reported in
+/// the same checked snapshot. This is not lookup by ID or edit permission.
+pub fn plan_rename_with_symbol(
+    project: &Path, file: &str, offset: usize, replacement: &str,
+    expected_snapshot: &str, expected_symbol: &str,
+) -> Result<RenamePlan, Refusal> {
+    prepare_rename(project, file, offset, replacement, Some(expected_snapshot),
+        Some(expected_symbol), PatchMode::Preview).map(|(plan, _)| plan)
 }
 
 /// Rebuild one previously previewed semantic rename and hand it off as a
@@ -535,7 +547,7 @@ fn checked_rename_patch(
 ) -> Result<Vec<u8>, Refusal> {
     if !is_sha256_pin(expected) { return Err(STALE); }
     if expected_plan.is_some_and(|pin| !is_sha256_pin(pin)) { return Err(PLAN_MISMATCH); }
-    let (plan, rendered) = prepare_rename(project, file, offset, replacement, Some(expected), mode)
+    let (plan, rendered) = prepare_rename(project, file, offset, replacement, Some(expected), None, mode)
         .map_err(|error| {
             if matches!(mode, PatchMode::Multi) && error.code == patch::HANDOFF.code {
                 patch::MULTI_HANDOFF
@@ -551,12 +563,19 @@ fn checked_rename_patch(
 
 fn prepare_rename(
     project: &Path, file: &str, offset: usize, replacement: &str, expected: Option<&str>,
-    mode: PatchMode,
+    expected_symbol: Option<&str>, mode: PatchMode,
 ) -> Result<(RenamePlan, Option<Vec<u8>>), Refusal> {
     if path_label(Path::new(file)).as_deref() != Some(file) { return Err(INPUT); }
     if !validate_name(replacement) { return Err(NAME); }
     let (root, base) = open_snapshot(project, expected)?;
+    if expected_symbol.is_some_and(|pin| !pin.strip_prefix("wref1:").is_some_and(is_sha256_pin)) {
+        return Err(SYMBOL_MISMATCH);
+    }
     let symbol = select_symbol(&base, file, offset)?;
+    let snapshot_symbol_id = snapshot_symbol_id(&base, &symbol);
+    if expected_symbol.is_some_and(|pin| pin != snapshot_symbol_id.as_str()) {
+        return Err(SYMBOL_MISMATCH);
+    }
     let owner = symbol.owner;
     let name = symbol.name.as_str();
     let token = symbol.token;
@@ -612,7 +631,6 @@ fn prepare_rename(
     ensure_current(project, &root, &base)?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let inputs = snapshot_inputs(&base);
-    let snapshot_symbol_id = snapshot_symbol_id(&base, &symbol);
     let plan_sha256 = rename_plan_sha256(&base.sha, &snapshot_symbol_id, name, replacement, &files);
     Ok((RenamePlan {
         scope: LOCAL_SCOPE,

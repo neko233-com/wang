@@ -81,6 +81,8 @@ stdout 是一行 `wang-refactor-rename/1` JSON。成功时 `plan` 包含作用�
 wang refactor find-usages path/to/package --file src/main.wang --at-byte 142
 ```
 
+Agent 可以把返回的 `declaration.path`、`declaration.start` 作为 `--file`、`--at-byte`，把 `snapshot_sha256`、`snapshot_symbol_id` 分别传给 `refactor rename --expect-snapshot`、`--expect-symbol`，再指定 `--to`。即使同一图里另一个函数同名，符号不匹配也不会返回计划。两个标记只适用于这次检查的快照；它们不提供按 ID 查找、写入或应用权限。
+
 这是重命名之前的只读查询，不需要先选择新名字。stdout 为一行
 `wang-refactor-usages/1` JSON。成功的 `report` 包含函数名、单独的
 `declaration`、按路径和 UTF-8 字节位置排序的 `usages`、同一份

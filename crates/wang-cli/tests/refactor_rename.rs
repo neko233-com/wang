@@ -328,6 +328,71 @@ fn checked_rename_plan_keeps_aliases_and_unrelated_bindings_across_raw_byte_file
 }
 
 #[test]
+fn find_usages_symbol_pins_a_read_only_rename_preview() {
+    let fixture = Fixture(support::exclusive_temp_dir("checked-refactor-symbol-pin"));
+    let original = [("wang.toml", MANIFEST), ("main.wang", MAIN), ("util.wang", UTIL), ("other.wang", OTHER)];
+    for (file, source) in original {
+        fs::write(fixture.0.join(file), source).unwrap();
+    }
+    let call = MAIN.find("logic.Refresh").unwrap() + "logic.".len();
+    let usage = parse(run_refactor(&fixture, &format!(
+        "refactor find-usages . --file main.wang --at-byte {call}",
+    )), 0);
+    let report = &usage["report"];
+    let snapshot = report["snapshot_sha256"].as_str().unwrap();
+    let symbol = report["snapshot_symbol_id"].as_str().unwrap();
+    let declaration = &report["declaration"];
+    let file = declaration["path"].as_str().unwrap();
+    let position = declaration["start"].as_u64().unwrap();
+    assert_eq!(file, "util.wang");
+    assert_eq!(position, 3);
+    let digest = |s: &str| s.len() == 64 && s.bytes().all(|b|
+        b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    assert!(digest(snapshot) && symbol.strip_prefix("wref1:").is_some_and(digest));
+    let preview = |file: &str, position: u64, expected: i32| {
+        assert!(matches!(file, "util.wang" | "other.wang"));
+        parse(run_refactor(&fixture, &format!(
+            "refactor rename . --file {file} --at-byte {position} --to Reload --expect-snapshot {snapshot} --expect-symbol {symbol}",
+        )), expected)
+    };
+    let planned = preview(file, position, 0);
+    assert_eq!(planned["plan"]["snapshot_symbol_id"], symbol);
+    assert_eq!(planned["plan"]["snapshot_sha256"], snapshot);
+    assert_eq!(planned["plan"]["files"].as_array().unwrap().len(), 2);
+    assert!(planned["plan"]["files"].as_array().unwrap().iter()
+        .any(|file| file["path"] == "util.wang"));
+    assert!(!planned["plan"]["files"].as_array().unwrap().iter()
+        .any(|file| file["path"] == "other.wang"));
+
+    let refused = preview("other.wang", 3, 1);
+    assert_eq!(refused["diagnostics"][0]["code"], "E_REFACTOR_SYMBOL_MISMATCH");
+    assert!(refused["plan"].is_null());
+    assert!(!refused.to_string().contains(symbol));
+
+    let missing_snapshot = run_refactor(&fixture, &format!(
+        "refactor rename . --file util.wang --at-byte 3 --to Reload --expect-symbol {symbol}",
+    ));
+    assert!(missing_snapshot.issues.is_empty());
+    assert_eq!(missing_snapshot.status.and_then(|status| status.code()), Some(2));
+    assert!(missing_snapshot.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&missing_snapshot.stderr).contains("--expect-snapshot"));
+
+    // Keep the declaration at the same offset; even so the old report cannot
+    // authorize a plan for the modified checked snapshot.
+    let changed = format!("{OTHER}// changed snapshot\r\n");
+    fs::write(fixture.0.join("other.wang"), &changed).unwrap();
+    let stale = preview(file, position, 1);
+    assert_eq!(stale["diagnostics"][0]["code"], "E_REFACTOR_STALE");
+    assert!(stale["plan"].is_null());
+    assert!(!stale.to_string().contains(symbol));
+    for (file, source) in original {
+        let expected = if file == "other.wang" { changed.as_bytes() } else { source.as_bytes() };
+        assert_eq!(fs::read(fixture.0.join(file)).unwrap(), expected);
+    }
+    assert!(!fixture.0.join("wang.lock").exists());
+}
+
+#[test]
 fn checked_rename_patch_hands_off_exact_bytes_without_touching_sources() {
     const SOURCE: &str = concat!(
         "// é🌱 Paint stays\r\n", "fn paint() -> int32 { return 7; }\r\n",

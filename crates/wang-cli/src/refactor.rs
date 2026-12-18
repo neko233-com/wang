@@ -3,7 +3,8 @@ use std::{io::{self, Write}, path::PathBuf};
 use clap::Subcommand;
 use serde_json::json;
 use wang_core::editor::refactor::{
-    find_usages, plan_rename, rename_patch, rename_patch_multi, rename_patch_with_plan, FORMAT, USAGES_FORMAT,
+    find_usages, plan_rename, plan_rename_with_symbol, rename_patch, rename_patch_multi,
+    rename_patch_with_plan, FORMAT, USAGES_FORMAT,
 };
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 use wang_core::editor::refactor::{export_navigation_index, navigation_hints, navigation_site};
@@ -26,6 +27,9 @@ pub(crate) enum Command {
         /// Refuse if this prior checked graph's snapshot SHA-256 is stale.
         #[arg(long)]
         expect_snapshot: Option<String>,
+        /// Require the exact snapshot_symbol_id from find-usages, not just the displayed name.
+        #[arg(long, requires = "expect_snapshot")]
+        expect_symbol: Option<String>,
     },
     /// Recheck a previewed rename and emit a text patch. One file by default; never applies it.
     RenamePatch {
@@ -173,8 +177,14 @@ pub(crate) fn run(command: Command) -> i32 {
                 "site": site,
             }), 0)
         }
-        Command::Rename { project, file, at_byte, replacement, expect_snapshot } => {
-            match plan_rename(&project, &file, at_byte, &replacement, expect_snapshot.as_deref()) {
+        Command::Rename { project, file, at_byte, replacement, expect_snapshot, expect_symbol } => {
+            let checked = match (expect_snapshot.as_deref(), expect_symbol.as_deref()) {
+                (Some(snapshot), Some(symbol)) =>
+                    plan_rename_with_symbol(&project, &file, at_byte, &replacement, snapshot, symbol),
+                (snapshot, None) => plan_rename(&project, &file, at_byte, &replacement, snapshot),
+                (None, Some(_)) => return 2, // rejected by clap before dispatch
+            };
+            match checked {
                 Ok(plan) => (json!({ "format": FORMAT, "ok": true, "plan": plan, "diagnostics": [] }), 0),
                 Err(error) => (json!({ "format": FORMAT, "ok": false, "plan": null, "diagnostics": [error] }), 1),
             }
