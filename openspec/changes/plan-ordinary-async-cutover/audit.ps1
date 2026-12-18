@@ -11,7 +11,7 @@ if ($ledger.Count -ne 29) { throw 'Expected 29 continuation rows in the migratio
 
 # This scanner is intentionally limited to the checked-in one-line launch
 # shapes. Review new syntax (especially interpolation) before changing counts.
-$sync = @{ 'examples/async.wang' = '4/3'; 'tests/typed-task-await.test.wang' = '2/5' }
+$sync = @{ 'examples/Async.wang' = '4/3'; 'tests/typed-task-await.test.wang' = '2/5' }
 $t = @{ workers = 0; starts = 0; instance = 0; alias = 0; static = 0; selectors = 0;
         main = 0; resumed = 0; bound = 0; sent = 0; dropped = 0 }
 Push-Location -LiteralPath $root

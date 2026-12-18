@@ -20,7 +20,7 @@ try {
     $playground = Join-Path $root "site\playground"
     if (Test-Path -LiteralPath $playground) { Remove-Item -LiteralPath $playground -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $playground | Out-Null
-    & $wang build "examples\tour.wang" --target wasm -o $playground
+    & $wang build "examples\Tour.wang" --target wasm -o $playground
     if ($LASTEXITCODE -ne 0) { throw "wasm playground build failed" }
 
     Copy-Item "scripts\install.ps1" "site\install.ps1" -Force

@@ -15,7 +15,7 @@ fn main() {
 }
 ```
 
-要保存可覆盖的预览文件，另行导入 `fs`，在授权的可写路径上用 `fs.write_byte_buf_atomic("preview.png", image.data);`，不要写十六进制文本。成功提交完整文件后才替换上一版；这不是掉电恢复保证。[图集示例](../examples/atlas_png.wang)直接导出较大缓冲中的 2 × 2 子区域。
+要保存可覆盖的预览文件，另行导入 `fs`，在授权的可写路径上用 `fs.write_byte_buf_atomic("preview.png", image.data);`，不要写十六进制文本。成功提交完整文件后才替换上一版；这不是掉电恢复保证。[图集示例](../examples/AtlasPng.wang)直接导出较大缓冲中的 2 × 2 子区域。
 
 ## 布局和预算
 

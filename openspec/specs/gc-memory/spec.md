@@ -55,14 +55,14 @@ MUST 按 `value.rs` 的枚举表示实现赋值与传参：`Str` 为 `Rc<str>`�
 #### Scenario: R3-cycle-collect 场景（新口径）
 - **Given** 两个列表 `a`、`b` 互 push 对方并丢弃，**When** 作用域退出，**Then** 无收集器回收该环；其 `Rc` 计数保持 ≥ 1，槽位存活至进程结束（leak by design）。
 - **Given** `let keep = List.New(); keep.push(7);` 仍被局部变量持有，**When** 作用域内读取，**Then** 列表内容不变；离开作用域后由引用计数即时释放。
-- **Given** `class Node { children: List<Node> }`，`a.children.push(a)` 形成自环，**When** 作用域退出，**Then** 该自环不被清空；新示例 `examples/gc.wang` 只打印可达对象字段数与无环容器长度，不再打印收集槽位数。
+- **Given** `class Node { children: List<Node> }`，`a.children.push(a)` 形成自环，**When** 作用域退出，**Then** 该自环不被清空；新示例 `examples/Gc.wang` 只打印可达对象字段数与无环容器长度，不再打印收集槽位数。
 
 **R3-cycle-collect 约束与验证依据**
 
 解释器与 Cranelift 原生运行时都不使用 trial-deletion 循环收集器。不扫描引用、不做 mark-sweep，不通过清空容器打断环；引用环仍可能泄漏。紧凑 `struct` 是值，不是堆上引用对象。
 
 - 现状：无环垃圾仍由 `Rc` 引用计数即时回收；**互相引用形成的环引用是设计内泄漏（leak by design）**，进程存活期间不会被回收，直到 VM 销毁。
-- 依据：`value.rs` 仅保留供 `wang analysis` 读取存活槽位的被动弱槽注册表，不遍历边、不清容器；`examples/gc.wang` MUST 分别在解释器与严格原生模式下运行，比较输出与退出码。
+- 依据：`value.rs` 仅保留供 `wang analysis` 读取存活槽位的被动弱槽注册表，不遍历边、不清容器；`examples/Gc.wang` MUST 分别在解释器与严格原生模式下运行，比较输出与退出码。
 - 约束 1：本切片 MUST NOT 引入新的 tracing GC、栈扫描或堆压缩；所有权/借用/arena 模型属 S1/S2/S3，不在本轮范围。
 - 约束 2：环引用的回收策略（显式 `rc/arc` 弱引用、帧 arena、所有权检查）在 S1/S2 落地前，文档 MUST 标 `planned`，不得宣称已自动回收。
 - 约束 3：解释器和 Cranelift 原生运行时 MUST 均不含 trial-deletion 收集器；任何后端若重新出现引用跟踪或标记清扫代码，视为回退。
@@ -104,7 +104,7 @@ S0 移除了收集器 API 与自动触发路径：
 
 ### Requirement: R6-benchmark — 性能可测量指标与基准工具 [partial]
 
-已具备功能级回归：`examples/gc.wang` 提供可复现的 CLI 输出（可达对象字段数 + 无环容器长度）；旧三条环回收/可达保留/自动阈值测试随 R3/R5 收集器拆除而删除，替代回归为 `wang test . -j 8` 全量套件无崩溃、无 OOM（见 R6 基准口径）。
+已具备功能级回归：`examples/Gc.wang` 提供可复现的 CLI 输出（可达对象字段数 + 无环容器长度）；旧三条环回收/可达保留/自动阈值测试随 R3/R5 收集器拆除而删除，替代回归为 `wang test . -j 8` 全量套件无崩溃、无 OOM（见 R6 基准口径）。
 
 尚未具备：CI 基准、峰值堆内存统计 API、10 万次分配耗时基线。以下为待落地契约：
 

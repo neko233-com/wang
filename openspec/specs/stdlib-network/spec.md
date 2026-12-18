@@ -82,7 +82,7 @@
 
 - `net::tests::websocket_client_roundtrip`：Wang `WebsocketConnect` 连接 std `TcpListener` + tungstenite 服务端，发送 `ping` 并收到回显。
 - `net::tests::websocket_server_roundtrip`：Wang `WebsocketListen` / `WebsocketAccept` 服务端与 tungstenite 客户端完成 `hello` 回显。
-- CLI 双进程实测：`examples/ws_echo.wang` 服务端输出 `recv=hello`，`examples/ws_client.wang` 客户端输出 `reply=echo:hello`。
+- CLI 双进程实测：`examples/WsEcho.wang` 服务端输出 `recv=hello`，`examples/WsClient.wang` 客户端输出 `reply=echo:hello`。
 - 公网 TLS 实测：`WebsocketConnect("wss://ws.postman-echo.com/raw")` 发送 `wss-ping` 后 `WebsocketRecv` 返回 `wss-ping`；验证 rustls 证书链与服务端握手路径。
 
 ### Requirement: R3-wasm-unavailable — wasm32 目标调用 MUST 失败 [implemented]
@@ -163,7 +163,7 @@
 
 - Rust 单测：`net::tests::tcp_byte_into_roundtrip`、`net::tests::tcp_recv_into_partial_window`、`net::tests::udp_byte_into_roundtrip`。
 - Wang 用例：`crates/wang-core/stdlib/tests/Net.test.wang`（TCP 回显、偏移窗口部分接收、UDP 回环）。
-- 基准：`examples/net_bench_bytes.wang`（吞吐 / 分配代理 / 64B P50/P99，原始数字见 [`../../docs/net.md`](../../../docs/net.md) §实测数据）。
+- 基准：`examples/NetBenchBytes.wang`（吞吐 / 分配代理 / 64B P50/P99，原始数字见 [`../../docs/net.md`](../../../docs/net.md) §实测数据）。
 
 ### Requirement: R8-hosted — Linux musl 原生套接字
 Linux hosted native MUST 支持 TCP/UDP 句柄、地址、超时、文本、hex 与二进制窗口。监听器不能设置读超时；零和负值取消读超时。关闭后编号不得重用。非法句柄、类型、地址和窗口在访问缓冲或阻塞前诊断。

@@ -124,7 +124,7 @@ For int64 and bool atomics the VM and standalone Windows x64 runtime MUST apply 
 
 - `par_for(n, fn)` 与 `parallel(range)` 迭代器当前未实现；阻塞项是 Wang 值模型缺少
   一等闭包捕获。当前真实扇出走 `Task.Launch` + `Channel`/`WaitGroup` 手动分块，
-  示例见 `docs/sync.md` §6 与 `examples/par_for_manual.wang`。
+  示例见 `docs/sync.md` §6 与 `examples/ParForManual.wang`。
 - 在闭包值落地前，不得在文档或代码注释里声称存在内置线程池并行迭代器。
 
 **非目标**

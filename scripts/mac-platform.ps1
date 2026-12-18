@@ -42,7 +42,7 @@ if (!$NoDocker) {
             Expect $arch 'Linux x86_64'
             # Share just the disposable tree. Test programs need a writable scratch directory.
             $opts += @('--mount',"type=bind,src=$PWD,dst=/src",'-w','/src','-i',$image,'/src/target/kiri-check/x86_64-unknown-linux-musl/debug/wang')
-            Expect (docker @opts run examples/hello.wang) 'hello wang, total = 10'
+            Expect (docker @opts run examples/Hello.wang) 'hello wang, total = 10'
             Expect (docker @opts script -e '6 * 7') '42'
             Expect (' 你好 ' | docker @opts script --input -e 'input.Trim()') '你好'
             Expect ('{"k":42}' | docker @opts script --each scripts/json-field.script.wang -- k) '42'
@@ -62,7 +62,7 @@ Gate 'Darwin arm64 build' {
     rustc -V
     cargo build --locked -p wang-cli -p wang-host --target $target
     file $cli
-    Expect (& $cli run examples/hello.wang) 'hello wang, total = 10'
+    Expect (& $cli run examples/Hello.wang) 'hello wang, total = 10'
 }
 Gate 'Darwin Rust workspace' { cargo test --workspace --locked --target $target --no-fail-fast }
 if (Test-Path $cli) {
@@ -72,8 +72,8 @@ if (Test-Path $cli) {
     Gate 'Darwin serial/parallel' { pwsh -NoProfile -File ./scripts/verify-conformance.ps1 -Wang $cli -VmOnly }
     Gate 'Darwin scripts' { pwsh -NoProfile -File ./scripts/script-smoke.ps1 -Wang $cli }
     Gate 'Darwin archive' {
-        & $cli build-lib examples/tour.wang -o build/tour.wanglib
-        Expect (& $cli run build/tour.wanglib) ((& $cli run examples/tour.wang) -join [char]10)
+        & $cli build-lib examples/Tour.wang -o build/tour.wanglib
+        Expect (& $cli run build/tour.wanglib) ((& $cli run examples/Tour.wang) -join [char]10)
     }
     Gate 'Darwin Cranelift parity' { pwsh -NoProfile -File ./scripts/verify-aot.ps1 -Wang $cli }
     Gate 'Darwin native suite' { & $cli test . --native --strict -q -j 4 }

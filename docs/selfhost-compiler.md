@@ -18,10 +18,10 @@
 
 ```powershell
 $w = (Resolve-Path target/debug/wang.exe).Path
-& $w run selfhost/compile.wang -- examples/hello.wang ir
+& $w run selfhost/compile.wang -- examples/Hello.wang ir
 & $w build-bin selfhost/compile.wang --backend native --no-plugins -o target/bootstrap
 if ($LASTEXITCODE) { throw 'stage 0 failed' }
-& ./target/bootstrap/compile.exe examples/hello.wang c > target/bootstrap/hello.c
+& ./target/bootstrap/compile.exe examples/Hello.wang c > target/bootstrap/hello.c
 if ($LASTEXITCODE) { throw 'compilation failed' }
 cl /nologo /std:c11 /O2 /TC /Fo:target/bootstrap/hello.obj /Fe:target/bootstrap/hello.exe target/bootstrap/hello.c
 if ($LASTEXITCODE) { throw 'C build failed' }

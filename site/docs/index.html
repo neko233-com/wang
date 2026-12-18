@@ -364,9 +364,9 @@ wang build-lib . --target ios -o build/ios/game.wanglib</code></pre>
       <section id="simd" class="docs-section">
         <h2>显式 SIMD 与列式存储</h2>
         <p><code>struct</code> 是按值复制的不可变记录，首期限定 1–4 个 <code>int32</code> 或 <code>float32</code> 字段。<code>class</code> 仍是引用对象。三个 <code>float32</code> 字段的逻辑大小为 12 字节、对齐 4 字节，不等同于内部寄存器宽度。</p>
-        <p>用 <code>wang layout examples/value_layout.wang --type Vector3 --json</code> 查看字段偏移。<code>wang capabilities --json</code> 列出编译器支持边界；<code>wang ir</code> 是语句控制流视图，不是可执行字节码。</p>
+        <p>用 <code>wang layout examples/ValueLayout.wang --type Vector3 --json</code> 查看字段偏移。<code>wang capabilities --json</code> 列出编译器支持边界；<code>wang ir</code> 是语句控制流视图，不是可执行字节码。</p>
         <p><code>int32x4</code> 是按值传递的四通道有符号整数向量，大小与对齐均为 16 字节。<code>Simd.Add</code>、<code>Simd.Sub</code>、<code>Simd.Mul</code> 对每个通道独立进行 32 位回绕运算。<code>Simd.Lane(v, 2)</code> 读取第三个通道；索引必须是 0 到 3 的整数字面量。</p>
-        <p>内置包 <code>soa</code> 按列存储数据，无需添加依赖。下例将四个位置同时加上速度，<code>load4</code> 和 <code>store4</code> 的参数依次为列号、起始行号。行数不是四的倍数时，尾部用 <code>get</code> / <code>set</code> 逐行处理，见 <code>examples/soa.wang</code>。</p>
+        <p>内置包 <code>soa</code> 按列存储数据，无需添加依赖。下例将四个位置同时加上速度，<code>load4</code> 和 <code>store4</code> 的参数依次为列号、起始行号。行数不是四的倍数时，尾部用 <code>get</code> / <code>set</code> 逐行处理，见 <code>examples/Soa.wang</code>。</p>
         <pre><code data-lang="wang">import soa;
 
 fn main() {
@@ -383,20 +383,20 @@ fn main() {
       <section id="build" class="docs-section">
         <h2>AOT 与 WebAssembly</h2>
         <h3>Cranelift 原生 AOT</h3>
-        <pre><code>wang build examples/hello.wang --target native -o build
-./build/hello
+        <pre><code>wang build examples/Hello.wang --target native -o build
+./build/Hello
 
 # 高性能网关：编译掉插件 bootstrap
-wang build-bin examples/hello.wang --backend native -o build/gateway --no-plugins</code></pre>
+wang build-bin examples/Hello.wang --backend native -o build/gateway --no-plugins</code></pre>
         <p><code>wang build --target native</code> 和 <code>wang build-bin --backend native</code> 都使用 Cranelift 生成目标文件并链接运行时，不会回退到解释器。<code>build-bin</code> 默认选择 <code>auto</code>：仅当本机构建未指定 <code>--target</code> 和 <code>--prune</code>，且遇到可回退的工具链故障时，才会打印诊断并改打 VM 包。语言特性不支持时直接报错。</p>
         <p class="doc-note"><b>插件：</b>默认开启，宿主直接嵌进可执行文件，产物仍是单文件。设置 <code>WANG_PLUGIN</code> 后按需解压宿主导入并监听 <code>.wanglib</code>；不设置时直接执行 AOT <code>main</code>，不解压任何文件。<code>--no-plugins</code> 会连宿主字节一起移除，适合延迟敏感网关。原生函数级热替换、签名与活跃帧安全切换仍待补。</p>
         <p class="doc-note"><b>跨平台构建：</b>指定 <code>--target</code> 三元组，交叉构建加 <code>--no-plugins</code> 并配置目标 C 工具链。Linux 发布目标使用 musl。能生成目标文件不等于已完成链接或设备验证。</p>
         <h3>自包含 VM 包</h3>
-        <pre><code>wang build-bin examples/tour.wang -o build/vm --backend vm
-./build/vm/tour</code></pre>
+        <pre><code>wang build-bin examples/Tour.wang -o build/vm --backend vm
+./build/vm/Tour</code></pre>
         <p><code>--backend vm</code> 显式打包 Wang 运行时与 <code>.wanglib</code>，适合需要解释器的程序。它不是另一种原生编译器。</p>
         <h3>WebAssembly（可选实验目标，本轮不维护）</h3>
-        <pre><code>wang build examples/tour.wang --target wasm -o site/playground
+        <pre><code>wang build examples/Tour.wang --target wasm -o site/playground
 node tests/wasm_smoke.mjs site/playground</code></pre>
         <p>产物是自包含 <code>index.html</code> + <code>wang_wasm.wasm</code> + <code>bundle.json</code>。浏览器必须经 HTTP 提供目录，<code>file://</code> 会被拦截。该目标不是主推交付路径，兼容性与体积优化本轮不维护。</p>
         <p>Unity WebGL：每个 Wasm 实例一份单线程 VM，<code>wang func</code> 为 FIFO 协作队列；接入 ABI 与 StreamingAssets 布局见 <a href="https://github.com/neko233-com/wang/blob/main/docs/unity-webgl.md">docs/unity-webgl.md</a>。</p>
@@ -476,12 +476,12 @@ wang build . --mode lib -o build/game.wanglib</code></pre>
         <h3>AOT 性能基准（release，对 Go）</h3>
         <p>完整表格与口径见 <code>docs/benchmarks.md</code>：递归 fib(30) 与 Go 持平 1.00×；整数/浮点循环落后 Go 2.13×；Channel 往返为 Go 的 1.48×；朴素字符串拼接为 Go 的 7.36×（两侧都是整串复制的二次方 workload）。<code>List&lt;T&gt;</code> / <code>Map&lt;K,V&gt;</code> 与 <code>json</code> 值类型在原生 AOT 后端为 <code>[unsupported]</code>，未把解释器数字抄进 AOT 单元格。</p>
         <h3>wang pprof</h3>
-        <pre><code>wang pprof examples/tour.wang --top 8
-wang pprof examples/tour.wang --json</code></pre>
+        <pre><code>wang pprof examples/Tour.wang --top 8
+wang pprof examples/Tour.wang --json</code></pre>
         <p>解释器按 inclusive wall time 记录函数调用；JSON 格式为 <code>wang-pprof/1</code>。AOT 当前未插桩。</p>
         <h3>wang analysis</h3>
-        <pre><code>wang analysis examples/tour.wang --json
-wang analysis examples/hello.wang --serve --addr 127.0.0.1:19998 --idle-timeout 5</code></pre>
+        <pre><code>wang analysis examples/Tour.wang --json
+wang analysis examples/Hello.wang --serve --addr 127.0.0.1:19998 --idle-timeout 5</code></pre>
         <p>一次拿到函数栈、堆存活槽位、调用计数、profile 与错误诊断；<code>--serve</code> 走 TCP NDJSON，命令为 <code>snapshot</code> / <code>heap</code> / <code>stack</code> / <code>profile</code> / <code>status</code> / <code>quit</code>，方便 agent 流式读取。仅解释器提供，端点无鉴权，默认只绑本机。</p>
       </section>
 
@@ -493,7 +493,7 @@ wang analysis examples/hello.wang --serve --addr 127.0.0.1:19998 --idle-timeout 
 }</code></pre>
         <pre><code>wang test examples -j 8</code></pre>
         <p>目录下递归发现 <code>*.test.wang</code>（跳过 <code>target</code> / <code>build</code> / <code>dist</code> 等目录）；<code>--all</code> 跑 <code>wang.project.toml</code> 工作区全部成员。<code>--native</code> 用原生 AOT 二进制跑同一批测试文件，编译不了的构造显式计入 <code>unsupported</code>，不静默回退解释器。<code>wang.tasks.toml</code> 提供 Taskfile 式任务：<code>wang task check</code>、<code>build</code>、<code>test</code>、<code>build-wasm</code>、<code>wasm-runtime</code>。</p>
-        <p>mock 支持 <code>mock.set/get/has/clear</code> 值注册表，以及“接口 + 假类”替换：真实类与假类实现同一个 <code>interface</code>，测试注入假类；<code>examples/mock.test.wang</code> 可直接跑。自动 mock 生成器还没实现。</p>
+        <p>mock 支持 <code>mock.set/get/has/clear</code> 值注册表，以及“接口 + 假类”替换：真实类与假类实现同一个 <code>interface</code>，测试注入假类；<code>examples/Mock.test.wang</code> 可直接跑。自动 mock 生成器还没实现。</p>
       </section>
 
       <section id="status" class="docs-section">

@@ -135,7 +135,7 @@ A value struct MAY contain immutable [T; N] fields of int32, uint32, float32, ui
 类型检查器 MUST 接受 `types.rs::Type::from_name` 列出的原始类型名：`void`、`bool`、`int`、`int8`、`int16`、`int32`、`int32x4`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float32x4`、`float64`、`string`、`json`、`any`。短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST NOT 解析；它们没有兼容别名，诊断需给出对应全称。未列出的名字 MUST 解析为错误类型并产出诊断。
 
 #### Scenario: R1-primitive-types 场景
-- **Given** 源码 `var n: int = 0;`，**When** 执行 `wang check examples\hello.wang` 所在包，**Then** 类型解析通过。
+- **Given** 源码 `var n: int = 0;`，**When** 执行 `wang check examples\Hello.wang` 所在包，**Then** 类型解析通过。
 - **Given** 源码 `var n: int32 = 0;`，**When** 检查，**Then** 类型解析通过。
 
 **R1-primitive-types 约束与验证依据**
@@ -148,7 +148,7 @@ A value struct MAY contain immutable [T; N] fields of int32, uint32, float32, ui
 类型系统 MUST 支持以下复合类型：数组 `[T]`、`List<T>`、`Map<K, V>`、`Set<T>`、`Queue<T>`、`ReadOnlyList<T>`、`ReadOnlyMap<K, V>`、`ReadOnlySet<T>`，以及结构体类型（内部键为全限定名，形如 `m0::Vec2`）。
 
 #### Scenario: R2-container-types 场景
-- **Given** `let xs: List<int> = List.New();`，**When** 运行 `examples\tour.wang`，**Then** 输出 `list len=5`，容器元素按 `int` 收窄。
+- **Given** `let xs: List<int> = List.New();`，**When** 运行 `examples\Tour.wang`，**Then** 输出 `list len=5`，容器元素按 `int` 收窄。
 - **Given** `let scores: Map<string, int> = Map.New(); scores.set("wang", 100);`，**When** 运行，**Then** `scores.get("wang")` 返回 `100`。
 - **Given** `struct P { x: float32; y: float32; }`，**When** 检查，**Then** 结构体登记键为模块限定的 `P`，`Type::Struct(key)` 参与字面量构造校验（见 R6）。
 
@@ -220,7 +220,7 @@ A value struct MAY contain immutable [T; N] fields of int32, uint32, float32, ui
 - 约束：方法参数参与运算的现状与边界见 R7（曾存在的缺陷已修复，缺回归测试）。
 
 #### Scenario: R5-let-inference 场景
-- **Given** `let name = "wang";`，**When** 运行 `examples\hello.wang`，**Then** `name` 推断为 `string`，插值输出 `hello wang`。
+- **Given** `let name = "wang";`，**When** 运行 `examples\Hello.wang`，**Then** `name` 推断为 `string`，插值输出 `hello wang`。
 - **Given** `let xs = List.New();`（无标注），**When** 检查，**Then** 诊断要求补 `List<int>` 之类的标注，而非静默通过。
 
 ### Requirement: R6-struct-literal — 结构体字面量字段完整性校验 [implemented]
@@ -240,12 +240,12 @@ A value struct MAY contain immutable [T; N] fields of int32, uint32, float32, ui
 方法参数在签名中保留类型标注，运行期按位置绑定值；参数参与 `*` / `+` 等算术运算已可正常求值。早前 `invalid arithmetic result type` 缺陷已修复，但方法相关回归测试尚未入库（交 v0-2 变更），本需求 MUST NOT 描述为已稳定。
 
 - 依据：`crates/wang-core/src/checker.rs`（方法 `params` 收集，`resolve_type`）、`crates/wang-core/src/interp.rs`（`call_method` 按索引绑定参数）
-- 探测命令：`target\debug\wang.exe run examples\class.wang`
+- 探测命令：`target\debug\wang.exe run examples\Class.wang`
 - 约束：回归测试未入库；参数与成员/字面量混用、溢出转换等边界组合未逐条实机验证。language-core R7 曾引用的同一缺陷现已修复，仍以回归测试补齐为准。
 
 #### Scenario: R7-method-param-ty 场景
 - **Given** 方法 `fn dbl(x: int) -> int { return x * 2; }` 位于 class 内，**When** 调用 `e.dbl(4)`，**Then** 返回 `8`；`fn add(a: int, b: int) -> int { return a + b; }` 调用 `add(1, 2)` 返回 `3`（21:25 基线实测）。
-- **Given** `examples\class.wang` 的 `heal` / `buff`，**When** 执行 `wang run examples\class.wang`，**Then** 输出 `heal -> 120`、`buff -> 240`（`self.hp` 与参数 `amount` / `mult` 参与加减乘均正常）。
+- **Given** `examples\Class.wang` 的 `heal` / `buff`，**When** 执行 `wang run examples\Class.wang`，**Then** 输出 `heal -> 120`、`buff -> 240`（`self.hp` 与参数 `amount` / `mult` 参与加减乘均正常）。
 
 ### Requirement: R8-user-generic-class — 由只读字段推断泛型类 [partial]
 
@@ -287,7 +287,7 @@ A value struct MAY contain immutable [T; N] fields of int32, uint32, float32, ui
 - **WHEN** 上述函数声明返回 T 却写成 `return right`
 - **THEN** 检查器在返回表达式上报告 `E_GENERIC_SLOT`，即使实参偶然同型。
 
-其他普通函数签名仍保留擦除。显式类型实参、约束和通用递归实例化尚未实现。回归见 `specialized_generics.rs` 和 `examples/generics.wang`。
+其他普通函数签名仍保留擦除。显式类型实参、约束和通用递归实例化尚未实现。回归见 `specialized_generics.rs` 和 `examples/Generics.wang`。
 
 ### Requirement: Qualified slots for ordinary checked methods
 

@@ -20,7 +20,7 @@ $wang = (Resolve-Path $(if ($IsWindows) { './target/release/wang.exe' } else { '
 
 ## Il primo programma
 
-Apri `examples/hello.wang`. L’intervallo esclude l’estremo superiore: il programma somma i numeri da 0 a 4 e stampa `hello wang, total = 10`. Nei moduli ordinari le istruzioni terminano con un punto e virgola.
+Apri `examples/Hello.wang`. L’intervallo esclude l’estremo superiore: il programma somma i numeri da 0 a 4 e stampa `hello wang, total = 10`. Nei moduli ordinari le istruzioni terminano con un punto e virgola.
 
 ```wang
 fn main() {
@@ -34,8 +34,8 @@ fn main() {
 ```
 
 ```powershell
-& $wang check examples/hello.wang
-& $wang run examples/hello.wang
+& $wang check examples/Hello.wang
+& $wang run examples/Hello.wang
 ```
 
 ## Wang Script e i flussi di dati
@@ -79,7 +79,7 @@ Salva questo esempio in `score.test.wang`. Il percorso determina il gruppo. Usa 
 & $wang test score.test.wang --strict
 & $wang test tests/conformance --list-groups
 & $wang test tests/conformance --group loops --strict -q -j 8
-& $wang format examples/hello.wang --check
+& $wang format examples/Hello.wang --check
 ```
 
 ## Distribuzione e aggiornamento a caldo

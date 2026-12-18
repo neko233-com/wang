@@ -20,7 +20,7 @@ $wang = (Resolve-Path $(if ($IsWindows) { './target/release/wang.exe' } else { '
 
 ## Program pertama
 
-Buka `examples/hello.wang`. Batas atas tidak termasuk dalam rentang. Program menjumlahkan bilangan 0 hingga 4 dan menampilkan `hello wang, total = 10`. Dalam modul biasa, pernyataan diakhiri dengan titik koma.
+Buka `examples/Hello.wang`. Batas atas tidak termasuk dalam rentang. Program menjumlahkan bilangan 0 hingga 4 dan menampilkan `hello wang, total = 10`. Dalam modul biasa, pernyataan diakhiri dengan titik koma.
 
 ```wang
 fn main() {
@@ -34,8 +34,8 @@ fn main() {
 ```
 
 ```powershell
-& $wang check examples/hello.wang
-& $wang run examples/hello.wang
+& $wang check examples/Hello.wang
+& $wang run examples/Hello.wang
 ```
 
 ## Wang Script dan aliran data
@@ -79,7 +79,7 @@ Simpan contoh ini sebagai `score.test.wang`. Jalur berkas menentukan grup. Gunak
 & $wang test score.test.wang --strict
 & $wang test tests/conformance --list-groups
 & $wang test tests/conformance --group loops --strict -q -j 8
-& $wang format examples/hello.wang --check
+& $wang format examples/Hello.wang --check
 ```
 
 ## Distribusi dan penggantian modul

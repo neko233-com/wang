@@ -63,13 +63,13 @@ VM 单独检查该调用，WebAssembly 不支持。旧的 `Net.TcpSendBytes` 及
 
 ## 实测数据（解释器，本机回环）
 
-> 机器：Windows 本机；debug 构建 `target\debug\wang.exe`；仅 `127.0.0.1` 回环。基准程序：`examples/net_bench_bytes.wang`，块大小 64 KiB，echo ping-pong（客户端发一帧、服务端收回并回显、客户端收回一帧）。吞吐按**客户端两个方向合计**字节数（`2 × payload`）/ 墙钟秒计算。
+> 机器：Windows 本机；debug 构建 `target\debug\wang.exe`；仅 `127.0.0.1` 回环。基准程序：`examples/NetBenchBytes.wang`，块大小 64 KiB，echo ping-pong（客户端发一帧、服务端收回并回显、客户端收回一帧）。吞吐按**客户端两个方向合计**字节数（`2 × payload`）/ 墙钟秒计算。
 >
 > 下列数字来自**解释器**，受解释器分发开销主导，不代表内核回环带宽上限；native AOT 状态见下方边界清单。
 
 ### 回显正确性
 
-`examples/net_echo_bytes.wang` 的历史输出形状（临时端口随运行变化）：
+`examples/NetEchoBytes.wang` 的历史输出形状（临时端口随运行变化）：
 
 ```text
 listen=127.0.0.1:61131
@@ -137,7 +137,7 @@ Wang 分析器当前**没有暴露堆分配计数器**，无法给出逐次分�
 ## 示例
 
 ```wang
-// examples/net_echo_bytes.wang
+// examples/NetEchoBytes.wang
 fn main() {
     let listener = Net.TcpListen("127.0.0.1:0");
     let addr = Net.LocalAddr(listener);

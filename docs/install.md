@@ -127,7 +127,7 @@ $env:DOTNET_ROOT = "<dotnet8 运行时目录>"   # 便携运行时不在仓库�
   - `msiexec /a <msi> TARGETDIR=<临时目录> /qn` 管理性解包退出码 0；解出
     `Languages\wang\wang.exe`、`wang_host.dll`，`wang.exe` 哈希与 `target\release` 一致。
   - 干净 PATH（仅 `C:\Windows\System32`）下解出的 `wang.exe --version` → `wang 1.0.0`，
-    `wang.exe run examples\hello.wang` → `hello wang, total = 10`，退出码 0。
+    `wang.exe run examples\Hello.wang` → `hello wang, total = 10`，退出码 0。
 - **ARM64 MSI：`[built · 结构校验通过；本机未执行]`**。本机是 x64 主机，跑不了 ARM64
   二进制，因此只做 PE 结构与解包校验，未跑 `--version` / `hello.wang`。
   - 工具链（免提权便携路径）：

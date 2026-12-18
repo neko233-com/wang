@@ -20,7 +20,7 @@ $wang = (Resolve-Path $(if ($IsWindows) { './target/release/wang.exe' } else { '
 
 ## 첫 프로그램
 
-`examples/hello.wang`을 열어 보세요. 범위의 끝값은 제외되므로 0부터 4까지 더한 결과인 `hello wang, total = 10`이 출력됩니다. 일반 모듈에서는 문장 끝에 세미콜론을 씁니다.
+`examples/Hello.wang`을 열어 보세요. 범위의 끝값은 제외되므로 0부터 4까지 더한 결과인 `hello wang, total = 10`이 출력됩니다. 일반 모듈에서는 문장 끝에 세미콜론을 씁니다.
 
 ```wang
 fn main() {
@@ -34,8 +34,8 @@ fn main() {
 ```
 
 ```powershell
-& $wang check examples/hello.wang
-& $wang run examples/hello.wang
+& $wang check examples/Hello.wang
+& $wang run examples/Hello.wang
 ```
 
 ## Wang Script와 파이프라인
@@ -79,7 +79,7 @@ fn main() {
 & $wang test score.test.wang --strict
 & $wang test tests/conformance --list-groups
 & $wang test tests/conformance --group loops --strict -q -j 8
-& $wang format examples/hello.wang --check
+& $wang format examples/Hello.wang --check
 ```
 
 ## 배포와 핫 리로드

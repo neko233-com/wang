@@ -14,7 +14,7 @@
 
 | 文件 | 迁移与不可丢的证据 |
 |---|---|
-| [examples/async.wang](../examples/async.wang) | `Player.load`、`identity`、`fetch_score`、`main` 改同步，去掉 3 个真实前缀，移至同步示例，保留 `player = Neko, score = 427`。原路径换成真挂起示例；同步更新语言参考 §13 和开发门禁，不再拿旧 `async/await ok` 证明异步。 |
+| [examples/Async.wang](../examples/Async.wang) | `Player.load`、`identity`、`fetch_score`、`main` 改同步，去掉 3 个真实前缀，移至同步示例，保留 `player = Neko, score = 427`。原路径换成真挂起示例；同步更新语言参考 §13 和开发门禁，不再拿旧 `async/await ok` 证明异步。 |
 | [tests/typed-task-await.test.wang](../tests/typed-task-await.test.wang) | 两个 `@test` 改同步，去掉 5 个前缀，保留 counted 的实例 Join、实例 Await、静态 Join 各执行一次且 reads=3，集合 Join 得到 left/right、自定义 Join 得到 27。同步改 [foundation.rs](../crates/wang-cli/tests/foundation.rs) 的函数名和 IR 断言：普通调用无 await 指令，另用真异步样例断言启动、挂起与终态。 |
 
 ## 必须先补实现的 29 个续体夹具

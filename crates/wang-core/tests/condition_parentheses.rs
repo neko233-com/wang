@@ -221,7 +221,7 @@ fn shipped_sources_have_no_stranded_bare_conditions() {
             "crates/wang-core/stdlib/BigInt.wang",
             "crates/wang-core/tests/support/checked_arena_aliases.wang.txt",
             "ergonomics/newcomer/gizmo_drag.wang",
-            "examples/async.wang",
+            "examples/Async.wang",
             "scripts/json-field.script.wang",
             "selfhost/back/c.wang",
             "tests/parenthesized-conditions.test.wang",

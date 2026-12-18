@@ -3,13 +3,13 @@
 A Wang reader for **Cranelift** build manifests. Written, pending consolidated verification. The default unit of inspection is the **module**. Run in PowerShell 7 from the repository root:
 
 ```powershell
-wang build-bin examples/hello.wang --backend native --no-plugins -o build/hello
+wang build-bin examples/Hello.wang --backend native --no-plugins -o build/hello
 wang run tools/retention -- build/hello/wang.pack.json
 wang run tools/retention -- --list --imports build/hello/wang.pack.json
 wang run tools/retention -- --why m0 build/hello/wang.pack.json
 ```
 
-The first line reports the target and included/checked module count. Each row has the build-local ID, file name and state, for example `m0 hello.wang included`. Use the ID, not the basename: distinct modules can have the same name. An excluded module can still appear in the checked source graph. The report does not enumerate packages the compiler never loaded.
+The first line reports the target and included/checked module count. Each row has the build-local ID, file name and state, for example `m0 Hello.wang included`. Use the ID, not the basename: distinct modules can have the same name. An excluded module can still appear in the checked source graph. The report does not enumerate packages the compiler never loaded.
 
 - With no query, all modules are shown. `--why m0` selects a row and shows one source import path from the entry module, not a runtime call stack. A disconnected node is reported as unavailable. Add `--list` to keep all rows.
 - `--imports` shows direct import IDs, package edges and observed image libraries. An unavailable import table is not evidence of zero dependencies. Object references and PE entry names appear only if present.

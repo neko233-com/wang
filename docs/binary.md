@@ -82,7 +82,7 @@ fn main() {
 - 非空时每侧步幅必须至少为行宽，最后一行的有效字节必须完整，不需要最后一行之后的填充。参数不合法或任一侧空间不足时返回 false，不会写入前面几行。修正参数或更换缓冲后可以重试。
 - 非空复制耗时与有效字节总数成正比，不创建临时图像或行缓冲。调用时需自行排除并发读写冲突。负步幅、像素转换、图像文件解码均不在此接口范围内。
 
-[图集示例](../examples/atlas_rows.wang)分别演示把紧密 RGBA 图块放到更宽的图集中、从交错 RGBA 提取连续的 alpha 通道。
+[图集示例](../examples/AtlasRows.wang)分别演示把紧密 RGBA 图块放到更宽的图集中、从交错 RGBA 提取连续的 alpha 通道。
 
 ## 变长整数（已写待验）
 
@@ -125,6 +125,6 @@ fn main() {
 
 窗口参数为 `int32`，按字节使用半开区间 `[offset, offset + count)`。先验证整个窗口再读；不切片、不复制载荷、不修改缓冲。第十字节的溢出规则只在该字节属于窗口时生效。返回的 `size` 仍相对当前偏移；旧入口仍读取到缓冲末尾。
 
-实现只用 Wang 和 Bytes、Panic 等原语，不依赖套接字或 framing。分块与限额策略见 [framing](framing.md)，实用示例见[库存变动](../examples/stock_delta.wang)。窗口入口的解释器、冷包和 Win64 证据待单次定向验收。
+实现只用 Wang 和 Bytes、Panic 等原语，不依赖套接字或 framing。分块与限额策略见 [framing](framing.md)，实用示例见[库存变动](../examples/StockDelta.wang)。窗口入口的解释器、冷包和 Win64 证据待单次定向验收。
 
 测试入口：`crates/wang-core/stdlib/tests/Binary.test.wang`，负例见 `crates/wang-core/tests/language.rs`。

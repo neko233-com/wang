@@ -158,7 +158,7 @@ Field getters, `day_of_week` (1=Monday .. 7=Sunday), `day_of_year`,
 ## Test
 
 ```pwsh
-wang run examples/stdlib_datetime_cron.wang
+wang run examples/StdlibDatetimeCron.wang
 wang test crates/wang-core/stdlib/tests/DateTime.test.wang --strict -j 1
 wang test crates/wang-core/stdlib/tests/DateTime.test.wang --native --strict -j 1
 ```

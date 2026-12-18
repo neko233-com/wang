@@ -13,4 +13,4 @@ Check all 32 integer cells after each update of the existing eight-particle fixt
 
 ## Impact
 
-Only `examples/particle_replay.wang`, `docs/soa.md`, the soa spec and this change. No library or runtime API, command, persisted format, benchmark, engine or general determinism claim.
+Only `examples/ParticleReplay.wang`, `docs/soa.md`, the soa spec and this change. No library or runtime API, command, persisted format, benchmark, engine or general determinism claim.

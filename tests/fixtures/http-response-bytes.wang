@@ -5,7 +5,7 @@ fn response(status: int64, mime: string, body: string) {
 }
 
 fn main() {
-    // Same three responses as examples/http_router.wang.
+    // Same three responses as examples/HttpRouter.wang.
     response(200, "text/plain", "ok");
     response(200, "application/json", r#"{"players":[]}"#);
     response(404, "text/plain", "not found");

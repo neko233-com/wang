@@ -27,7 +27,7 @@
 内置函数 MUST 经 `json` 命名空间调用，不需要 import；共 23 个：
 
 #### Scenario: R1-json-free-api 场景
-- **Given** `let doc = Json.Parse(r#"{"name":"wang","stars":5}"#);`，**When** 运行 `examples\tour.wang`，**Then** 输出 `json name=wang stars=5`。
+- **Given** `let doc = Json.Parse(r#"{"name":"wang","stars":5}"#);`，**When** 运行 `examples\Tour.wang`，**Then** 输出 `json name=wang stars=5`。
 
 #### Scenario: 缩进序列化
 - **WHEN** 解释器和 Windows x64 Cranelift 将包含嵌套数组的 JSON 传给 `Json.Pretty`
@@ -110,7 +110,7 @@ YAML MUST 先解析为 `serde_yaml::Value`，再转换为 `serde_json::Value` �
 - 依据：`builtins.rs` 的 `Yaml.Parse`（`serde_yaml::from_str` → `serde_json::to_value`）与 `Yaml.Stringify`（`serde_yaml::to_string`）
 
 #### Scenario: R6-yaml 场景
-- **Given** `let cfg = Yaml.Parse("engine: wang\nhot: true\n");`，**When** 运行 `examples\tour.wang`，**Then** 输出 `yaml engine=wang`；`cfg.get("engine").as_string()` 返回 `wang`。
+- **Given** `let cfg = Yaml.Parse("engine: wang\nhot: true\n");`，**When** 运行 `examples\Tour.wang`，**Then** 输出 `yaml engine=wang`；`cfg.get("engine").as_string()` 返回 `wang`。
 
 ### Requirement: R7-ordering — 序列化与容器顺序 [partial]
 

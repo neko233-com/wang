@@ -1,6 +1,6 @@
 // Long-running echo target for the load harness. Binds a fixed loopback port
 // and serves frames until killed. Run by scripts/server_load.ps1:
-//   wang run examples/server_load_target.wang
+//   wang run examples/ServerLoadTarget.wang
 import server;
 
 fn main() {

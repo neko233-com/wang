@@ -5,7 +5,7 @@
 `build`、`build --target native`、`build-bin` 和 `build-bin --backend native` MUST 直接使用 Cranelift，共享严格后端、模块策略及产物清单。Windows x64 MSVC 本机原生构建中，默认或 `server` MUST 链接控制台子系统，显式 `--mode app` MUST 直接链接 GUI 子系统。两者执行相同的 Wang `main`，不附加窗口宿主。其他平台、交叉构建、测试和 VM 包 MUST 保持原有链接行为。任何原生错误 MUST 非零退出且不得生成 VM 包。VM 必须由 `--backend vm` 或 `--vm` 显式选择；不可将两种参数合用。`--runtime` 只在显式 VM 模式可用。
 
 #### Scenario: R2-native-flags 默认原生构建
-- **WHEN** 执行 `wang build examples/hello.wang --mode app`
+- **WHEN** 执行 `wang build examples/Hello.wang --mode app`
 - **THEN** 清单包含 `bin-aot` 和 `app`，程序输出 `hello wang, total = 10`。
 
 #### Scenario: 原生构建失败不生成 VM 包

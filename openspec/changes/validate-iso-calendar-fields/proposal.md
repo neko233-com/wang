@@ -20,4 +20,4 @@ None. No new package or external dependency.
 
 ## Impact
 
-Own only `crates/wang-core/stdlib/datetime.wang`, the matching hand-written test file, `docs/datetime.md`, the focused spec and this change. Use `examples/stdlib_datetime_cron.wang` unchanged as a consumer.
+Own only `crates/wang-core/stdlib/datetime.wang`, the matching hand-written test file, `docs/datetime.md`, the focused spec and this change. Use `examples/StdlibDatetimeCron.wang` unchanged as a consumer.

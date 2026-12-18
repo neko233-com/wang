@@ -40,9 +40,9 @@ static_elf() {
 step build cargo build --locked --offline --target "$triple" -p wang-cli --bin wang
 static_elf "$bin" "$out/cli-elf.txt"
 step format "$bin" format . --check
-step smoke-vm "$bin" run examples/hello.wang
-step smoke-build "$bin" build-bin examples/hello.wang --backend native --no-plugins -o /tmp/wang-ci-hello
-app=/tmp/wang-ci-hello/hello
+step smoke-vm "$bin" run examples/Hello.wang
+step smoke-build "$bin" build-bin examples/Hello.wang --backend native --no-plugins -o /tmp/wang-ci-hello
+app=/tmp/wang-ci-hello/Hello
 static_elf "$app" "$out/program-elf.txt"
 step smoke-native "$app"
 cmp "$out/smoke-vm.out" "$out/smoke-native.out"

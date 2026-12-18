@@ -33,7 +33,7 @@ fn main() {
 - `read_window(data, offset, length) -> Scalar`：只解码这段窗口的第一个标量。空窗、非法窗口、无效或截断的序列都返回 `point = -1, size = 0`，不会把下一字段的字节借来补齐。
 - `validator().feed_window(chunk, offset, length) -> bool`：按字节数选择输入，不复制切片。打开且未失败的流接受末尾空窗；负偏移、负长度或超出缓冲的窗口返回 false，不移动流位置、不丢失未完序列，可修正参数重试。窗口内的非法 UTF-8 会让流永久失败。调用方须检查返回值，不能只看 `finish()`。错误位置只按已提交的流内字节计数，不含首尾的包头或填充。
 
-偏移、长度与码点都使用 int32。示例 [utf8_packet.wang](../examples/utf8_packet.wang) 在两个非文本边界字节之间写入三个标量，并把最后一个标量拆成两段校验。
+偏移、长度与码点都使用 int32。示例 [utf8_packet.wang](../examples/Utf8Packet.wang) 在两个非文本边界字节之间写入三个标量，并把最后一个标量拆成两段校验。
 
 [实现](../crates/wang-core/stdlib/Utf8.wang) · [边界与分块用例](../crates/wang-core/stdlib/tests/Utf8.test.wang)。只用 Wang 及 Bytes 原语，不依赖 uri、文件、网络、反射或全局初始化。按需导入，未引用时不应进入应用模块图；宿主体积另验。生产签收按 PLAN.md 的五类平台分别验证，Wasm 不纳入。
 
@@ -73,7 +73,7 @@ fn main() {
 
 先完整校验并用 int64 计量，再分配输出、重新扫描并写入。时间 O(length)，除输出外仅用常数工作空间，不为每个标量创建结果对象；预算不限制输入扫描或总内存。调用期间必须保持输入不变。第二遍发现长度或合法性与预检矛盾时可能返回 `input_changed`，这不是并发修改检测保证。
 
-[分帧字段示例](../examples/utf8_packet.wang) · [Windows x64 局部验证](../openspec/changes/transcode-utf16-byte-fields/verification.md)。
+[分帧字段示例](../examples/Utf8Packet.wang) · [Windows x64 局部验证](../openspec/changes/transcode-utf16-byte-fields/verification.md)。
 
 ## 从原始字节块得到完整文本
 

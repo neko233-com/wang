@@ -131,10 +131,10 @@ jobs:
         run: |
           cargo build --release -p wang-cli -p wang-host
           rm -rf /tmp/wang-aot-macos
-          target/release/wang build-bin examples/hello.wang -o /tmp/wang-aot-macos
+          target/release/wang build-bin examples/Hello.wang -o /tmp/wang-aot-macos
           test ! -e /tmp/wang-aot-macos/libwang_host.dylib
-          target/release/wang build-lib examples/tour.wang -o /tmp/wang-aot-macos/tour.wanglib
-          out="$(WANG_PLUGIN=/tmp/wang-aot-macos/tour.wanglib WANG_PLUGIN_ONCE=1 /tmp/wang-aot-macos/hello 2>&1)"
+          target/release/wang build-lib examples/Tour.wang -o /tmp/wang-aot-macos/tour.wanglib
+          out="$(WANG_PLUGIN=/tmp/wang-aot-macos/tour.wanglib WANG_PLUGIN_ONCE=1 /tmp/wang-aot-macos/Hello 2>&1)"
           echo "$out"
           echo "$out" | grep -q 'Player(Neko, hp=100)'
 
@@ -163,37 +163,37 @@ jobs:
           # 不锁定具体版本号，避免升版后误红；只校验格式 wang <semver>
           echo "$out" | grep -Eq '^wang [0-9]+\.[0-9]+\.[0-9]+$'
 
-      - name: Assert `run examples/hello.wang`
+      - name: Assert `run examples/Hello.wang`
         run: |
-          out="$(cargo run -p wang-cli -- run examples/hello.wang 2>/dev/null)"
+          out="$(cargo run -p wang-cli -- run examples/Hello.wang 2>/dev/null)"
           echo "$out"
           echo "$out" | grep -q 'hello wang, total = 10'
 
-      - name: Assert `run examples/tour.wang`
+      - name: Assert `run examples/Tour.wang`
         run: |
-          out="$(cargo run -p wang-cli -- run examples/tour.wang 2>/dev/null)"
+          out="$(cargo run -p wang-cli -- run examples/Tour.wang 2>/dev/null)"
           echo "$out"
           echo "$out" | grep -q 'Player(Neko, hp=100)'
           echo "$out" | grep -q 'list len=5'
           echo "$out" | grep -q 'wang score=100 hasGo=true'
           echo "$out" | grep -q 'yaml engine=wang'
 
-      - name: Assert `check examples/hello.wang`
+      - name: Assert `check examples/Hello.wang`
         run: |
-          out="$(cargo run -p wang-cli -- check examples/hello.wang 2>/dev/null)"
+          out="$(cargo run -p wang-cli -- check examples/Hello.wang 2>/dev/null)"
           echo "$out"
           echo "$out" | grep -q 'ok: 1 module(s), 1 function(s), 0 struct(s)'
 
       - name: Assert async/await
         run: |
-          out="$(cargo run -p wang-cli -- run examples/async.wang 2>/dev/null)"
+          out="$(cargo run -p wang-cli -- run examples/Async.wang 2>/dev/null)"
           echo "$out"
           echo "$out" | grep -q 'player = Neko, score = 427'
           echo "$out" | grep -q 'async/await ok'
 
       - name: Assert built-in datetime and cron
         run: |
-          out="$(cargo run -p wang-cli -- run examples/stdlib_datetime_cron.wang 2>/dev/null)"
+          out="$(cargo run -p wang-cli -- run examples/StdlibDatetimeCron.wang 2>/dev/null)"
           echo "$out"
           echo "$out" | grep -q '2026-12-07 09:30:00 +08:00'
           echo "$out" | grep -q '2024-02-29'
@@ -201,7 +201,7 @@ jobs:
 
       - name: Assert built-in cli
         run: |
-          out="$(cargo run -p wang-cli -- run examples/stdlib_cli.wang 2>/dev/null)"
+          out="$(cargo run -p wang-cli -- run examples/StdlibCli.wang 2>/dev/null)"
           echo "$out"
           echo "$out" | grep -q '| Neko | 100   |'
           echo "$out" | grep -q 'build \['
@@ -209,7 +209,7 @@ jobs:
 
       - name: Assert Wang test runner
         run: |
-          out="$(cargo run -p wang-cli -- test examples/tests.test.wang -j 8 2>/dev/null)"
+          out="$(cargo run -p wang-cli -- test examples/Tests.test.wang -j 8 2>/dev/null)"
           echo "$out"
           echo "$out" | grep -Eq 'result: [1-9][0-9]* passed, [0-9]+ skipped, 0 failed, [0-9]+ total'
 
@@ -223,15 +223,15 @@ jobs:
       - name: Assert Cranelift AOT without VM fallback
         run: |
           CARGO_PROFILE_DEV_DEBUG=0 cargo build -p wang-host
-          CXX=/nonexistent/wang-cxx cargo run -p wang-cli -- build-bin examples/hello.wang -o dist-bin 2>/dev/null
-          test -f dist-bin/hello
+          CXX=/nonexistent/wang-cxx cargo run -p wang-cli -- build-bin examples/Hello.wang -o dist-bin 2>/dev/null
+          test -f dist-bin/Hello
           test ! -e dist-bin/libwang_host.so
-          test "$(stat -c%s dist-bin/hello)" -gt 1048576
-          out="$(dist-bin/hello)"
+          test "$(stat -c%s dist-bin/Hello)" -gt 1048576
+          out="$(dist-bin/Hello)"
           echo "$out"
           echo "$out" | grep -q 'hello wang, total = 10'
-          cargo run -p wang-cli -- build-lib examples/tour.wang -o dist-bin/tour.wanglib 2>/dev/null
-          if ! out="$(WANG_PLUGIN="$PWD/dist-bin/tour.wanglib" WANG_PLUGIN_ONCE=1 dist-bin/hello 2>&1)"; then
+          cargo run -p wang-cli -- build-lib examples/Tour.wang -o dist-bin/tour.wanglib 2>/dev/null
+          if ! out="$(WANG_PLUGIN="$PWD/dist-bin/tour.wanglib" WANG_PLUGIN_ONCE=1 dist-bin/Hello 2>&1)"; then
             echo "$out"
             exit 1
           fi
@@ -240,36 +240,36 @@ jobs:
 
       - name: Check in-process archive replacement in the native player
         shell: pwsh
-        run: pwsh -NoProfile -File scripts/verify-player-reload.ps1 -Wang ./target/debug/wang -Player ./dist-bin/hello
+        run: pwsh -NoProfile -File scripts/verify-player-reload.ps1 -Wang ./target/debug/wang -Player ./dist-bin/Hello
 
       - name: Assert standalone native and VM binaries
         run: |
-          CXX=/nonexistent/wang-cxx cargo run -p wang-cli -- build-bin examples/hello.wang -o dist-bin-np --no-plugins 2>/dev/null
-          test -f dist-bin-np/hello
+          CXX=/nonexistent/wang-cxx cargo run -p wang-cli -- build-bin examples/Hello.wang -o dist-bin-np --no-plugins 2>/dev/null
+          test -f dist-bin-np/Hello
           test ! -e dist-bin-np/libwang_host.so
-          test "$(stat -c%s dist-bin-np/hello)" -lt 1048576
-          out="$(dist-bin-np/hello)"
+          test "$(stat -c%s dist-bin-np/Hello)" -lt 1048576
+          out="$(dist-bin-np/Hello)"
           echo "$out"
           echo "$out" | grep -q 'hello wang, total = 10'
-          cargo run -p wang-cli -- build-bin examples/hello.wang -o dist-bin-vm --vm 2>/dev/null
-          test -f dist-bin-vm/hello
-          out="$(dist-bin-vm/hello)"
+          cargo run -p wang-cli -- build-bin examples/Hello.wang -o dist-bin-vm --vm 2>/dev/null
+          test -f dist-bin-vm/Hello
+          out="$(dist-bin-vm/Hello)"
           echo "$out"
           echo "$out" | grep -q 'hello wang, total = 10'
 
       - name: Assert WebAssembly bundle runs
         run: |
-          cargo run -p wang-cli -- build examples/hello.wang --target wasm -o dist-wasm 2>/dev/null
+          cargo run -p wang-cli -- build examples/Hello.wang --target wasm -o dist-wasm 2>/dev/null
           test -f dist-wasm/index.html
           test -f dist-wasm/wang_wasm.wasm
           node tests/wasm_smoke.mjs dist-wasm
-          cargo run -p wang-cli -- build examples/coroutine.wang --target wasm -o dist-wasm-coroutine 2>/dev/null
+          cargo run -p wang-cli -- build examples/Coroutine.wang --target wasm -o dist-wasm-coroutine 2>/dev/null
           node tests/wasm_coroutine_smoke.mjs dist-wasm-coroutine
-          cargo run -p wang-cli -- build examples/web_thread.wang --target wasm -o dist-wasm-web-thread 2>/dev/null
+          cargo run -p wang-cli -- build examples/WebThread.wang --target wasm -o dist-wasm-web-thread 2>/dev/null
           node tests/wasm_single_thread_smoke.mjs dist-wasm-web-thread
-          cargo run -p wang-cli -- build examples/linq.wang --target wasm -o dist-wasm-linq 2>/dev/null
+          cargo run -p wang-cli -- build examples/Linq.wang --target wasm -o dist-wasm-linq 2>/dev/null
           node tests/wasm_smoke.mjs dist-wasm-linq
-          cargo run -p wang-cli -- build examples/mn.wang --target wasm -o dist-wasm-mn 2>/dev/null
+          cargo run -p wang-cli -- build examples/Mn.wang --target wasm -o dist-wasm-mn 2>/dev/null
           node tests/wasm_smoke.mjs dist-wasm-mn
 
   aot:
@@ -288,7 +288,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --locked --release -p wang-cli
           $wang = './target/release/wang'
-          foreach ($sample in 'hello','tour','class','gc','interface') {
+          foreach ($sample in 'Hello','Tour','Class','Gc','Interface') {
             $src = "examples/$sample.wang"
             & $wang run $src > vm.out
             & $wang build-bin $src --backend native --no-plugins -o "dist-native/$sample"
@@ -325,27 +325,27 @@ jobs:
 
       - name: Built-in packages agree between interpreter and AOT
         run: |
-          ./target/release/wang run examples/stdlib_datetime_cron.wang > /tmp/builtin-interp.txt
-          ./target/release/wang build examples/stdlib_datetime_cron.wang -o dist-aot-builtin
-          ./dist-aot-builtin/stdlib_datetime_cron > /tmp/builtin-aot.txt
+          ./target/release/wang run examples/StdlibDatetimeCron.wang > /tmp/builtin-interp.txt
+          ./target/release/wang build examples/StdlibDatetimeCron.wang -o dist-aot-builtin
+          ./dist-aot-builtin/StdlibDatetimeCron > /tmp/builtin-aot.txt
           diff -u /tmp/builtin-interp.txt /tmp/builtin-aot.txt
-          ./target/release/wang run examples/stdlib_cli.wang > /tmp/cli-interp.txt
-          ./target/release/wang build examples/stdlib_cli.wang -o dist-aot-cli
-          ./dist-aot-cli/stdlib_cli > /tmp/cli-aot.txt
+          ./target/release/wang run examples/StdlibCli.wang > /tmp/cli-interp.txt
+          ./target/release/wang build examples/StdlibCli.wang -o dist-aot-cli
+          ./dist-aot-cli/StdlibCli > /tmp/cli-aot.txt
           diff -u /tmp/cli-interp.txt /tmp/cli-aot.txt
 
       - name: AOT LINQ and M:N goroutines
         run: |
-          ./target/release/wang run examples/linq.wang > /tmp/linq-interp.txt
-          ./target/release/wang build examples/linq.wang -o dist-aot-linq
-          ./dist-aot-linq/linq > /tmp/linq-aot.txt
+          ./target/release/wang run examples/Linq.wang > /tmp/linq-interp.txt
+          ./target/release/wang build examples/Linq.wang -o dist-aot-linq
+          ./dist-aot-linq/Linq > /tmp/linq-aot.txt
           diff -u /tmp/linq-interp.txt /tmp/linq-aot.txt
-          ./target/release/wang build examples/mn.wang -o dist-aot-mn
-          ./dist-aot-mn/mn > /tmp/mn-aot.txt
+          ./target/release/wang build examples/Mn.wang -o dist-aot-mn
+          ./dist-aot-mn/Mn > /tmp/mn-aot.txt
           test "$(grep -c '^worker ' /tmp/mn-aot.txt)" = "32"
           grep -q '^main end$' /tmp/mn-aot.txt
-          ./target/release/wang build examples/stdlib_ext.wang -o dist-aot-stdlib
-          ./dist-aot-stdlib/stdlib_ext | grep -q '^stdlib ext ok$'
+          ./target/release/wang build examples/StdlibExt.wang -o dist-aot-stdlib
+          ./dist-aot-stdlib/StdlibExt | grep -q '^stdlib ext ok$'
 
   windows-msi:
     if: inputs.scope == 'full'
@@ -387,7 +387,7 @@ jobs:
           $hostDll = Join-Path $extract "Languages\wang\wang_host.dll"
           if (-not (Test-Path -LiteralPath $hostDll)) { throw "wang_host.dll missing from MSI at Languages\wang" }
           & $exe version
-          & $exe run examples/hello.wang
+          & $exe run examples/Hello.wang
 
   docs:
     if: inputs.scope == 'full'

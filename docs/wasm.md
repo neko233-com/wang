@@ -12,7 +12,7 @@
 探测命令：
 
 ```powershell
-.\target\debug\wang.exe build examples\hello.wang --target wasm -o <dir>
+.\target\debug\wang.exe build examples\Hello.wang --target wasm -o <dir>
 ```
 
 实测输出：
@@ -56,7 +56,7 @@ wang wasm: serve it with `python -m http.server -d <dir>` and open http://localh
 
 ## 3. 产物结构与浏览器加载
 
-`wang build --target wasm examples\hello.wang -o dist` 产物：
+`wang build --target wasm examples\Hello.wang -o dist` 产物：
 
 ```text
 dist/
@@ -166,12 +166,12 @@ Unity WebGL 接入方式：把 `wang_wasm.wasm` 与 `bundle.json` 作为 Streami
 
 已达成（2026-12-07 实测）：
 
-1. `wang build --target wasm examples\hello.wang -o dist` 退出码 0，产出 `index.html` / `wang_wasm.wasm` / `bundle.json` 三件套。
+1. `wang build --target wasm examples\Hello.wang -o dist` 退出码 0，产出 `index.html` / `wang_wasm.wasm` / `bundle.json` 三件套。
 2. 产物可由静态 HTTP 服务加载（CLI 输出给出 `python -m http.server` 预览命令）。
-3. `examples\coroutine.wang` 在 Node Wasm 冒烟中完整执行：两个 `go` 任务在 `Time.SleepMs` 让出点按 FIFO 运行，输出全部 worker tick / done 与 `main end`。
+3. `examples\Coroutine.wang` 在 Node Wasm 冒烟中完整执行：两个 `go` 任务在 `Time.SleepMs` 让出点按 FIFO 运行，输出全部 worker tick / done 与 `main end`。
 4. `tests\wasm_coroutine_smoke.mjs` 断言单线程协程输出；`tests\wasm_smoke.mjs` 继续覆盖 hello/tour。
 
 仍待验 `[planned]`：
 
-- 浏览器内控制台输出与 `wang run examples\hello.wang` 逐字节一致；
+- 浏览器内控制台输出与 `wang run examples\Hello.wang` 逐字节一致；
 - `rt.call` 单函数调用取回返回值；不支持的 `net` / `ws` / `fs` 调用返回预期的 WebAssembly 运行时报错，不导致 wasm 实例崩溃。

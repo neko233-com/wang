@@ -117,7 +117,7 @@ AOT（Cranelift）后端走 bump arena / 所有权模型，**没有可达性追�
 
 报错原文形如 `AOT: builtin module \`<ns>\` is pruned from the product; reference to \`<ns>.<fn>\` cannot be compiled` 或 `AOT: module \`<name>\` is pruned from the product; reachable function \`<key>\` cannot be linked`。这类错误属 `UnsupportedFeature` 级别，不可降级到 vm bundle。
 
-裁剪只作用于 native 代码生成。例：`wang build-bin examples/hello.wang --backend native --no-plugins --prune=json,os`。裁剪按模块源文件名（去掉扩展名，所有同名模块）或内置命名空间匹配，忽略 ASCII 大小写。它不改变清单权限检查，也不阻止前端检查被导入的源文件。CLI 的模块数是加载数，不是最终发射数。
+裁剪只作用于 native 代码生成。例：`wang build-bin examples/Hello.wang --backend native --no-plugins --prune=json,os`。裁剪按模块源文件名（去掉扩展名，所有同名模块）或内置命名空间匹配，忽略 ASCII 大小写。它不改变清单权限检查，也不阻止前端检查被导入的源文件。CLI 的模块数是加载数，不是最终发射数。
 
 显式指定 `--prune` 时禁止降级；与 `--backend vm`、`--vm` 或 `--runtime` 同用将报错。VM 包仍内嵌整份运行时与载荷。
 
@@ -165,21 +165,21 @@ Linux 使用 `pwsh -NoProfile -File scripts/verify-hosted-linux.ps1 -Full -Libra
 
 ```powershell
 # 默认：严格 native；无法生成原生产物就报错
-wang build-bin examples\hello.wang -o build
-.\build\hello.exe
+wang build-bin examples\Hello.wang -o build
+.\build\Hello.exe
 
 # 只走 native：失败直接报错，不降级
-wang build-bin examples\hello.wang --backend native -o build\native
+wang build-bin examples\Hello.wang --backend native -o build\native
 
 # 直接打 vm bundle（零工具链，解释执行）
-wang build-bin examples\tour.wang --backend vm -o build\vm
+wang build-bin examples\Tour.wang --backend vm -o build\vm
 
 # 高性能网关：编译掉插件 bootstrap
-wang build-bin examples\hello.wang -o build\gateway --no-plugins
+wang build-bin examples\Hello.wang -o build\gateway --no-plugins
 
 # 交叉编译（需要目标 C 工具链）
 $env:TARGET_CC = "x86_64-linux-musl-gcc"
-wang build-bin examples\hello.wang -o build\linux --target x86_64-unknown-linux-musl --no-plugins
+wang build-bin examples\Hello.wang -o build\linux --target x86_64-unknown-linux-musl --no-plugins
 ```
 
 `--mode server|app` 仍写入 `wang.pack.json`，AOT 目标标记为 `bin-aot`，vm bundle 标记为 `bin`。 仅前者附带 `retention`，可用 Wang 工具 `wang run tools/retention -- --list build/wang.pack.json` 查看。
@@ -300,7 +300,7 @@ native: X passed, Y failed, Z unsupported, N file(s)
 |---|---|---|
 | `crates/wang-core/stdlib/tests/fs.test.wang` | 8 passed / 1 AV | `streaming_eight_megabytes_roundtrips` 崩在 `fs.open_writer` 的 Writer 类封装上（`Sys.FsOpenWriter` 直接调用正常，返回句柄 1） |
 | `crates/wang-core/stdlib/tests/os.test.wang` | 5 passed / 1 AV | 剩余一项同样是包装层而非 opcode |
-| `examples/tests.test.wang` | 0 passed / 1 次 `0xC0000139` | 该文件用 `task.*` 启动协程：`wang_task_thunk_N` 只存在于拼进 runtime 翻译单元的 C 文本里，自研链接器没有 C 编译步骤，于是变成未解析导入 |
+| `examples/Tests.test.wang` | 0 passed / 1 次 `0xC0000139` | 该文件用 `task.*` 启动协程：`wang_task_thunk_N` 只存在于拼进 runtime 翻译单元的 C 文本里，自研链接器没有 C 编译步骤，于是变成未解析导入 |
 
 本轮同时修掉的运行时/链接器缺陷：
 
@@ -535,7 +535,7 @@ MSVC 密集 `switch` 会生成 `.rdata` 里的 32 位绝对偏移跳转表，早
 - `Reflect.FieldSet` 对已检查的具体 class 和字面字段名按声明槽及类型写入；接收者可为局部变量或返回具体 class 的表达式。动态字段名或擦除的接收者不在这个已证明的原生路径内。
 - `fs.open_writer` / `Writer.write_chunk` / `Reader.read_chunk` 等把句柄包进类实例的封装，native 与解释器输出一致。
 - `Net.*` 的 TCP/UDP、字节窗口、hex 和读超时在 Windows x64、Linux x86_64 musl 回环实测。其他目标见 `docs/cross-compilation.md` 7.4。
-- `task.spawn` 多线程在 `examples/coroutine.wang` native 下全部 worker 事件可达（交错顺序不保证）。
+- `task.spawn` 多线程在 `examples/Coroutine.wang` native 下全部 worker 事件可达（交错顺序不保证）。
 - **未绑定 `extern fn` 不再静默返 0**：native 编译在调用点显式报错 `extern function `<name>` is not bound by the host`（带函数名），extern 声明不会被编译成零返回桩；Rust 回归用例 `extern_unbound_fails_with_function_name` 锁定该行为。
 - **`Task.Join()` 与解释器对齐**：等待任务完成后返回 `true`（被取消才返回 `false`），共享状态经通道在 join 后可见；`task.test.wang::launch_join_completes_and_state_visible` 双后端通过。
 - **顶层 `var`/`let` 模块级全局落地**：native 为每个全局分配一个 8 字节可写槽位，在装载期（`main` / 测试入口之前）按解释器排序口径一次性求值 initializer 并落槽；可变全局跨函数持久，容器全局共享同一实例，不再在构建期拒绝（`cannot assign unknown variable`），也不再每次访问重建。`global.test.wang` 双后端通过；256 项查表 100 万次（debug 构建）native 4 ms vs 解释器 4274 ms，两端 `acc=127500000` 一致。初始化时机为装载期，禁止懒初始化。

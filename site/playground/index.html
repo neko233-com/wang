@@ -140,7 +140,7 @@
 </header>
 <main>
   <section class="panel">
-    <div class="panel-head"><span class="dot green"></span><span>tour.wang</span><span class="status" id="status">ready</span></div>
+    <div class="panel-head"><span class="dot green"></span><span>Tour.wang</span><span class="status" id="status">ready</span></div>
     <div class="editor-wrap">
       <pre id="highlight" class="hl-wang" aria-hidden="true" data-hl="off"></pre>
       <textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Wang source editor"></textarea>
@@ -160,16 +160,16 @@ Coroutines run cooperatively on the page thread; sockets and files are unavailab
 <script src="/assets/wang-highlight.js"></script>
 <script>
 const bundle = {
-  "entry": "tour.wang",
+  "entry": "Tour.wang",
   "files": [
     {
-      "name": "tour.wang",
+      "name": "Tour.wang",
       "source": "@version(\"1\")\nclass Player {\n    name: string;\n    hp: int;\n    tags: [string];\n}\n\nfn greet(p: Player) -> string {\n    return \"Player({p.name}, hp={p.hp})\";\n}\n\nfn main() {\n    let p = new Player { name: \"Neko\", hp: 100, tags: [\"dev\", \"game\"] };\n    io.println(greet(p));\n\n    let xs: List<int> = list.new();\n    for i in 1..6 {\n        xs.push(i * i);\n    }\n    io.println(\"list len={xs.len()}\");\n\n    let scores: Map<string, int> = map.new();\n    scores.set(\"wang\", 100);\n    scores.set(\"go\", 90);\n    io.println(\"wang score={scores.get(\"wang\")} hasGo={scores.has(\"go\")}\");\n\n    let seen: Set<string> = set.new();\n    seen.add(\"a\");\n    seen.add(\"b\");\n    io.println(\"set len={seen.len()} hasA={seen.has(\"a\")}\");\n\n    let q: Queue<int> = queue.new();\n    q.push(1);\n    q.push(2);\n    io.println(\"queue front={q.peek()} len={q.len()}\");\n\n    let doc = json.parse(r#\"{\"name\":\"wang\",\"stars\":5}\"#);\n    io.println(\"json name={json.as_string(json.get(doc, \"name\"))} stars={json.as_i64(json.get(doc, \"stars\"))}\");\n\n    let cfg = yaml.parse(\"engine: wang\\nhot: true\\n\");\n    io.println(\"yaml engine={json.as_string(json.get(cfg, \"engine\"))}\");\n}\n"
     }
   ],
   "format": "wang-bundle/1"
 };
-const entry = "tour.wang";
+const entry = "Tour.wang";
 const initialSource = "@version(\"1\")\nclass Player {\n    name: string;\n    hp: int;\n    tags: [string];\n}\n\nfn greet(p: Player) -> string {\n    return \"Player({p.name}, hp={p.hp})\";\n}\n\nfn main() {\n    let p = new Player { name: \"Neko\", hp: 100, tags: [\"dev\", \"game\"] };\n    io.println(greet(p));\n\n    let xs: List<int> = list.new();\n    for i in 1..6 {\n        xs.push(i * i);\n    }\n    io.println(\"list len={xs.len()}\");\n\n    let scores: Map<string, int> = map.new();\n    scores.set(\"wang\", 100);\n    scores.set(\"go\", 90);\n    io.println(\"wang score={scores.get(\"wang\")} hasGo={scores.has(\"go\")}\");\n\n    let seen: Set<string> = set.new();\n    seen.add(\"a\");\n    seen.add(\"b\");\n    io.println(\"set len={seen.len()} hasA={seen.has(\"a\")}\");\n\n    let q: Queue<int> = queue.new();\n    q.push(1);\n    q.push(2);\n    io.println(\"queue front={q.peek()} len={q.len()}\");\n\n    let doc = json.parse(r#\"{\"name\":\"wang\",\"stars\":5}\"#);\n    io.println(\"json name={json.as_string(json.get(doc, \"name\"))} stars={json.as_i64(json.get(doc, \"stars\"))}\");\n\n    let cfg = yaml.parse(\"engine: wang\\nhot: true\\n\");\n    io.println(\"yaml engine={json.as_string(json.get(cfg, \"engine\"))}\");\n}\n";
 const editor = document.getElementById('editor');
 const highlightEl = document.getElementById('highlight');

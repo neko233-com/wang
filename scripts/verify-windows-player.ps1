@@ -20,7 +20,7 @@ if (!(Test-Path -LiteralPath $hostDll) -or !(Test-Path -LiteralPath $embedDll)) 
     throw 'Build the Wang workspace so both Rust host DLLs are available.'
 }
 $work = [IO.Directory]::CreateDirectory("$PSScriptRoot/../build/hot-player/$([guid]::NewGuid().ToString('N'))").FullName
-$src = "$PSScriptRoot/../examples/hello.wang"
+$src = "$PSScriptRoot/../examples/Hello.wang"
 $fixture = Join-Path $work '插件.wang'
 $archive = Join-Path $work '更新.wanglib'
 [IO.File]::WriteAllText($fixture, 'fn main() { Io.Println("plugin-once"); }')
@@ -39,7 +39,7 @@ function Build-Player([string]$Name,[string]$HostRuntime,[switch]$NoPlugins) {
     if ($receipt.target -cne 'bin-aot' -or !$receipt.retention.pe_runtime) {
         throw "Expected a self-linked Cranelift player: $dest"
     }
-    (Resolve-Path -LiteralPath (Join-Path $dest 'hello.exe')).Path
+    (Resolve-Path -LiteralPath (Join-Path $dest 'Hello.exe')).Path
 }
 
 function Invoke-Player([string]$Player,[string]$Archive,[switch]$EmptyPlugin) {

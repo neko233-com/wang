@@ -159,7 +159,7 @@ if (reply.ok && reply.length == 8) {
 
 ## 压测
 
-> 机器：Windows 本机；debug 构建 `target\debug\wang.exe`；`127.0.0.1` 回环。负载驱动为外部 .NET TcpClient runspaces（`scripts/server_load.ps1`），服务端进程为 `examples/server_load_target.wang`。数字口径：QPS、P50 / P99（µs）、RSS（MB，两位小数）。下列结果来自解释器进程，受分发与线程模型主导，不代表内核回环上限。
+> 机器：Windows 本机；debug 构建 `target\debug\wang.exe`；`127.0.0.1` 回环。负载驱动为外部 .NET TcpClient runspaces（`scripts/server_load.ps1`），服务端进程为 `examples/ServerLoadTarget.wang`。数字口径：QPS、P50 / P99（µs）、RSS（MB，两位小数）。下列结果来自解释器进程，受分发与线程模型主导，不代表内核回环上限。
 
 ### 1000 并发长连接 × 64 B 回显
 
@@ -199,7 +199,7 @@ connected=10000/10000 drops=0 errors=0 peak-rss=350.07MB held=60s
 ## 示例
 
 ```wang
-// examples/server_echo.wang
+// examples/ServerEcho.wang
 import server;
 
 fn main() {
@@ -218,7 +218,7 @@ fn main() {
 ```
 
 ```wang
-// examples/server_rpc.wang
+// examples/ServerRpc.wang
 let srv = server.bind("127.0.0.1:0");
 server.start(srv, "add");
 let client = server.rpc_client(server.addr(srv));

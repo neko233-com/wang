@@ -56,15 +56,15 @@ $PSNativeCommandUseErrorActionPreference=$true
 Push-Location $root
 try {
     $work=[IO.Directory]::CreateDirectory("$root/build/readme-$([guid]::NewGuid().ToString('N'))").FullName
-    $hello=[IO.File]::ReadAllText("$root/examples/hello.wang").ReplaceLineEndings([string][char]10)
-    if ($hello.TrimEnd() -cne $blocks[1].TrimEnd()) { throw 'hello.wang no longer matches' }
+    $hello=[IO.File]::ReadAllText("$root/examples/Hello.wang").ReplaceLineEndings([string][char]10)
+    if ($hello.TrimEnd() -cne $blocks[1].TrimEnd()) { throw 'Hello.wang no longer matches' }
     if ((& $cli version) -cne "wang $version") { throw 'CLI version mismatch' }
-    & $cli check examples/hello.wang
-    if ((& $cli run examples/hello.wang) -cne 'hello wang, total = 10') { throw 'hello output mismatch' }
+    & $cli check examples/Hello.wang
+    if ((& $cli run examples/Hello.wang) -cne 'hello wang, total = 10') { throw 'hello output mismatch' }
     [IO.File]::WriteAllText("$work/score.test.wang",$blocks[5])
     & $cli test "$work/score.test.wang" --strict
     & $cli test tests/conformance --group loops --strict -q -j 8
-    & $cli format examples/hello.wang --check
+    & $cli format examples/Hello.wang --check
     & $cli script --check scripts/wang-source-report.script.wang
     & $cli script scripts/wang-source-report.script.wang -- crates/wang-core/stdlib
     if ((& $cli script -e 'import datetime; datetime.is_leap_year(2028)') -cne 'true') { throw 'datetime mismatch' }

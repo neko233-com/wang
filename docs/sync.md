@@ -173,7 +173,7 @@ NEKO233 的源码 VM 和 MSVC Win64 原生已实测；hosted POSIX 原生的既�
 
 ## 5. 并发压测口径与实测
 
-基准程序：`examples/sync_bench.wang`（解释器）；native 走同一套 `@test` 用例经
+基准程序：`examples/SyncBench.wang`（解释器）；native 走同一套 `@test` 用例经
 `wang test --native` 编译运行。下列数字来自 **debug 构建**，工作负载为
 8 worker × 20 000 CAS × 5 轮 = 800 000 次 CAS（spec 目标规模 8 × 100 万 × 20 轮
 = 1.6 亿次未在 debug 构建上跑；harness 的 `REPEAT` / `ROUNDS_PER_WORKER` 可调）。
@@ -240,7 +240,7 @@ k = 0;
 while (k < w) { total += ch.receive(); k += 1; }
 ```
 
-完整可跑示例：`examples/par_for_manual.wang`。代价：每个分块一次 `Task.Launch` +
+完整可跑示例：`examples/ParForManual.wang`。代价：每个分块一次 `Task.Launch` +
 一次 channel 会合；细粒度任务的 spawn/调度开销高于计算本体时不划算，应按块粗粒度切分。
 解释器下为协作调度，该范式的正确性可验，吞吐提升以 native 后端为准。
 - 不保证 `RwLock` 写者间的严格先入先出。

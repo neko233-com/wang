@@ -78,12 +78,12 @@ fn main() {
 
 ```powershell
 .\target\debug\wang.exe test crates\wang-core\stdlib\tests\Cli.test.wang --strict -j 2
-.\target\debug\wang.exe run examples\stdlib_cli.wang
+.\target\debug\wang.exe run examples\StdlibCli.wang
 ```
 
 AOT smoke：
 
 ```powershell
-.\target\debug\wang.exe build examples\stdlib_cli.wang -o build\aot-lib-stdlib-cli
-.\build\aot-lib-stdlib-cli\stdlib_cli.exe
+.\target\debug\wang.exe build examples\StdlibCli.wang -o build\aot-lib-stdlib-cli
+.\build\aot-lib-stdlib-cli\StdlibCli.exe
 ```

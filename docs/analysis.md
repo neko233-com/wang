@@ -14,7 +14,7 @@ never requires a debugger.
 
 ```powershell
 wang analysis .
-wang analysis examples\tour.wang --json --top 10
+wang analysis examples\Tour.wang --json --top 10
 ```
 
 Text mode runs the program with its normal stdout, then prints the analysis

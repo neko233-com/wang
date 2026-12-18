@@ -92,7 +92,7 @@ database, `datetime` conversion or public signature changes.
 ## Test
 
 ```powershell
-wang run examples\stdlib_datetime_cron.wang
+wang run examples\StdlibDatetimeCron.wang
 wang test crates/wang-core/stdlib/tests/Cron.test.wang --strict -j 1
 wang test crates/wang-core/stdlib/tests/Cron.test.wang --strict --native -j 1
 ```

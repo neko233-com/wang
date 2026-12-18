@@ -20,7 +20,7 @@ $wang = (Resolve-Path $(if ($IsWindows) { './target/release/wang.exe' } else { '
 
 ## Das erste Programm
 
-Öffne `examples/hello.wang`. Die obere Grenze gehört nicht zum Bereich. Deshalb addiert das Programm die Zahlen von 0 bis 4 und gibt `hello wang, total = 10` aus. In normalen Modulen enden Anweisungen mit einem Semikolon.
+Öffne `examples/Hello.wang`. Die obere Grenze gehört nicht zum Bereich. Deshalb addiert das Programm die Zahlen von 0 bis 4 und gibt `hello wang, total = 10` aus. In normalen Modulen enden Anweisungen mit einem Semikolon.
 
 ```wang
 fn main() {
@@ -34,8 +34,8 @@ fn main() {
 ```
 
 ```powershell
-& $wang check examples/hello.wang
-& $wang run examples/hello.wang
+& $wang check examples/Hello.wang
+& $wang run examples/Hello.wang
 ```
 
 ## Wang Script und Datenströme
@@ -79,7 +79,7 @@ Speichere das Beispiel als `score.test.wang`. Der Pfad bestimmt die Testgruppe. 
 & $wang test score.test.wang --strict
 & $wang test tests/conformance --list-groups
 & $wang test tests/conformance --group loops --strict -q -j 8
-& $wang format examples/hello.wang --check
+& $wang format examples/Hello.wang --check
 ```
 
 ## Auslieferung und Modultausch

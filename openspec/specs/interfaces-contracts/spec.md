@@ -4,7 +4,7 @@
 
 > 范围：接口声明语法、显式实现校验、接口值可赋值性、解释器/AOT 的运行时类分派、容器中的接口值。
 > 不含：接口字段、默认方法体、泛型接口、结构化类型（鸭子类型）；这些需要独立规格。
-> 实现：`crates/wang-core/src/lexer.rs`、`parser.rs`、`ast.rs`、`checker.rs`、`interp.rs`、`crates/wang-aot/src/lib.rs`；示例 `examples/interface.wang`；文档 [`../../../docs/interface.md`](../../../docs/interface.md)。
+> 实现：`crates/wang-core/src/lexer.rs`、`parser.rs`、`ast.rs`、`checker.rs`、`interp.rs`、`crates/wang-aot/src/lib.rs`；示例 `examples/Interface.wang`；文档 [`../../../docs/interface.md`](../../../docs/interface.md)。
 
 ## 总览
 
@@ -67,10 +67,10 @@ Cranelift MUST 按接收对象的运行时类型 ID 分派到对应类方法。A
 - 依据：`crates/wang-aot/src/lib.rs` 的 `Res::InterfaceMethod` 和 `type_id_of`、`runtime_types.c` 的对象类型标记。
 - 约束：分派辅助 MUST 覆盖检查期收集到的全部实现类；遗漏实现类视为代码生成缺陷。
 - 约束：AOT 产物不得把接口调用静态绑定到某个具体类。
-- 验收样例：`examples/interface.wang`；以本轮解释器输出为准，不复用其他后端的历史结果。
+- 验收样例：`examples/Interface.wang`；以本轮解释器输出为准，不复用其他后端的历史结果。
 
 #### Scenario: R4-aot 场景
-- **Given** `examples/interface.wang`，**When** `wang build --target native` 并运行产物，**Then** stdout 与 `wang run` 一致，退出码 0。
+- **Given** `examples/Interface.wang`，**When** `wang build --target native` 并运行产物，**Then** stdout 与 `wang run` 一致，退出码 0。
 
 ### Requirement: R5-container — 接口值进入 `List` 等容器 [implemented]
 

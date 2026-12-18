@@ -31,7 +31,7 @@
 
 顶层热更状态 MUST 声明为 `hot var`；`hot` MUST 只与 `var` 组合，`hot let` MUST 报错：`` `hot` globals must be declared with `var` so their state can be restored ``。
 
-- 依据：`crates/wang-core/src/ast.rs`（`GlobalDecl { mutable, hot }`）、`parser.rs`；探测命令：`target\debug\wang.exe check examples\hello.wang`。
+- 依据：`crates/wang-core/src/ast.rs`（`GlobalDecl { mutable, hot }`）、`parser.rs`；探测命令：`target\debug\wang.exe check examples\Hello.wang`。
 - 约束：非 hot 全局重载时不保留（见 R4）；hot 变量类型 MUST 前后兼容（见 R5）。
 #### Scenario: R1-hot-var 场景
 - **Given** `hot var ticks: i32 = 0;`，**When** `-w` 模式触发一次重载，**Then** `ticks` 旧值被保留（兼容时）；**Given** `hot let x = 1`，**Then** 诊断含 `hot`/`var` 错误文案。
@@ -274,14 +274,14 @@ Opted-in hot objects MUST retain values by field ID and drop retired IDs. Only n
 `.wanglib` MUST 定位为**源码归档 + 解释执行 + 模块集装载**：包内不存字节码，装载时由解释器重做类型检查并执行；`wang build-lib <src>` 把全部模块源码、entry、包名/版本、import 链接打进单文件；`wang run <file>.wanglib` 读取归档、校验格式与 ABI、重建模块集并运行入口。
 
 #### Scenario: R6-wanglib-archive 场景
-- **Given** `examples\tour.wang`，**When** 打包后 `run` 该 `.wanglib`，**Then** 日志可读包名/版本/模块数/entry；容器/JSON/YAML 输出与直接 `wang run examples\tour.wang` 一致。
+- **Given** `examples\Tour.wang`，**When** 打包后 `run` 该 `.wanglib`，**Then** 日志可读包名/版本/模块数/entry；容器/JSON/YAML 输出与直接 `wang run examples\Tour.wang` 一致。
 
 **R6-wanglib-archive 约束与验证依据**
 
 - 依据：`crates/wang-core/src/wanglib.rs`（`MAGIC = b"WANGLIB\x01"`、`format: "wanglib/1"`、`ABI_VERSION = 1`、`LibHeader { format, abi, name, version, entry, files: LibFile{name,source}, links: LibLink{from,package,to} }`、`pack` 写 `.tmp` 后 rename 原子替换、`open` 校验魔数/format/abi → `build_sources_with_links`）、`crates/wang-cli/src/main.rs`（`BuildLib`→`cmd_build_lib`；`.wanglib` 后缀→`cmd_run_lib`）
 - 探测命令：
   ```
-  target\debug\wang.exe build-lib examples\tour.wang -o <dir>\tour.wanglib
+  target\debug\wang.exe build-lib examples\Tour.wang -o <dir>\tour.wanglib
   target\debug\wang.exe run <dir>\tour.wanglib
   ```
   实测：`wanglib: wrote ... (1 module(s), 1 KB)`；运行 stderr `[wanglib] installed tour v0.1.0 (1 module(s), entry tour.wang)`，stdout 7 行，退出码 `0`。

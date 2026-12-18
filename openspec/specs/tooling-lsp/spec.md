@@ -28,9 +28,9 @@ CLI 基于 clap 派生，MUST 提供以下子命令：
 
 #### Scenario: R1-cli-commands 场景
 - **Given** 从 workspace 版本 `1.0.0` 构建的 CLI，**When** 执行 `wang version`，**Then** stdout 为 `wang 1.0.0`，退出码 0；版本取自 `CARGO_PKG_VERSION`，不硬编码。
-- **Given** `examples\hello.wang`，**When** 执行 `wang check examples\hello.wang`，**Then** stdout 形如 `ok: 1 module(s), ...`，退出码 0。
-- **Given** 执行 `wang run examples\hello.wang`，**When** 运行，**Then** stdout 含 `hello wang, total = 10`。
-- **Given** 执行 `wang build examples\interface.wang --target wasm -o build\wasm-out`，**When** 打包，**Then** 生成 `index.html` / `wang_wasm.wasm` / `bundle.json`，`node tests\wasm_smoke.mjs` 通过。
+- **Given** `examples\Hello.wang`，**When** 执行 `wang check examples\Hello.wang`，**Then** stdout 形如 `ok: 1 module(s), ...`，退出码 0。
+- **Given** 执行 `wang run examples\Hello.wang`，**When** 运行，**Then** stdout 含 `hello wang, total = 10`。
+- **Given** 执行 `wang build examples\Interface.wang --target wasm -o build\wasm-out`，**When** 打包，**Then** 生成 `index.html` / `wang_wasm.wasm` / `bundle.json`，`node tests\wasm_smoke.mjs` 通过。
 
 **R1-cli-commands 约束与验证依据**
 

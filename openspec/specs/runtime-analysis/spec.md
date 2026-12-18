@@ -43,7 +43,7 @@
 - 约束：运行时错误 MUST 返回非 0；JSON 仍须完整输出报告。
 
 #### Scenario: R2-report 场景
-- **Given** `examples/hello.wang`，**When** `wang analysis examples/hello.wang --json`，**Then** stdout 可被 `serde_json` 解析，`status` 为 `exited`，`stdout` 含 `hello wang`。
+- **Given** `examples/Hello.wang`，**When** `wang analysis examples/Hello.wang --json`，**Then** stdout 可被 `serde_json` 解析，`status` 为 `exited`，`stdout` 含 `hello wang`。
 - **Given** 数组越界程序，**When** `wang analysis bad.wang --json`，**Then** `status` 为 `error`，`error_detail` 含文件、行号与 caret，退出码非 0。
 
 ### Requirement: R3-serve — TCP NDJSON 在线命令 [implemented]

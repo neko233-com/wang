@@ -74,15 +74,15 @@ fn main() {
 
 ### native 透传冒烟
 
-`examples/args_smoke.wang` 打印 `argc=<n>` 与每个 `argv[i]=<value>`。解释器与 native 产物逐行对齐：
+`examples/ArgsSmoke.wang` 打印 `argc=<n>` 与每个 `argv[i]=<value>`。解释器与 native 产物逐行对齐：
 
 ```powershell
 # 解释器（脚本参数必须放在 `--` 之后）
-.\target\debug\wang.exe run examples\args_smoke.wang -- --mode bench
+.\target\debug\wang.exe run examples\ArgsSmoke.wang -- --mode bench
 
 # native 产物
-.\target\debug\wang.exe build-bin examples\args_smoke.wang --backend native --no-plugins -o build\args-smoke
-.\build\args-smoke\args_smoke.exe --mode bench
+.\target\debug\wang.exe build-bin examples\ArgsSmoke.wang --backend native --no-plugins -o build\args-smoke
+.\build\args-smoke\ArgsSmoke.exe --mode bench
 ```
 
 两边均应为：

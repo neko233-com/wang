@@ -2,7 +2,7 @@
 // slot of the frame in one pass; handles into a released arena report an error
 // instead of reading freed memory.
 //
-//   wang run examples/ownership_arena.wang
+//   wang run examples/OwnershipArena.wang
 
 fn main() {
     let frame = Arena.Begin();

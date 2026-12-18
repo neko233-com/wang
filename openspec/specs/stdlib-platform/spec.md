@@ -3,7 +3,7 @@
 ## Purpose
 
 > 范围：`uuid` / `crypto` / `compress` / `http` 四个内置命名空间的签名、平台边界与验收。
-> 实现：`crates/wang-core/src/builtins.rs`、`checker.rs`、`crates/wang-aot/src/lib.rs`、`runtime_types.c` 和 `compress_runtime.inc`；示例 `examples/stdlib_ext.wang`。
+> 实现：`crates/wang-core/src/builtins.rs`、`checker.rs`、`crates/wang-aot/src/lib.rs`、`runtime_types.c` 和 `compress_runtime.inc`；示例 `examples/StdlibExt.wang`。
 
 ## 总览
 
@@ -105,11 +105,11 @@ For ordinary status and media text, `Http.Response(status, media, body)` MUST em
 
 - native 解释器：四个命名空间全部可用。
 - wasm：`uuid` / `crypto` / `compress` 可用；`http` MUST 报 `http is not available in the WebAssembly runtime`。
-- Cranelift 原生 MUST 支持 `examples/stdlib_ext.wang` 中的 UUID、密码摘要和 gzip/zlib stored DEFLATE 往返。块长度、校验和或编码无效时必须报错；不支持固定或动态 Huffman 解码。HTTP 能力独立验收，不从 TCP 支持推断。 原生未接入 `Crypto.Sha512`，编码错误与非 UTF-8 文本的处理需单独对照。不得用 SHA-256 通过代替 SHA-512，或把标准库命名空间可解析当作全部 API 可用。
+- Cranelift 原生 MUST 支持 `examples/StdlibExt.wang` 中的 UUID、密码摘要和 gzip/zlib stored DEFLATE 往返。块长度、校验和或编码无效时必须报错；不支持固定或动态 Huffman 解码。HTTP 能力独立验收，不从 TCP 支持推断。 原生未接入 `Crypto.Sha512`，编码错误与非 UTF-8 文本的处理需单独对照。不得用 SHA-256 通过代替 SHA-512，或把标准库命名空间可解析当作全部 API 可用。
 
 #### Scenario: R5-boundary 场景
 
-- **Given** `wang build examples/stdlib_ext.wang --target native`，**When** 编译并执行原生产物，**Then** 退出码 0，首行核对 UUID 格式，末行输出 `stdlib ext ok`。
+- **Given** `wang build examples/StdlibExt.wang --target native`，**When** 编译并执行原生产物，**Then** 退出码 0，首行核对 UUID 格式，末行输出 `stdlib ext ok`。
 - **Given** 未实现的 HTTP 功能，**When** 原生编译，**Then** 明确拒绝，不生成伪成功的二进制。
 - **Given** 一个调用 `Http.Serve(8080, "hello")` 的程序，**When** 原生服务端尚未接入时编译，**Then** 明确拒绝；后续接入时必须通过真实回环请求验证 200 响应和 handler 内容。
 - **Given** `Http.Get("https://example.com/")`，**When** 当前原生编译，**Then** 退出码非 0，诊断指出 `Http.Get` 不受支持；未来只支持明文 HTTP 时，TLS 专项错误必须含 `not available in the AOT backend yet`。

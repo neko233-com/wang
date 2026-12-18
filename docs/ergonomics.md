@@ -210,7 +210,7 @@ Rust C 的 14 行样板：`#[repr(C)]` ×1、`Guid` 头 + 4 字段 ×5、`#[link
 
 | 负载 | 命令 | 3 次耗时 | 中位数 |
 |---|---|---|---:|
-| `examples/hello.wang`（小负载） | `wang run hello.wang` | 72 / 89 / 67 ms | **72 ms** |
+| `examples/Hello.wang`（小负载） | `wang run hello.wang` | 72 / 89 / 67 ms | **72 ms** |
 | BlackEngine `src/demo_cube.wang`（真实负载，640×360 两帧 + 320×180 一帧） | native AOT `demo_cube.exe` | 2021 / 1450 / 1367 ms | **1450 ms** |
 
 - `hello.wang` 输出：`hello wang, total = 10`。

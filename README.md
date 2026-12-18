@@ -97,7 +97,7 @@ Select `--backend native` when comparing output against the interpreter. The exe
 
 ### Explicit SIMD and column storage
 
-`int32x4` holds four signed 32-bit lanes in a 16-byte, 16-byte-aligned value. `Simd.Add`, `Simd.Sub`, and `Simd.Mul` wrap per lane. `Simd.Load` and `Simd.Store` accept unaligned byte offsets and check all 16 bytes before access. The built-in [soa](docs/soa.md) package stores columns in Wang `bytes` buffers. See [examples/soa.wang](examples/soa.wang) for a four-row update with a scalar tail.
+`int32x4` holds four signed 32-bit lanes in a 16-byte, 16-byte-aligned value. `Simd.Add`, `Simd.Sub`, and `Simd.Mul` wrap per lane. `Simd.Load` and `Simd.Store` accept unaligned byte offsets and check all 16 bytes before access. The built-in [soa](docs/soa.md) package stores columns in Wang `bytes` buffers. See [examples/Soa.wang](examples/Soa.wang) for a four-row update with a scalar tail.
 
 ### Hot plugins and maximum-performance builds
 
@@ -277,7 +277,7 @@ The standard library is intentionally split by platform. See `docs/stdlib.md` fo
 
 Add `--all` to `wang check`, `wang build`, or `wang test` to process every member of the surrounding `wang.project.toml` workspace; without it, the CLI treats the current directory as a single-package project. The manifest declares `[workspace] members`, `[modules] allow/deny/profiles` gating, and a `[build]` lifecycle with `before` / `after` / `on_fail` hooks (hook failures abort the operation; `on_fail` runs when the main operation fails). `wang new <path> --template plugin` scaffolds a plugin package with build hooks; `wang get --update` re-resolves dependencies and refreshes `wang.lock`, which pins the resolved commit.
 
-The supported mock pattern is interface substitution: define a real class and a fake class against the same `interface`, then inject the fake in tests. `examples/mock.test.wang` is executable today.
+The supported mock pattern is interface substitution: define a real class and a fake class against the same `interface`, then inject the fake in tests. `examples/Mock.test.wang` is executable today.
 
 ```wang
 interface Greeter { fn greet(name: string) -> string; }
@@ -334,7 +334,7 @@ use the same source.
 | `cli` | `import cli;` | ANSI/truecolor styling, tables, progress bars, spinners, cursor and hyperlink helpers |
 | `stopwatch` | `import stopwatch;` | Monotonic millisecond stopwatch: chained start/stop/reset/restart, laps, seconds and float seconds |
 
-See the [full catalog](docs/libraries.md) for `fs`, `io`, `os`, `sync`, `server` and backend limits. A shared source does not imply identical coverage. Wasm is experimental. Try the [inventory stream](examples/stock_delta.wang), [part checksums](examples/part_checksum.wang) and [order links](examples/order_link.wang) without a network connection.
+See the [full catalog](docs/libraries.md) for `fs`, `io`, `os`, `sync`, `server` and backend limits. A shared source does not imply identical coverage. Wasm is experimental. Try the [inventory stream](examples/StockDelta.wang), [part checksums](examples/PartChecksum.wang) and [order links](examples/OrderLink.wang) without a network connection.
 
 ```wang
 import datetime;
@@ -427,9 +427,9 @@ Every native/Wasm build writes `wang.pack.json`; `.wanglib` writes `<stem>.pack.
 ## Observability
 
 ```powershell
-wang pprof examples/tour.wang --top 8
-wang pprof examples/tour.wang --json
-wang analysis examples/tour.wang --json
+wang pprof examples/Tour.wang --top 8
+wang pprof examples/Tour.wang --json
+wang analysis examples/Tour.wang --json
 wang analysis app.wang --serve --addr 127.0.0.1:19999 --idle-timeout 60
 ```
 
@@ -504,9 +504,9 @@ Requirements: Rust stable, a C toolchain for the runtime (MSVC on Windows, `cc` 
 ```powershell
 cargo build
 .\target\debug\wang.exe version
-.\target\debug\wang.exe run examples\hello.wang
-.\target\debug\wang.exe run examples\tour.wang
-.\target\debug\wang.exe check examples\hello.wang
+.\target\debug\wang.exe run examples\Hello.wang
+.\target\debug\wang.exe run examples\Tour.wang
+.\target\debug\wang.exe check examples\Hello.wang
 .\target\debug\wang.exe test examples -j 8
 .\target\debug\wang.exe format examples --check
 ```
@@ -514,14 +514,14 @@ cargo build
 Native AOT binary (Cranelift) and explicit VM bundle:
 
 ```powershell
-.\target\debug\wang.exe build examples\hello.wang --target native -o build
-.\build\hello.exe
+.\target\debug\wang.exe build examples\Hello.wang --target native -o build
+.\build\Hello.exe
 
 # Maximum-performance gateway build: compile out the plugin bootstrap
-.\target\debug\wang.exe build-bin --backend native examples\hello.wang -o build\gateway --no-plugins
+.\target\debug\wang.exe build-bin --backend native examples\Hello.wang -o build\gateway --no-plugins
 
 # Bundle the interpreter explicitly
-.\target\debug\wang.exe build-bin examples\tour.wang -o build\vm --backend vm
+.\target\debug\wang.exe build-bin examples\Tour.wang -o build\vm --backend vm
 ```
 
 An ordinary standalone build on local Windows x64 MSVC can opt in to deterministic private COFF labels. Server mode keeps its console subsystem; app mode keeps its GUI subsystem:
@@ -536,15 +536,15 @@ The option is off by default and only renames eligible non-public local function
 Run the same SIMD example in the interpreter and the native executable:
 
 ```powershell
-.\target\debug\wang.exe run examples\soa.wang
-.\target\debug\wang.exe build-bin examples\soa.wang --backend native --no-plugins -o build\simd
+.\target\debug\wang.exe run examples\Soa.wang
+.\target\debug\wang.exe build-bin examples\Soa.wang --backend native --no-plugins -o build\simd
 .\build\simd\soa.exe
 ```
 
 Wasm (optional experimental target, not maintained this cycle):
 
 ```powershell
-.\target\debug\wang.exe build examples\tour.wang --target wasm -o build\wasm
+.\target\debug\wang.exe build examples\Tour.wang --target wasm -o build\wasm
 node tests\wasm_smoke.mjs build\wasm
 ```
 
@@ -552,9 +552,9 @@ WebSocket two-process echo:
 
 ```powershell
 # terminal A
-.\target\debug\wang.exe run examples\ws_echo.wang
+.\target\debug\wang.exe run examples\WsEcho.wang
 # terminal B
-.\target\debug\wang.exe run examples\ws_client.wang
+.\target\debug\wang.exe run examples\WsClient.wang
 ```
 
 ## CLI

@@ -145,9 +145,9 @@ capability 之间不重叠；一条需求只归属一个 capability，跨领域�
 ```powershell
 cargo build
 .\target\debug\wang.exe version                       # wang 1.0.0
-.\target\debug\wang.exe run examples\hello.wang       # hello wang, total = 10
-.\target\debug\wang.exe run examples\tour.wang        # 7 行输出
-.\target\debug\wang.exe check examples\hello.wang     # ok: 1 module(s), ...
+.\target\debug\wang.exe run examples\Hello.wang       # hello wang, total = 10
+.\target\debug\wang.exe run examples\Tour.wang        # 7 行输出
+.\target\debug\wang.exe check examples\Hello.wang     # ok: 1 module(s), ...
 ```
 
 注意：

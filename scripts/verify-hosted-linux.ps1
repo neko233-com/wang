@@ -163,11 +163,11 @@ try {
     foreach ($key in $src.Keys) {
         Set-Content -LiteralPath (Join-Path $dir "$key.wang") -Value $src[$key] -Encoding utf8NoBOM
     }
-    foreach ($file in 'examples/hello.wang', 'examples/args_smoke.wang', 'tests/hosted-posix.test.wang', 'tests/sync-notify.test.wang', 'tests/native-network.test.wang', 'tests/native-log.test.wang') {
+    foreach ($file in 'examples/Hello.wang', 'examples/ArgsSmoke.wang', 'tests/hosted-posix.test.wang', 'tests/sync-notify.test.wang', 'tests/native-network.test.wang', 'tests/native-log.test.wang') {
         Copy-Item -LiteralPath $file -Destination $dir
     }
     Kiri cp "$dir/." "${id}:/tmp/probes"
-    Expect (RunLinux /tmp/wang run /tmp/probes/hello.wang) 'hello wang, total = 10'
+    Expect (RunLinux /tmp/wang run /tmp/probes/Hello.wang) 'hello wang, total = 10'
     # Compare linked ELF bytes, not the loaded-module count reported by the CLI.
     foreach ($variant in 'plain','trimmed') {
         $options = @('--backend','native')
@@ -219,9 +219,10 @@ try {
     }
     foreach ($key in $domains.Keys) {
         $outDir = "/tmp/hosted-$key"
-        RunLinux /tmp/wang build-bin "/tmp/probes/$key.wang" --backend native --no-plugins -o $outDir
-        $exe = "$outDir/$key"
-        $report = Read-ModuleReport $outDir $key $requiredPackages[$key]
+        $stem = if ($key -ceq 'args_smoke') { 'ArgsSmoke' } elseif ($key -ceq 'hello') { 'Hello' } else { $key }
+        RunLinux /tmp/wang build-bin "/tmp/probes/$stem.wang" --backend native --no-plugins -o $outDir
+        $exe = "$outDir/$stem"
+        $report = Read-ModuleReport $outDir $stem $requiredPackages[$key]
         $observed = @(Get-HostedDomains $exe)
         $unexpected = @($observed | Where-Object { $_ -cnotin $domains[$key] })
         if ($unexpected.Count) { throw "Unexpected runtime domains for ${key}: $unexpected" }

@@ -1,6 +1,6 @@
 // Parameterized RPC demo: `add` method takes two i64 little-endian params
 // (16 bytes) and replies with one i64 little-endian sum (8 bytes). Run:
-//   wang run examples/server_rpc.wang
+//   wang run examples/ServerRpc.wang
 
 import server;
 

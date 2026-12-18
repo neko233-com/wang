@@ -215,7 +215,7 @@ survey:
   `8851CC65D907853EA9392B9AD142A2858A42B79ADBDBE6DB35D93E7FA08598F7`;
 - native AOT build of the same fixture → same SHA256 (cross-backend byte identity);
 - `log.test.wang` 5/5 interpreter and 5/5 native;
-- repeated `wang run examples/gc.wang` → identical output
+- repeated `wang run examples/Gc.wang` → identical output
   `reachable children=1 | plain len=2`; legacy collector symbols absent from
   `crates/` (0 hits).
 

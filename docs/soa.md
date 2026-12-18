@@ -1,6 +1,6 @@
 # soa：按列保存 int32 与 binary32 数据
 
-`import soa;` 无需外部依赖。表是共享的可变对象，向量是可复制的值。完整程序见 [粒子位置更新](../examples/soa.wang)。
+`import soa;` 无需外部依赖。表是共享的可变对象，向量是可复制的值。完整程序见 [粒子位置更新](../examples/Soa.wang)。
 
 ```wang
 import soa;
@@ -85,7 +85,7 @@ AssertEq(t.get(0, row), 3);
 - dst 和 key 必须是不同的合法列。表形状、缓冲容量、列号或行范围无效时返回 false，整表不变。合法空窗口返回 true，不改任何字节；单行写入该行号。
 - 用目标窗口存放索引堆，直接比较键和行号，不做有溢出风险的减法或取负。非递归，最坏时间 O(count log count)，除目标列外算法辅助空间为常数。不要并发读写操作中的表；不承诺运行时零分配、原子可见性或帧耗时。
 
-[粒子示例](../examples/soa.wang) · [Windows x64 局部验证](../openspec/changes/order-soa-row-indices/verification.md)。
+[粒子示例](../examples/Soa.wang) · [Windows x64 局部验证](../openspec/changes/order-soa-row-indices/verification.md)。
 
 ## 查询绘制层和插入位置
 
@@ -184,7 +184,7 @@ Io.Println(line);
 
 ## 可复现的 10,000 帧粒子回放
 
-[particle_replay.wang](../examples/particle_replay.wang) 用种子 233 初始化 8 个粒子的四列 `x/y/vx/vy`，输出 `帧号:加权X:加权Y`（权重 1 到 8）。默认仍以 `1, 2, 3` 循环推进整数时间。可传一个精确的 `0`、`1` 或 `2` 作为从该周期哪个位置开始的偏移；不传就是 `0`。这是样例输入，不是运行时模式或通用时钟接口。
+[particle_replay.wang](../examples/ParticleReplay.wang) 用种子 233 初始化 8 个粒子的四列 `x/y/vx/vy`，输出 `帧号:加权X:加权Y`（权重 1 到 8）。默认仍以 `1, 2, 3` 循环推进整数时间。可传一个精确的 `0`、`1` 或 `2` 作为从该周期哪个位置开始的偏移；不传就是 `0`。这是样例输入，不是运行时模式或通用时钟接口。
 
 令 `S(n) = 6 * (n / 3) + r * (r + 1) / 2`，其中 `r = n % 3`、除法取整数商。相位为 `p` 时，第 `n` 帧的累计时间是 `t = S(n + p) - S(p)`。每帧分别断言两轴加权和为 `6617 + 55*t` 与 `-8726 - 43*t`，因此不能只凭两后端输出一致便通过。
 

@@ -30,14 +30,14 @@
 
 - **WHEN** 在任一宿主处理 Windows 盘符、扩展路径或 UNC 格式的模块清单
 - **THEN** 模块键按路径组件计算，使用正斜杠相对路径，外部模块不泄漏宿主盘符。
-- **Given** `examples\hello.wang`，**When** 执行上述构建，**Then** `bundle.json` 的 `entry` 为 `hello.wang`，`files[0].source` 为该文件全文；`index.html` 内联了同一份 bundle（转义 `</`）。
+- **Given** `examples\Hello.wang`，**When** 执行上述构建，**Then** `bundle.json` 的 `entry` 为 `hello.wang`，`files[0].source` 为该文件全文；`index.html` 内联了同一份 bundle（转义 `</`）。
 - **Given** 入口位于嵌套子目录、构建根为空（未发现 `wang.toml`），**When** 打包多模块工程，**Then** bundle 模块键为相对路径（如 `core/bmath.wang`），不含 `C:` 盘符与 `\\?\` 前缀；Node 按相对键装载全部模块成功。
 - **Given** wasm bundle 导入了未链接包 `fs`，**When** 装载/类型检查，**Then** 立即报 `package import \`fs\` is not linked in this bundle` 并退出 `65`，无 CPU 满载挂起。
 
 **R1-bundle-artifacts 约束与验证依据**
 
 - 依据：`crates/wang-core/src/wasm_bundle.rs`（`build_wasm` 写 `bundle.json`/`wang_wasm.wasm`/`index.html`；`make_bundle` 组装 entry 与 files；`bundle_root`/`common_parent`/`relative_module_key` 归一化模块键）、`crates/wang-core/src/source.rs`（`plain_path` 复用 `display_path` 的 `\\?\` / UNC 剥离）、`crates/wang-cli/src/main.rs`（`"wasm" | "web" => wasm_bundle::build_wasm`）
-- 探测命令：`target\debug\wang.exe build examples\hello.wang --target wasm -o <dir>` → 输出 `wang wasm: wrote <dir> (bundle: 1 module(s), runtime: 926 KB)`，目录含三件套。
+- 探测命令：`target\debug\wang.exe build examples\Hello.wang --target wasm -o <dir>` → 输出 `wang wasm: wrote <dir> (bundle: 1 module(s), runtime: 926 KB)`，目录含三件套。
 - 约束：`-o` 缺省 `build/wasm`；bundle 内源码为 UTF-8 文本，无字节码缓存；多模块工程每个模块进 `files` 列表。
 - 模块键归一化：`files[].name` 与 `entry` MUST 是相对项目根（或本地模块最长公共父目录）的 posix 逻辑路径，**不得**含盘符、不得含 `\\?\` 设备前缀；UNC 路径 `\\server\share` 保留其语义；`<wang-stdlib>/...` 内置包标签原样保留；落在 root 之外的依赖回退为文件名。反序列化后运行时按同一相对键可取回对应模块。
 - 未链接包：深导入图引用了未注册/未链接的包（如 wasm 图里 `import fs`）时，loader/checker 阶段 MUST 立即干净报错并退出码 `65`，不得进入执行期重试或 CPU 挂起。
@@ -67,7 +67,7 @@ Wasm 产物 MUST 内嵌编译到 wasm32 的 Wang 解释器运行时。
 编译路线已冻结为路线 A：解释器（`Vm` + `CheckedProject`）编译到 wasm32，运行时内嵌在产物中；`build_wasm` 优先取外部运行时，缺省回退到 `assets/wang_wasm.wasm` 内嵌副本，用户机器无需 Rust 工具链。
 
 - 依据：`crates/wang-core/src/wasm_bundle.rs`（`EMBEDDED_RUNTIME: include_bytes!("../assets/wang_wasm.wasm")`；`locate_runtime` 依次查 `WANG_WASM_RUNTIME` 环境变量、可执行文件同目录 `wang_wasm.wasm`、`target/wasm32-unknown-unknown/release/wang_wasm.wasm`）
-- 探测命令：`target\debug\wang.exe build examples\hello.wang --target wasm -o <dir>` 后查看 `<dir>\wang_wasm.wasm` 大小（本机约 926 KB / 948910 字节）。
+- 探测命令：`target\debug\wang.exe build examples\Hello.wang --target wasm -o <dir>` 后查看 `<dir>\wang_wasm.wasm` 大小（本机约 926 KB / 948910 字节）。
 - 约束：Wasm `[experimental]` 复用解释器，不通过原生代码生成后端。wasm32 下不依赖 OS 线程；调度与网络边界见 R5。
 
 ### Requirement: R4-browser-host — index.html 加载、Host 导入与编辑器回写 [implemented]（截至 2026-12-06 22:10 构建实测）
@@ -96,7 +96,7 @@ Wasm 产物 MUST 内嵌编译到 wasm32 的 Wang 解释器运行时。
 wasm32 构建中，网络 / WebSocket / 文件系统内置函数被 cfg 分支替换为运行期诊断，不提供静默降级：`net.*`/`ws.*` 报 `` `<name>` is not available in the WebAssembly runtime ``；`fs.*` 报 `` `fs.<op>` is not available in the WebAssembly runtime ``。`wang func` 不再报错，改为单线程 FIFO 延迟任务，由 `Time.SleepMs` / `Thread.YieldNow()` / 退出排空；`Thread.Id()` 返回 `0`，`Thread.AvailableParallelism()` 返回 `1`。
 
 - 依据：`crates/wang-core/src/builtins.rs`（`#[cfg(target_arch = "wasm32")]` 的 `net_call`/`fs_call` 桩）、`crates/wang-core/src/interp.rs`（`WebCoroutine` / `drain_coroutines`）
-- 探测命令：`wang build examples/coroutine.wang --target wasm -o build/wasm-coroutine` 后跑 `node tests/wasm_coroutine_smoke.mjs build/wasm-coroutine`
+- 探测命令：`wang build examples/Coroutine.wang --target wasm -o build/wasm-coroutine` 后跑 `node tests/wasm_coroutine_smoke.mjs build/wasm-coroutine`
 - 约束：浏览器替代通道（Fetch / WebSocket / IndexedDB / 定时器）尚未接线；`Time.SleepMs` 在 wasm Host 中不得依赖线程；`Os.Getenv`/`Os.Args` 取空注入值，语义对齐 [`../interpreter/spec.md`](../interpreter/spec.md) R5。
 
 ### Requirement: R6-js-sdk-multi — JS 侧 SDK 稳定化、多入口/多包 [planned]

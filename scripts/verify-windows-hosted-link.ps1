@@ -56,7 +56,7 @@ function Check([hashtable]$Got, [hashtable]$Want, [string]$Label) {
 
 $previous = $env:WANG_AOT_CC
 try {
-    $hello = "$base/examples/hello.wang"
+    $hello = "$base/examples/Hello.wang"
     $panic = "$base/crates/wang-cli/tests/support/fallible_panic.wang"
     $wantHello = Run $wangExe @('run', $hello)
     $wantPanic = Run $wangExe @('run', $panic)
@@ -68,13 +68,13 @@ try {
     $sync = @(Get-ChildItem -LiteralPath "$hostHello/.wang-aot" -Filter 'runtime_sync_*.obj' -File)
     if ($sync.Count -ne 1) { throw 'Expected one freshly built hosted sync object.' }
     $priorTime = $sync[0].LastWriteTimeUtc
-    Check (Run "$hostHello/hello.exe") $wantHello 'cold hosted hello'
+    Check (Run "$hostHello/Hello.exe") $wantHello 'cold hosted hello'
 
     Build $hello $hostHello $false
     if ((Get-Item -LiteralPath $sync[0].FullName).LastWriteTimeUtc -ne $priorTime) {
         throw 'Warm link rebuilt the unchanged synchronization object.'
     }
-    Check (Run "$hostHello/hello.exe") $wantHello 'warm hosted hello'
+    Check (Run "$hostHello/Hello.exe") $wantHello 'warm hosted hello'
 
     $hostPanic = "$work/hosted-panic"
     Build $panic $hostPanic $false
@@ -84,7 +84,7 @@ try {
     $selfHello = "$work/self-linked-hello"
     Build $hello $selfHello $true
     if (Test-Path -LiteralPath "$selfHello/.wang-aot") { throw 'Default self-link invoked the hosted compiler.' }
-    Check (Run "$selfHello/hello.exe") $wantHello 'default self-linked hello'
+    Check (Run "$selfHello/Hello.exe") $wantHello 'default self-linked hello'
     $selfPanic = "$work/self-linked-panic"
     Build $panic $selfPanic $true
     Check (Run "$selfPanic/fallible_panic.exe") $wantPanic 'default self-linked fallible task'

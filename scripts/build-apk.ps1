@@ -81,7 +81,7 @@ if (-not $SkipAssets) {
     New-Item -ItemType Directory -Force -Path $assetDir | Out-Null
 
     if (Test-Path -LiteralPath $WangExe) {
-        & $WangExe build (Join-Path $root "examples\tour.wang") --target wasm -o $assetDir
+        & $WangExe build (Join-Path $root "examples\Tour.wang") --target wasm -o $assetDir
         if ($LASTEXITCODE -ne 0) { throw "wang build --target wasm failed" }
     } else {
         # Fresh clone: reuse the committed website playground instead of

@@ -1,5 +1,5 @@
 // byte[] / memview micro-benchmark. Run with:
-//   wang run examples/bytes_bench.wang
+//   wang run examples/BytesBench.wang
 // Numbers are interpreter-only: the native AOT backend does not lower
 // byte[]/memview yet (explicitly reported unsupported, no interpreter fallback).
 import fs;

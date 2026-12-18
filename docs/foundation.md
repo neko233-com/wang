@@ -65,10 +65,10 @@ P0 表示锁定设计并优先实现最小闭环，不表示已经达到生产�
 ## Agent 查询示例
 
 ```powershell
-wang check examples/value_layout.wang --json
-wang layout examples/value_layout.wang --type Vector3 --json
-wang symbols examples/value_layout.wang --json
-wang ir examples/value_layout.wang --json
+wang check examples/ValueLayout.wang --json
+wang layout examples/ValueLayout.wang --type Vector3 --json
+wang symbols examples/ValueLayout.wang --json
+wang ir examples/ValueLayout.wang --json
 wang capabilities --json
 ```
 

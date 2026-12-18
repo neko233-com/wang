@@ -1,4 +1,4 @@
-// Run with: wang run examples/watch.wang --watch
+// Run with: wang run examples/Watch.wang --watch
 // Edit the println text while it is running to see the new code take over.
 hot var generation: int = 1;
 

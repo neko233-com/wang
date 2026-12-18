@@ -93,7 +93,7 @@ Windows x64 是唯一零外部工具链目标：Cranelift 产物由仓库内自�
 
 ```
 wang targets --json
-wang build-bin examples\hello.wang --target linux --no-plugins -o build\linux
+wang build-bin examples\Hello.wang --target linux --no-plugins -o build\linux
 ```
 
 短名：`windows` / `windows-arm64` / `linux` / `linux-arm64` / `macos` / `macos-x64` / `android` / `android-x64` / `ios`，也可直接写完整三元组；可解析不代表该目标受支持或已验证。当前原生目录只列 Windows、macOS、Linux、iOS、Android。游戏主机保留，不提供目标、SDK 或验证；Wasm 是独立实验后端。

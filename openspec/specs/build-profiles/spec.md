@@ -25,8 +25,8 @@
 `wang build` MUST 接受 `--mode server|app|lib`；`wang build-bin` MUST 接受 `--mode server|app`，Windows x64 本机原生模式见 R2；`wang build-lib` MUST 继续作为 `.wanglib` 的专用入口。未知模式 MUST 报 `unknown build mode` 并以非 0 退出。
 
 #### Scenario: R1-modes 场景
-- **Given** `examples/hello.wang`，**When** `wang build examples/hello.wang --mode server -o build/server`，**Then** 生成 `build/server/hello.exe` 与 `build/server/wang.pack.json`。
-- **Given** 同一文件，**When** `wang build examples/hello.wang --mode app -o build/app`，**Then** 生成 app 模式元数据，二进制可运行。
+- **Given** `examples/Hello.wang`，**When** `wang build examples/Hello.wang --mode server -o build/server`，**Then** 生成 `build/server/hello.exe` 与 `build/server/wang.pack.json`。
+- **Given** 同一文件，**When** `wang build examples/Hello.wang --mode app -o build/app`，**Then** 生成 app 模式元数据，二进制可运行。
 - **Given** `--mode nonsense`，**When** 构建，**Then** stderr 含 `unknown build mode`，退出码非 0。
 - **Given** `--mode lib --target wasm`，**When** 构建，**Then** 报 `lib packaging writes a .wanglib; use --target native`。
 
@@ -41,7 +41,7 @@
 `build`、`build --target native`、`build-bin` 和 `build-bin --backend native` MUST 直接使用 Cranelift，共享严格后端、模块策略及产物清单。Windows x64 MSVC 本机原生构建中，默认或 `server` MUST 链接控制台子系统，显式 `--mode app` MUST 直接链接 GUI 子系统。两者执行相同的 Wang `main`，不附加窗口宿主。其他平台、交叉构建、测试和 VM 包 MUST 保持原有链接行为。任何原生错误 MUST 非零退出且不得生成 VM 包。VM 必须由 `--backend vm` 或 `--vm` 显式选择；不可将两种参数合用。`--runtime` 只在显式 VM 模式可用。
 
 #### Scenario: R2-native-flags 默认原生构建
-- **WHEN** 执行 `wang build examples/hello.wang --mode app`
+- **WHEN** 执行 `wang build examples/Hello.wang --mode app`
 - **THEN** 清单包含 `bin-aot` 和 `app`，程序输出 `hello wang, total = 10`。
 
 #### Scenario: 原生构建失败不生成 VM 包
@@ -92,7 +92,7 @@
 - 约束：新增模式前 MUST 先补本规格、docs 与验收命令。
 
 #### Scenario: R5-boundaries 场景
-- **Given** 同一 `examples/hello.wang`，**When** 分别以 server / app 构建并捕获 stdout 运行，**Then** 两者 stdout 均为 `hello wang, total = 10`，退出码 0。
+- **Given** 同一 `examples/Hello.wang`，**When** 分别以 server / app 构建并捕获 stdout 运行，**Then** 两者 stdout 均为 `hello wang, total = 10`，退出码 0。
 
 ### Requirement: Native target discovery shares the AOT configuration [implemented]
 

@@ -9,7 +9,7 @@ if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
 
 $cli = (Get-Item -LiteralPath $Wang).FullName
 $root = Split-Path $PSScriptRoot
-$source = "$root/examples/particle_replay.wang"
+$source = "$root/examples/ParticleReplay.wang"
 $work = [IO.Directory]::CreateDirectory("$root/build/particle-replay/$([guid]::NewGuid().ToString('N'))").FullName
 & $cli build $source --no-plugins -o "$work/bin" >"$work/build.stdout" 2>"$work/build.stderr"
 if ($LASTEXITCODE) { throw "Particle native build failed: $work/build.stderr" }

@@ -1,6 +1,6 @@
 // Echo RPC demo: threaded server, length-prefixed binary frame, byte[]
 // straight through the zero-copy socket path. Run:
-//   wang run examples/server_echo.wang
+//   wang run examples/ServerEcho.wang
 //
 // The server answers `echo`: the reply payload equals the request payload.
 

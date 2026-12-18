@@ -18,7 +18,7 @@
 | R6-channel-task-cancel | 通道、任务与协作取消 | [implemented]（native / wasm） |
 | R7-thread-info | `Thread.Id` / `available_parallelism` / `yield_now` | [implemented] |
 
-> 状态说明：`wang func` 已解析为 `Stmt::Spawn`。native 使用可增长 M:N 工作线程池（逻辑协程数可大于 OS 线程数；`Task.Join` 阻塞时可扩容）；wasm32 使用单线程 FIFO 延迟任务队列。`examples/coroutine.wang`、`examples/mn.wang` 在 native 与 Node Wasm 冒烟中均实跑通过。通道、任务与协作取消已落地（R6）；R11/R12 支持显式任务树；仍缺抢占、通用任务失败传播与超时。
+> 状态说明：`wang func` 已解析为 `Stmt::Spawn`。native 使用可增长 M:N 工作线程池（逻辑协程数可大于 OS 线程数；`Task.Join` 阻塞时可扩容）；wasm32 使用单线程 FIFO 延迟任务队列。`examples/Coroutine.wang`、`examples/Mn.wang` 在 native 与 Node Wasm 冒烟中均实跑通过。通道、任务与协作取消已落地（R6）；R11/R12 支持显式任务树；仍缺抢占、通用任务失败传播与超时。
 
 ---
 
@@ -64,7 +64,7 @@ native 下 `wang func` MUST 把逻辑协程作为任务提交到当前 VM 的 M:
 
 #### Scenario: R3-scheduling-model 场景
 - **Given** 主 VM 内修改了全局 `var`，**When** 协程函数读取同名全局，**Then** 读到的是程序初始值而非主 VM 修改后的值（隔离）。
-- **Given** `examples/mn.wang` 启动 32 个 `wang func worker(i)`，**When** 在 16 核机器运行，**Then** 32 个任务全部完成，实际 `Thread.Id()` 去重后不超过 worker 数。
+- **Given** `examples/Mn.wang` 启动 32 个 `wang func worker(i)`，**When** 在 16 核机器运行，**Then** 32 个任务全部完成，实际 `Thread.Id()` 去重后不超过 worker 数。
 - **Given** 协程函数调用 `Time.SleepMs(1000)`，**When** 多个此类任务同时运行，**Then** 每个阻塞任务占用一个 worker（当前运行到完成模型的已知边界）。
 
 **R3-scheduling-model 约束与验证依据**
@@ -98,7 +98,7 @@ native 下 `wang func` MUST 把逻辑协程作为任务提交到当前 VM 的 M:
 wasm32 下 `wang func` MUST 入队延迟任务，不创建线程、不阻塞页面。队列 MUST 在 `Time.SleepMs`、`Thread.YieldNow()` 或程序退出时按 FIFO 排空；任务 MUST 运行到完成，不抢占。
 
 #### Scenario: R5-wasm 场景
-- **Given** `examples/coroutine.wang`，**When** 构建为 wasm bundle 并由 Node 执行，**Then** 两个 worker 的 tick / done 与 `main end` 全部出现，顺序为入队顺序，退出码 0。
+- **Given** `examples/Coroutine.wang`，**When** 构建为 wasm bundle 并由 Node 执行，**Then** 两个 worker 的 tick / done 与 `main end` 全部出现，顺序为入队顺序，退出码 0。
 - **Given** `Thread.Id()` 与 `Thread.AvailableParallelism()` 在 wasm 中调用，**Then** 返回 `0` 与 `1`。
 
 **R5-wasm 约束与验证依据**
@@ -134,7 +134,7 @@ wasm32 下 `wang func` MUST 入队延迟任务，不创建线程、不阻塞页�
 运行时 MUST 提供 `Thread.Id()`、`Thread.AvailableParallelism()` 与 `Thread.YieldNow()`，VM 与 wasm 同签名，原生支持范围见下。
 
 #### Scenario: R7-thread-info 场景
-- **Given** native `examples/thread.wang`，**When** 运行，**Then** 主线程与两个 `wang func` worker 输出不同的 `Thread.Id()`，且 `available_parallelism() >= 1`。
+- **Given** native `examples/Thread.wang`，**When** 运行，**Then** 主线程与两个 `wang func` worker 输出不同的 `Thread.Id()`，且 `available_parallelism() >= 1`。
 - **Given** wasm32 同一程序，**When** 运行，**Then** `Thread.Id()` 为 `0`、并行度为 `1`，`wang func` 任务按 FIFO 执行。
 
 **R7-thread-info 约束与验证依据**

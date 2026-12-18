@@ -20,7 +20,7 @@ $wang = (Resolve-Path $(if ($IsWindows) { './target/release/wang.exe' } else { '
 
 ## Первая программа
 
-Откройте `examples/hello.wang`. Правая граница диапазона не включается: программа складывает числа от 0 до 4 и выводит `hello wang, total = 10`. В обычных модулях инструкции заканчиваются точкой с запятой.
+Откройте `examples/Hello.wang`. Правая граница диапазона не включается: программа складывает числа от 0 до 4 и выводит `hello wang, total = 10`. В обычных модулях инструкции заканчиваются точкой с запятой.
 
 ```wang
 fn main() {
@@ -34,8 +34,8 @@ fn main() {
 ```
 
 ```powershell
-& $wang check examples/hello.wang
-& $wang run examples/hello.wang
+& $wang check examples/Hello.wang
+& $wang run examples/Hello.wang
 ```
 
 ## Wang Script и потоки данных
@@ -79,7 +79,7 @@ fn main() {
 & $wang test score.test.wang --strict
 & $wang test tests/conformance --list-groups
 & $wang test tests/conformance --group loops --strict -q -j 8
-& $wang format examples/hello.wang --check
+& $wang format examples/Hello.wang --check
 ```
 
 ## Сборка и горячая замена модулей

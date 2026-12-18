@@ -24,7 +24,7 @@ fn main() {
 }
 ```
 
-预期将 `FB FF` 印成 `7P7Q====`。完整业务示例 [inventory_code.wang](../examples/inventory_code.wang) 从扫描记录的一段字节生成链接和货签，不把序号转为文本。
+预期将 `FB FF` 印成 `7P7Q====`。完整业务示例 [inventory_code.wang](../examples/InventoryCode.wang) 从扫描记录的一段字节生成链接和货签，不把序号转为文本。
 
 ## Codec 方法
 
@@ -53,7 +53,7 @@ fn main() {
 - `push(data, offset, length)` 可用不同缓冲区或同一缓冲区的多个窗口。它只返回本次形成的完整组，未满的尾部由编码器以整数保留；不会保留或改写输入缓冲区。调用方按顺序拼接各次结果。
 - 同次调用先检查窗口和累计预算，再读取源字节或分配输出，即使超预算的部分只会在 `finish()` 输出。坏窗口可重试；`input_limit_exceeded` 与 `wire_limit_exceeded` 为粘滞错误，不返回错误调用的部分结果、不推进计数，已返回的较早完整组不撤销。
 - `finish()` 最多一次返回带正确位填充及约定 `=` 的最后一组；其后重复完成返回空文本，继续 `push` 报 `finished`。`input_count()` 统计接受的输入字节，`output_count()` 只统计已交付的 ASCII 字节，含最终填充。
-- [扫描记录示例](../examples/inventory_code.wang) 逐段喂入两个原始字节，仍输出 `-_8` 和 `7P7Q====`，不读取记录的版本／状态字节。新入口及窗口复用用例保留到统一 Windows 回归，尚未运行。
+- [扫描记录示例](../examples/InventoryCode.wang) 逐段喂入两个原始字节，仍输出 `-_8` 和 `7P7Q====`，不读取记录的版本／状态字节。新入口及窗口复用用例保留到统一 Windows 回归，尚未运行。
 
 ## 依赖、裁剪与验收
 

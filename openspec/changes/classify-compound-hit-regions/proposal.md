@@ -15,4 +15,4 @@
 
 ## Impact
 
-仅改 `crates/wang-core/stdlib/hit2d.wang`、同目录的 `tests/hit2d.test.wang`、`docs/hit2d.md`、`examples/select_region.wang`、`openspec/specs/stdlib-hit2d/spec.md` 和本变更目录。沿用现有包名、依赖、表布局和 ABI；旧调用方无需迁移。
+仅改 `crates/wang-core/stdlib/hit2d.wang`、同目录的 `tests/hit2d.test.wang`、`docs/hit2d.md`、`examples/SelectRegion.wang`、`openspec/specs/stdlib-hit2d/spec.md` 和本变更目录。沿用现有包名、依赖、表布局和 ABI；旧调用方无需迁移。

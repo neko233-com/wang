@@ -1,7 +1,7 @@
 // Manual parallel-for: split an index range across workers by chunk,
 // rendezvous through a channel. No `par_for` builtin yet (see docs/sync.md).
 //
-//   wang run examples/par_for_manual.wang
+//   wang run examples/ParForManual.wang
 
 import os;
 

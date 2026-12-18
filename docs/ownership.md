@@ -130,4 +130,4 @@ Win64 的 `WANG_AOT_MEMSTATS` 统计通用分配器，不包含上述独立槽�
 - Windows x64 与 Linux x86_64 Cranelift [partial]：局部整数 `rc` / `arc` / `weak`、帧 `arena`、退出作用域及循环跳转的释放、任务传入 `Arc<int>`、失效弱引用升级为空均有回归。非整数负载、通用句柄重赋值、跨帧逃逸与任意容器内嵌句柄不在保证范围，不能视为完整借用检查或所有路径无泄漏。
 - 环引用不会被自动回收；`weak<T>` 是唯一内置断环方式；
 - `arc` 不可携带可变容器 / 对象句柄；
-- 示例：`examples/ownership_rc.wang`、`examples/ownership_arena.wang`、`examples/ownership_arc.wang`。
+- 示例：`examples/OwnershipRc.wang`、`examples/OwnershipArena.wang`、`examples/OwnershipArc.wang`。

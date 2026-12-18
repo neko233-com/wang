@@ -1,5 +1,5 @@
 // std.sync concurrency micro-benchmark.
-//   wang run examples/sync_bench.wang            (interpreter)
+//   wang run examples/SyncBench.wang            (interpreter)
 //
 // Scale knobs are fixed so both backends run the same workload.
 // The interpreter is cooperative-scheduled; its numbers are a correctness

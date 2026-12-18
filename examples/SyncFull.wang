@@ -1,5 +1,5 @@
 // Release CAS fan-out harness. Scale lives in ROUNDS_PER_WORKER / REPEAT below.
-//   wang run examples/sync_full.wang
+//   wang run examples/SyncFull.wang
 // Full target: 8 x 1,000,000 x 20 = 160,000,000 ops (release only; see docs/sync.md §5.1).
 
 import os;

@@ -20,7 +20,7 @@ $wang = (Resolve-Path $(if ($IsWindows) { './target/release/wang.exe' } else { '
 
 ## Tu primer programa
 
-Abre `examples/hello.wang`. El intervalo excluye el límite superior, así que el programa suma de 0 a 4 e imprime `hello wang, total = 10`. En un módulo normal las sentencias terminan en punto y coma.
+Abre `examples/Hello.wang`. El intervalo excluye el límite superior, así que el programa suma de 0 a 4 e imprime `hello wang, total = 10`. En un módulo normal las sentencias terminan en punto y coma.
 
 ```wang
 fn main() {
@@ -34,8 +34,8 @@ fn main() {
 ```
 
 ```powershell
-& $wang check examples/hello.wang
-& $wang run examples/hello.wang
+& $wang check examples/Hello.wang
+& $wang run examples/Hello.wang
 ```
 
 ## Wang Script y las tuberías
@@ -79,7 +79,7 @@ Guarda el ejemplo en `score.test.wang`. La ruta determina el grupo. Usa `-j 8` p
 & $wang test score.test.wang --strict
 & $wang test tests/conformance --list-groups
 & $wang test tests/conformance --group loops --strict -q -j 8
-& $wang format examples/hello.wang --check
+& $wang format examples/Hello.wang --check
 ```
 
 ## Distribución y recarga en caliente

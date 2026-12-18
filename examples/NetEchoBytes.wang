@@ -1,5 +1,5 @@
 // Zero-copy byte TCP echo roundtrip. Run:
-//   wang run examples/net_echo_bytes.wang
+//   wang run examples/NetEchoBytes.wang
 //
 // The server receives into a local byte owner and sends the initialized
 // window synchronously, without a separate buffer or a live Wang MemView.

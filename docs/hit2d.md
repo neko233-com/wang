@@ -16,7 +16,7 @@ fn main() {
 }
 ```
 
-[完整示例](../examples/select_region.wang)从一张带额外行和列的表中选取 L 形房间，分别判断地面、墙和凹角缺口。
+[完整示例](../examples/SelectRegion.wang)从一张带额外行和列的表中选取 L 形房间，分别判断地面、墙和凹角缺口。
 
 ## 方向和相交
 
@@ -48,7 +48,7 @@ fn main() {
 
 用 `locate_rings(table, x_col, y_col, first, count, sizes, max_vertices, query)`。参数与 `locate` 相同，在顶点总数 count 后多传一份 `ReadOnlyList<int32>`。sizes 写的是**各环顶点数**，不是结束行或累计长度。顶点按环连续存储，每个环都从自己的末点连回自己的首点。不要把多环当一个轮廓传给 `locate`，否则环间会出现不存在的边。
 
-例如[地图示例的内院](../examples/select_region.wang)从行 1 开始，外圈占 4 行，内圈占 4 行：
+例如[地图示例的内院](../examples/SelectRegion.wang)从行 1 开始，外圈占 4 行，内圈占 4 行：
 
 ```wang
 let rings: [int32] = [4, 4];

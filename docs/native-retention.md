@@ -7,13 +7,13 @@
 在仓库根目录，用 PowerShell 7：
 
 ```powershell
-wang build-bin examples/hello.wang --backend native --no-plugins -o build/hello
+wang build-bin examples/Hello.wang --backend native --no-plugins -o build/hello
 wang run tools/retention -- build/hello/wang.pack.json
 wang run tools/retention -- --list --imports build/hello/wang.pack.json
 wang run tools/retention -- --why m0 build/hello/wang.pack.json
 ```
 
-[查询工具](../tools/retention/README.md)用 Wang 编写。默认列出目标、模块数（纳入数 / 已加载数）、模块状态和产物大小。例如 `m0 hello.wang included`。用本次清单的模块编号查询 `--why m0`，不要按文件名猜测编号，也不要跨构建复用编号。工具从入口沿源码导入关系解释一条路径，不是运行时调用栈；已排除模块也可能出现在源码导入图中。与 `--why` 一起传 `--list` 可保留其他模块行。
+[查询工具](../tools/retention/README.md)用 Wang 编写。默认列出目标、模块数（纳入数 / 已加载数）、模块状态和产物大小。例如 `m0 Hello.wang included`。用本次清单的模块编号查询 `--why m0`，不要按文件名猜测编号，也不要跨构建复用编号。工具从入口沿源码导入关系解释一条路径，不是运行时调用栈；已排除模块也可能出现在源码导入图中。与 `--why` 一起传 `--list` 可保留其他模块行。
 
 `--imports` 展示直接导入的模块编号、包依赖和映像导入表里可观察到的库。工具只读取清单，不重新打开二进制，不能确认清单生成后文件是否被替换。 包依赖必须是 `[声明包名, 直接导入的模块编号]`；无效条目会报告其所属模块，不输出半份报告。合法的重复包边和原有顺序保留；这不是对映像、权限或链接结果的证明。
 
@@ -65,7 +65,7 @@ wang build-bin . --no-plugins --prune=pkg:day -o build/night
 
 `retention.reflection` 统计原生发射的八种只读元数据调用，不包含动态方法调用或对象构造。`folded_calls` 是无需运行时查表的调用点数（包括已知不可能命中的动态查询），`dynamic_calls` 是需查表的调用点数；都不是实际执行次数。`rows` 和 `table_bytes` 按相同二进制表去重，不含静态结果、代码、对齐和链接开销。
 
-读取标签不要求保留对应函数体。若静态目标或动态筛选后仍可返回结果的目标来自显式裁剪的模块，编译报 `E_TRIM_REFLECTION`。可以收紧查询、换成字面量或调整裁剪策略。见[示例](../examples/reflection_schema.wang)。
+读取标签不要求保留对应函数体。若静态目标或动态筛选后仍可返回结果的目标来自显式裁剪的模块，编译报 `E_TRIM_REFLECTION`。可以收紧查询、换成字面量或调整裁剪策略。见[示例](../examples/ReflectionSchema.wang)。
 
 ## 可选诊断：仅排障时开启
 
@@ -75,7 +75,7 @@ wang build-bin . --no-plugins --prune=pkg:day -o build/night
 $previous = $env:WANG_RETENTION_DETAILS
 try {
     $env:WANG_RETENTION_DETAILS = '1'
-    wang build-bin examples/hello.wang --backend native --no-plugins -o build/hello-detail
+    wang build-bin examples/Hello.wang --backend native --no-plugins -o build/hello-detail
     if ($LASTEXITCODE -ne 0) { throw 'native build failed' }
     wang run tools/retention -- --why m0::main build/hello-detail/wang.pack.json
 } finally {

@@ -7,9 +7,9 @@ caller's total includes callees.
 
 ```powershell
 wang pprof .
-wang pprof examples\tour.wang --top 10
-wang pprof examples\tour.wang --json
-wang pprof examples\tour.wang --json --sample-rate 0.2
+wang pprof examples\Tour.wang --top 10
+wang pprof examples\Tour.wang --json
+wang pprof examples\Tour.wang --json --sample-rate 0.2
 ```
 
 `--sample-rate <rate>`（默认 1.0）确定性抽样：保留 `1/ceil(1/rate)` 次调用，

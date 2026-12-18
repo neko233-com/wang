@@ -114,11 +114,11 @@ VM MUST 只经 `Host` trait 接触外部世界：`print`、`eprint`、`now_ms`�
 `wang func f(args)` 语句已可解析并执行：派生任务提交到可增长 M:N 工作池，在独立 `Vm` 实例上运行，主流程在 `run` 结束时汇合全部任务；`Task.Join` 阻塞时按需扩容。无结构化生命周期、无任务返回值回收。派生参数 MUST 先经 `SendValue` 转为可拷贝标量或数组。
 
 #### Scenario: R8-coroutine-args 场景
-- **Given** `examples\coroutine.wang`（两个 `wang func worker(...)`），**When** 执行 `wang run examples\coroutine.wang`，**Then** 依次输出 `main start`、`main spawned 2 coroutines`、两个 worker 交替 tick 与 `done`、`main end`，退出码 `0`；`wang func work(x)` 传 `Map`（源码推断，未逐条验证）时报错指明参数必须是可拷贝标量或数组。
+- **Given** `examples\Coroutine.wang`（两个 `wang func worker(...)`），**When** 执行 `wang run examples\Coroutine.wang`，**Then** 依次输出 `main start`、`main spawned 2 coroutines`、两个 worker 交替 tick 与 `done`、`main end`，退出码 `0`；`wang func work(x)` 传 `Map`（源码推断，未逐条验证）时报错指明参数必须是可拷贝标量或数组。
 
 **R8-coroutine-args 约束与验证依据**
 
-- 依据：`crates/wang-core/src/interp.rs`（`spawn_coroutine`、`join_coroutines`、`SendValue::from_value`）、`scheduler.rs`；探测命令 `target\debug\wang.exe run examples\coroutine.wang`
+- 依据：`crates/wang-core/src/interp.rs`（`spawn_coroutine`、`join_coroutines`、`SendValue::from_value`）、`scheduler.rs`；探测命令 `target\debug\wang.exe run examples\Coroutine.wang`
 - 约束：跨任务传值经 `SendValue` 拷贝，仅覆盖 Void/Bool/Int/UInt/Float/Str/Array/List 嵌套；Map/Set/Queue/Obj/Json 不可跨任务传递（此限制基于源码核对，未逐条实机验证）。wasm32 下 `wang func` 使用单线程 FIFO 协作队列，不再是“不可用”；线程内为独立 Vm，不共享主流程全局可变状态。
 
 ### Requirement: R9-semantic-parity — 与 AOT 产物的语义一致 [implemented]（有验收方式，截至 2026-12-06 构建实测）
@@ -126,11 +126,11 @@ VM MUST 只经 `Host` trait 接触外部世界：`print`、`eprint`、`now_ms`�
 同一 `.wang` 在解释器与严格原生产物下的确定性 stdout MUST 逐字节一致，退出码 MUST 一致。类型回绕、字符串插值、容器顺序和动态值行为以解释器为准。不支持的特性明确拒绝，见[差分验收](../parity/spec.md)。
 
 #### Scenario: R9-semantic-parity 场景
-- **Given** `examples\hello.wang`、`examples\class.wang`、`examples\tour.wang`，**When** 分别以解释器与 AOT 产物运行并 diff，**Then** 三次 stdout 逐字节相等、退出码均为 `0`（本机实测 MATCH）；`examples\coroutine.wang` 两端均可跑通，行序随调度变化。
+- **Given** `examples\Hello.wang`、`examples\Class.wang`、`examples\Tour.wang`，**When** 分别以解释器与 AOT 产物运行并 diff，**Then** 三次 stdout 逐字节相等、退出码均为 `0`（本机实测 MATCH）；`examples\Coroutine.wang` 两端均可跑通，行序随调度变化。
 
 **R9-semantic-parity 约束与验证依据**
 
-- 依据：`crates/wang-core/src/interp.rs`、`crates/wang-aot/src/lib.rs`。对照 `wang run examples/tour.wang` 与 `wang build-bin examples/tour.wang --backend native -o build/aot` 生成的本机可执行文件，不能用 VM 包替代。
+- 依据：`crates/wang-core/src/interp.rs`、`crates/wang-aot/src/lib.rs`。对照 `wang run examples/Tour.wang` 与 `wang build-bin examples/Tour.wang --backend native -o build/aot` 生成的本机可执行文件，不能用 VM 包替代。
 - 约束：解释器当前的已知缺口（无循环 GC、协程无结构化生命周期）不得被 AOT 复制，需在对齐清单中单独标注；`go` 协程输出行序受调度影响，不纳入逐字节 diff；时序相关输出（`Time.NowMs`、随机数）排除在对比外。
 
 ### Requirement: R10-windows-consumer-embed — Limited BlackEngine Windows player ABI evidence

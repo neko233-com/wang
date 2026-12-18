@@ -49,5 +49,5 @@ fn main() {
 
 - `read_float16_le/be(data, offset)` 精确扩展为 float32。任意 NaN 都读成 `0x7fc00000` 表示的数值 NaN。
 - `write_float16_le/be(data, offset, value)` 和 `put_float16_le/be(data, offset, value)` 从 **float32** 按最接近值舍入，中点取末位为偶数的结果。不是从 float64 直接舍入。有限输入的绝对值在 65504 到 65520（不含）时写最大同号有限值，达到 65520 时写同号无穷。最小正次正规值是 2⁻²⁴；绝对值不超过 2⁻²⁵ 时写同号零。NaN 写为 `0x7e00`，无穷保留符号。
-- 窗口有效时 put 返回 2，即使有舍入或溢出。偏移非法或空间不足时返回 0，缓冲保持原样，可以更换窗口重试。每次检查只覆盖本字段；要一次写一对 UV，先像[顶点示例](../examples/half_vertices.wang)一样检查 4 字节空间。
+- 窗口有效时 put 返回 2，即使有舍入或溢出。偏移非法或空间不足时返回 0，缓冲保持原样，可以更换窗口重试。每次检查只覆盖本字段；要一次写一对 UV，先像[顶点示例](../examples/HalfVertices.wang)一样检查 4 字节空间。
 - 每字段只用整数和已有 Math 位转换，不构造中间字节缓冲。非正规范围的处理最多循环 11 次。需要保留任意 NaN 载荷时，用 `binary.read_le(data, offset, 2)` 等整数接口。

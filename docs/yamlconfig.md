@@ -46,4 +46,4 @@ fn main() {
 
 [Windows 局部验证](../openspec/changes/preserve-config-number-text/verification.md)：配置包与原订单示例的 VM、原生用例已通过，其他平台和整库未签收。
 
-[包用例](../crates/wang-core/stdlib/tests/YamlConfig.test.wang) · [应用示例](../examples/tests.test.wang)
+[包用例](../crates/wang-core/stdlib/tests/YamlConfig.test.wang) · [应用示例](../examples/Tests.test.wang)

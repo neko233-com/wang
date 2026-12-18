@@ -125,7 +125,7 @@ and touched rows did not reuse a prior AST or type-check result. The
 [Windows source-watch semantic-edit receipt](watch-semantic-windows.md)
 separately measures a live session with real source changes.
 
-### D3. `wang test` parallelism (`examples/tests.test.wang`, 14 tests)
+### D3. `wang test` parallelism (`examples/Tests.test.wang`, 14 tests)
 
 | -j | wall ms |
 |---:|---:|

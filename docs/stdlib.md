@@ -561,7 +561,7 @@ Cranelift `build-bin --backend native` 已实测 Windows x64 Winsock 和 Linux x
 | `Reflect.Annotations` | `target: string` | `[string]` | 目标挂的注解名数组 | |
 | `Reflect.Has` | `target: string`, `anno: string` | `bool` | 是否存在某注解 | |
 | `Reflect.Get` | `target: string`, `anno: string`, `key: string` | `string` | 取注解命名参数值；位置参数以 `"0"` `"1"` 为键 | |
-| `Reflect.FieldAnnotations` | `target: string`, `field: string` | `[string]` | 字段级注解名数组 | 源码补充，见 `examples/class.wang` |
+| `Reflect.FieldAnnotations` | `target: string`, `field: string` | `[string]` | 字段级注解名数组 | 源码补充，见 `examples/Class.wang` |
 | `Reflect.FieldGet` | `target: string`, `field: string`, `anno: string`, `key: string` | `string` | 取字段注解参数值 | 源码补充 |
 | `Reflect.New` | `target: string` | 对象 | 仅当所有字段均有有效默认值时创建类实例：数值 0、bool false、空字符串、JSON null、空容器；动态 `any` 和 FFI 裸指针允许自身的空值 | AOT 要求类名字面量；类成员、枚举和所有权句柄等需用 `new 类名 { ... }` 显式初始化 |
 | `Reflect.FieldSet` | `obj`, `field: string`, `value` | `bool` | 按字段名写值；字段不存在返回 `false`，不修改对象 | 已检查的具体 class 和字面字段名支持 AOT |
@@ -752,7 +752,7 @@ wang check echo.wang
 
 ### 13.4 WebSocket 双进程回显（仅 native 构建）
 
-服务端 `examples/ws_echo.wang`：
+服务端 `examples/WsEcho.wang`：
 
 ```wang
 fn main() {
@@ -767,7 +767,7 @@ fn main() {
 }
 ```
 
-客户端 `examples/ws_client.wang`：
+客户端 `examples/WsClient.wang`：
 
 ```wang
 fn main() {
@@ -911,7 +911,7 @@ fn main() {
 }
 ```
 
-`Http.Serve` 是阻塞式 HTTP/1.1 最小服务端：handler 收到原始请求文本（含请求行、头、正文），返回完整 HTTP 响应文本；返回非 `HTTP/` 开头的内容会自动包成 200 文本响应。`Http.Method/path/query/header/response` 提供基础路由与响应构造；没有路由表、中间件、连接池、超时、streaming 或 HTTP/2。`examples/http_router.wang` 是按路径分发的示例。
+`Http.Serve` 是阻塞式 HTTP/1.1 最小服务端：handler 收到原始请求文本（含请求行、头、正文），返回完整 HTTP 响应文本；返回非 `HTTP/` 开头的内容会自动包成 200 文本响应。`Http.Method/path/query/header/response` 提供基础路由与响应构造；没有路由表、中间件、连接池、超时、streaming 或 HTTP/2。`examples/HttpRouter.wang` 是按路径分发的示例。
 
 ```wang
 fn handle(request: string) -> string {

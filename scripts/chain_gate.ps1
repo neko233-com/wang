@@ -21,11 +21,11 @@
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\chain_gate.ps1
-  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\chain_gate.ps1 -Entry examples\hello.wang
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\chain_gate.ps1 -Entry examples\Hello.wang
 #>
 [CmdletBinding()]
 param(
-    [string]$Entry = "examples\hello.wang",
+    [string]$Entry = "examples\Hello.wang",
     [string]$WangBin = "",
     [int]$TimeoutSec = 120,
     [switch]$ListOnly
@@ -43,7 +43,7 @@ if ([string]::IsNullOrWhiteSpace($WangBin)) {
 }
 
 # --- resolve entry (no writes to the repo) ---------------------------------
-if ([string]::IsNullOrWhiteSpace($Entry)) { $Entry = "examples\hello.wang" }
+if ([string]::IsNullOrWhiteSpace($Entry)) { $Entry = "examples\Hello.wang" }
 if (-not [IO.Path]::IsPathRooted($Entry)) { $Entry = Join-Path $repo $Entry }
 if (-not (Test-Path -LiteralPath $Entry)) { throw "entry not found: $Entry" }
 $Entry = (Resolve-Path -LiteralPath $Entry).Path

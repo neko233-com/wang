@@ -1,5 +1,5 @@
 // Zero-copy byte socket throughput + latency benchmark. Run:
-//   wang run examples/net_bench_bytes.wang
+//   wang run examples/NetBenchBytes.wang
 //
 // All numbers below come from the **interpreter** (the native AOT backend does
 // not lower byte[]/memview yet, see docs/net.md §边界). Loopback only.

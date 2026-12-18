@@ -34,7 +34,7 @@ Packaging a bare filename MUST use its working directory as the project root whe
 构建工具 MUST 明确区分自包含 VM、原生程序与插件归档。
 
 #### Scenario: R1-delivery-forms 场景
-- **Given** 包 `examples\tour.wang`，**When** 执行 `wang build-lib examples\tour.wang -o <dir>\tour.wanglib`，**Then** stdout 输出 `wanglib: wrote <dir>\tour.wanglib (1 module(s), 1 KB)`。
+- **Given** 包 `examples\Tour.wang`，**When** 执行 `wang build-lib examples\Tour.wang -o <dir>\tour.wanglib`，**Then** stdout 输出 `wanglib: wrote <dir>\tour.wanglib (1 module(s), 1 KB)`。
 - **Given** 上述 `.wanglib`，**When** 执行 `wang run <dir>\tour.wanglib`，**Then** 装载并运行，stderr 打印 `[wanglib] installed tour v0.1.0 (1 module(s), entry tour.wang)`，stdout 输出程序正常结果。
 
 **R1-delivery-forms 约束与验证依据**
@@ -51,11 +51,11 @@ Packaging a bare filename MUST use its working directory as the project root whe
 构建可执行程序时，`build` 与 `build-bin` 默认 MUST 使用 Cranelift；原生失败必须非零退出，不得回退到 VM。只有 `build-bin --backend vm` 或 `build-bin --vm` 显式选择内嵌解释器。`build-lib` 与 `build --mode lib` 产出源码归档，不是原生库。
 
 #### Scenario: 默认及显式原生程序
-- **WHEN** 分别执行 `wang build examples/hello.wang` 和 `wang build-bin examples/hello.wang --backend native`
+- **WHEN** 分别执行 `wang build examples/Hello.wang` 和 `wang build-bin examples/Hello.wang --backend native`
 - **THEN** 成功时各自的 `wang.pack.json` 记录 `target=bin-aot`；原生工具链或代码生成失败不产生 VM 包。
 
 #### Scenario: 显式 VM 包
-- **WHEN** 执行 `wang build-bin examples/hello.wang --backend vm -o out`
+- **WHEN** 执行 `wang build-bin examples/Hello.wang --backend vm -o out`
 - **THEN** 无须原生工具链即可生成自包含程序，清单记录 `target=bin`，运行输出 `hello wang, total = 10`。
 
 #### Scenario: 源码归档

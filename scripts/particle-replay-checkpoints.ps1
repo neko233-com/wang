@@ -1,4 +1,4 @@
-# Internal comparator for examples/particle_replay.wang, not a saved replay format.
+# Internal comparator for examples/ParticleReplay.wang, not a saved replay format.
 function Assert-ParticleReplayCheckpoints([string]$Vm, [string]$Native) {
     $vmReader = $null
     $nativeReader = $null

@@ -28,7 +28,7 @@ fn main() {
 
 - `write(data: bytes)` 追加全部原始字节。`write_window(data: bytes, offset: int32, length: int32)` 追加指定窗口，不复制整段，不持有输入。负偏移、负长度、越界返回 false，先前结果不变。允许缓冲末尾的零长度窗口。
 - `sum()` 只读取当前结果，不结束写入。`reset()` 恢复初始状态，保留 CRC 表，适合连续处理短消息。每条独立数据流使用自己的状态。
-- `combine(suffix: int64, length: int64)` 计算“当前前缀 + 独立后缀”的校验值，**不会把结果写回状态**。length 是后缀原始字节数，不是两段总长。分块必须按原始顺序、同一算法独立计算，接口无法自动辨别混用。负长度、超范围值、空后缀不匹配或 Adler 分量超界返回 -1。见[分块合并示例](../examples/part_checksum.wang)。
+- `combine(suffix: int64, length: int64)` 计算“当前前缀 + 独立后缀”的校验值，**不会把结果写回状态**。length 是后缀原始字节数，不是两段总长。分块必须按原始顺序、同一算法独立计算，接口无法自动辨别混用。负长度、超范围值、空后缀不匹配或 Adler 分量超界返回 -1。见[分块合并示例](../examples/PartChecksum.wang)。
 
 ## 代价与依赖
 

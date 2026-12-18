@@ -20,7 +20,7 @@ $wang = (Resolve-Path $(if ($IsWindows) { './target/release/wang.exe' } else { '
 
 ## 第一個程式
 
-開啟 `examples/hello.wang`。範圍不包含終點，因此加總 0 到 4，輸出為 `hello wang, total = 10`。一般模組中的陳述式以分號結尾。
+開啟 `examples/Hello.wang`。範圍不包含終點，因此加總 0 到 4，輸出為 `hello wang, total = 10`。一般模組中的陳述式以分號結尾。
 
 ```wang
 fn main() {
@@ -34,8 +34,8 @@ fn main() {
 ```
 
 ```powershell
-& $wang check examples/hello.wang
-& $wang run examples/hello.wang
+& $wang check examples/Hello.wang
+& $wang run examples/Hello.wang
 ```
 
 ## Wang Script 與資料管線
@@ -79,7 +79,7 @@ fn main() {
 & $wang test score.test.wang --strict
 & $wang test tests/conformance --list-groups
 & $wang test tests/conformance --group loops --strict -q -j 8
-& $wang format examples/hello.wang --check
+& $wang format examples/Hello.wang --check
 ```
 
 ## 原生建置與熱更新

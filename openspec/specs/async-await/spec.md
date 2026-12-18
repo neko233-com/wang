@@ -4,7 +4,7 @@
 
 > 范围：异步函数声明、`await` 表达式、作用域规则和实验性首个 Task Join 续体；通用状态机、调度器、组合子、取消超时与跨模块热更续接仍是目标。
 > 不含：并发执行流（见 [`../coroutines/spec.md`](../coroutines/spec.md)）、值与所有权模型（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md)）、热更全局保留（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md)）。
-> 实现：`crates/wang-core/src/lexer.rs`、`parser.rs`、`checker.rs`、`ast.rs`、`interp.rs`；样例 `examples/async.wang`。
+> 实现：`crates/wang-core/src/lexer.rs`、`parser.rs`、`checker.rs`、`ast.rs`、`interp.rs`；样例 `examples/Async.wang`。
 
 ## 总览
 
@@ -40,7 +40,7 @@
 - 约束 2：嵌套 `await` 的结果可作为普通表达式参与算术与传参；语法归属对齐 [`../language-core/spec.md`](../language-core/spec.md) R11。
 
 #### Scenario: R1-syntax 场景
-- **Given** `examples\async.wang`（类内 `async fn load`、嵌套 `await identity(id*10)`、`async fn main`），**When** 执行 `wang run examples\async.wang`，**Then** stdout 输出 `player = Neko, score = 427` 与 `async/await ok`。
+- **Given** `examples\Async.wang`（类内 `async fn load`、嵌套 `await identity(id*10)`、`async fn main`），**When** 执行 `wang run examples\Async.wang`，**Then** stdout 输出 `player = Neko, score = 427` 与 `async/await ok`。
 - **Given** 自由函数、类方法、入口三种 `async fn` 形态，**When** 检查期解析，**Then** 三者均识别为 async 声明，不报错。
 
 ### Requirement: R2-sync-eval — v0.1 确定性同步求值：不切线程、不挂起 [implemented]（截至 2026-12-06 22:10 构建实测）

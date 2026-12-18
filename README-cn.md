@@ -97,7 +97,7 @@ wang script scripts/wang-source-report.script.wang -- crates/wang-core/stdlib
 
 ### 显式 SIMD 与列式存储
 
-`int32x4` 是四个有符号 32 位整数构成的向量，大小和对齐均为 16 字节。`Simd.Add`、`Simd.Sub`、`Simd.Mul` 逐通道回绕。`Simd.Load` 和 `Simd.Store` 允许未对齐的字节偏移，访问前检查完整的 16 字节范围。Wang 编写的内置包 [soa](docs/soa.md) 用 `bytes` 按列存储数据。[粒子示例](examples/soa.wang)展示了如何每批更新四行，再用标量处理剩余行。
+`int32x4` 是四个有符号 32 位整数构成的向量，大小和对齐均为 16 字节。`Simd.Add`、`Simd.Sub`、`Simd.Mul` 逐通道回绕。`Simd.Load` 和 `Simd.Store` 允许未对齐的字节偏移，访问前检查完整的 16 字节范围。Wang 编写的内置包 [soa](docs/soa.md) 用 `bytes` 按列存储数据。[粒子示例](examples/Soa.wang)展示了如何每批更新四行，再用标量处理剩余行。
 
 ### 热插件与极致性能
 
@@ -263,7 +263,7 @@ wang add mathlib --git https://github.com/example/mathlib --tag v0.2.0
 
 `wang check`、`wang build`、`wang test` 加 `--all` 可处理当前 `wang.project.toml` 工作区的全部成员；不加则按单包工程处理当前目录。清单支持 `[workspace] members`、`[modules] allow/deny/profiles` 门禁，以及 `[build]` 生命周期 `before` / `after` / `on_fail` 钩子（钩子失败中止主操作；主操作失败时跑 `on_fail`）。`wang new <path> --template plugin` 脚手架出带构建钩子的插件包；`wang get --update` 重新解析依赖并刷新 `wang.lock`，锁文件固定解析后的 commit。
 
-当前支持的 mock 模式是接口替换：真实类和假类实现同一个 `interface`，测试注入假类。`examples/mock.test.wang` 现在可直接跑。
+当前支持的 mock 模式是接口替换：真实类和假类实现同一个 `interface`，测试注入假类。`examples/Mock.test.wang` 现在可直接跑。
 
 ```wang
 interface Greeter { fn greet(name: string) -> string; }
@@ -319,7 +319,7 @@ Wang 的官方能力分两种形态。
 | `cli` | `import cli;` | ANSI/真彩色样式、表格、进度条、Spinner、光标与超链接 |
 | `stopwatch` | `import stopwatch;` | 单调毫秒秒表：链式 start/stop/reset/restart、lap、秒与浮点秒 |
 
-`fs`、`io`、`os`、`sync`、`server` 和后端限制见[完整目录](docs/libraries.md)。共用源码不等于各后端已经验证；Wasm 仍为实验项。[库存变动](examples/stock_delta.wang)、[分块校验](examples/part_checksum.wang)和[订单链接](examples/order_link.wang)都不需要网络。
+`fs`、`io`、`os`、`sync`、`server` 和后端限制见[完整目录](docs/libraries.md)。共用源码不等于各后端已经验证；Wasm 仍为实验项。[库存变动](examples/StockDelta.wang)、[分块校验](examples/PartChecksum.wang)和[订单链接](examples/OrderLink.wang)都不需要网络。
 
 ```wang
 import datetime;
@@ -408,9 +408,9 @@ wang build app.wang --mode lib    -o build/app.wanglib
 ## 可观测性
 
 ```powershell
-wang pprof examples/tour.wang --top 8
-wang pprof examples/tour.wang --json
-wang analysis examples/tour.wang --json
+wang pprof examples/Tour.wang --top 8
+wang pprof examples/Tour.wang --json
+wang analysis examples/Tour.wang --json
 wang analysis app.wang --serve --addr 127.0.0.1:19999 --idle-timeout 60
 ```
 
@@ -481,9 +481,9 @@ UI 层刻意不放进 `wang-core`。同级 `../wang-gui` 的控件、事件、�
 ```powershell
 cargo build
 .\target\debug\wang.exe version
-.\target\debug\wang.exe run examples\hello.wang
-.\target\debug\wang.exe run examples\tour.wang
-.\target\debug\wang.exe check examples\hello.wang
+.\target\debug\wang.exe run examples\Hello.wang
+.\target\debug\wang.exe run examples\Tour.wang
+.\target\debug\wang.exe check examples\Hello.wang
 .\target\debug\wang.exe test examples -j 8
 .\target\debug\wang.exe format examples --check
 ```
@@ -491,14 +491,14 @@ cargo build
 Cranelift 原生 AOT 二进制与显式 VM 打包：
 
 ```powershell
-.\target\debug\wang.exe build examples\hello.wang --target native -o build
-.\build\hello.exe
+.\target\debug\wang.exe build examples\Hello.wang --target native -o build
+.\build\Hello.exe
 
 # 高性能网关：编译掉插件 bootstrap
-.\target\debug\wang.exe build-bin --backend native examples\hello.wang -o build\gateway --no-plugins
+.\target\debug\wang.exe build-bin --backend native examples\Hello.wang -o build\gateway --no-plugins
 
 # 显式打包解释器
-.\target\debug\wang.exe build-bin examples\tour.wang -o build\vm --backend vm
+.\target\debug\wang.exe build-bin examples\Tour.wang -o build\vm --backend vm
 ```
 
 在本机 Windows x64 MSVC 上，普通独立构建可显式启用私有 COFF 符号改名。服务器模式保留控制台子系统，应用模式保留 GUI 子系统：
@@ -513,15 +513,15 @@ Cranelift 原生 AOT 二进制与显式 VM 打包：
 用解释器和原生产物运行同一个 SIMD 示例：
 
 ```powershell
-.\target\debug\wang.exe run examples\soa.wang
-.\target\debug\wang.exe build-bin examples\soa.wang --backend native --no-plugins -o build\simd
+.\target\debug\wang.exe run examples\Soa.wang
+.\target\debug\wang.exe build-bin examples\Soa.wang --backend native --no-plugins -o build\simd
 .\build\simd\soa.exe
 ```
 
 Wasm（可选实验目标，本轮不维护）：
 
 ```powershell
-.\target\debug\wang.exe build examples\tour.wang --target wasm -o build\wasm
+.\target\debug\wang.exe build examples\Tour.wang --target wasm -o build\wasm
 node tests\wasm_smoke.mjs build\wasm
 ```
 
@@ -529,9 +529,9 @@ WebSocket 双进程回显：
 
 ```powershell
 # 终端 A
-.\target\debug\wang.exe run examples\ws_echo.wang
+.\target\debug\wang.exe run examples\WsEcho.wang
 # 终端 B
-.\target\debug\wang.exe run examples\ws_client.wang
+.\target\debug\wang.exe run examples\WsClient.wang
 ```
 
 ## CLI

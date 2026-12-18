@@ -182,7 +182,7 @@ function Suite([switch]$Native, [switch]$Serial) {
             throw "Inconsistent test counts: $summary"
         }
         $allowed = @(
-            'examples/tests.test.wang::test_skipped'
+            'examples/Tests.test.wang::test_skipped'
             'tests/hosted-posix.test.wang::exec_preserves_argv_and_reads_both_streams'
             'tests/hosted-posix.test.wang::symlink_ancestor_cannot_redirect_reads'
             'tests/native-log.test.wang::utf8_log_path_rotates_by_bytes_without_splitting_records'

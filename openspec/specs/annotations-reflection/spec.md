@@ -42,7 +42,7 @@
 - 约束：方法注解登记在 `MetaFn` 上，反射目标名形如 `Class.method`（如 `Player.buff`）；`pub` 可出现在注解之前或之后（见 language-core R6）。
 
 #### Scenario: R2-annotation-targets 场景
-- **Given** `@command("buff") fn buff(mult: i32) -> i32 { ... }` 位于 `Player` 内，**When** 运行 `examples\class.wang`，**Then** `Reflect.Annotations("Player.buff")` 含 `command`，`Reflect.Has("Player.buff", "command")` 为 `true`。
+- **Given** `@command("buff") fn buff(mult: i32) -> i32 { ... }` 位于 `Player` 内，**When** 运行 `examples\Class.wang`，**Then** `Reflect.Annotations("Player.buff")` 含 `command`，`Reflect.Has("Player.buff", "command")` 为 `true`。
 - **Given** 字段注解 `@json(name = "player_name") name: string,`，**When** 检查，**Then** 注解挂在该字段而非类上（见 R6）。
 
 ### Requirement: R3-get-arg — 命名参数与位置参数回退 [implemented]
@@ -73,7 +73,7 @@
 运行期 MUST 提供以下内置函数，全部经 `reflect` 命名空间调用，不需要 import：
 
 #### Scenario: R5-reflect-api 场景
-- **Given** `@component(priority = 10) class Player { ... }`，**When** 运行 `examples\class.wang`，**Then** `Reflect.Kind("Player")` 为 `type`，`Reflect.Get("Player", "component", "priority")` 为 `"10"`。
+- **Given** `@component(priority = 10) class Player { ... }`，**When** 运行 `examples\Class.wang`，**Then** `Reflect.Kind("Player")` 为 `type`，`Reflect.Get("Player", "component", "priority")` 为 `"10"`。
 - **Given** 不存在的目标 `Reflect.Get("Nope", "a", "b")`，**When** 求值，**Then** 返回空串，不抛出运行期错误。
 
 **R5-reflect-api 约束与验证依据**
@@ -99,7 +99,7 @@ MUST 提供字段级读取：`Reflect.FieldType(target, field)` 返回字段类�
 - 约束：字段查找限定在类型的 `MetaField` 列表内；目标不是类型或字段不存在时返回空串/空数组；字段类型文本由 `Type::to_string` 渲染。
 
 #### Scenario: R6-field-reflection 场景
-- **Given** `@json(name = "player_name") name: string,` 位于 `Player`，**When** 运行 `examples\class.wang`，**Then** `Reflect.FieldAnnotations("Player", "name")` 含 `json`，`Reflect.FieldGet("Player", "name", "json", "name")` 为 `"player_name"`，`Reflect.FieldType("Player", "name")` 为 `string`。
+- **Given** `@json(name = "player_name") name: string,` 位于 `Player`，**When** 运行 `examples\Class.wang`，**Then** `Reflect.FieldAnnotations("Player", "name")` 含 `json`，`Reflect.FieldGet("Player", "name", "json", "name")` 为 `"player_name"`，`Reflect.FieldType("Player", "name")` 为 `string`。
 
 ### Requirement: R7-unknown-annotation — 未知注解不校验 [partial]
 

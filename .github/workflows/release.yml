@@ -52,7 +52,7 @@ jobs:
       - name: cargo build release CLI
         run: cargo build --release -p wang-cli
       - name: Wang conformance tests
-        run: ./target/release/wang test examples/tests.test.wang -j 8
+        run: ./target/release/wang test examples/Tests.test.wang -j 8
       - name: Built-in package tests
         run: |
           ./target/release/wang test crates/wang-core/stdlib/tests/DateTime.test.wang -j 4
@@ -62,9 +62,9 @@ jobs:
         run: bash scripts/verify-aot.sh ./target/release/wang
       - name: Wasm bundle smoke
         run: |
-          ./target/release/wang build examples/tour.wang --target wasm -o dist-wasm
+          ./target/release/wang build examples/Tour.wang --target wasm -o dist-wasm
           node tests/wasm_smoke.mjs dist-wasm
-          ./target/release/wang build examples/stdlib_cli.wang --target wasm -o dist-wasm-cli
+          ./target/release/wang build examples/StdlibCli.wang --target wasm -o dist-wasm-cli
           node tests/wasm_smoke.mjs dist-wasm-cli
       - name: Site smoke
         run: node tests/site_smoke.mjs
@@ -136,7 +136,7 @@ jobs:
           $cli = './target/x86_64-pc-windows-msvc/release/wang.exe'
           $out = Join-Path $env:RUNNER_TEMP ("wang-pe-" + [guid]::NewGuid().ToString('N'))
           Remove-Item Env:WANG_AOT_CC -ErrorAction SilentlyContinue
-          & $cli build-bin examples/hello.wang --backend native --no-plugins -o $out
+          & $cli build-bin examples/Hello.wang --backend native --no-plugins -o $out
           if ($LASTEXITCODE -ne 0) { throw 'release CLI failed to self-link hello' }
           $pack = Get-Content -Raw -LiteralPath (Join-Path $out 'wang.pack.json') | ConvertFrom-Json
           $rt = $pack.retention.pe_runtime
@@ -148,7 +148,7 @@ jobs:
           if ($imports -notcontains 'kernel32.dll' -or $imports -contains 'ws2_32.dll') {
               throw 'unexpected hello import libraries'
           }
-          $hello = & (Join-Path $out 'hello.exe')
+          $hello = & (Join-Path $out 'Hello.exe')
           if ($LASTEXITCODE -ne 0 -or ($hello -join "`n") -cne 'hello wang, total = 10') {
               throw 'unexpected native hello result'
           }

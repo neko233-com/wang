@@ -42,8 +42,8 @@
 - 约束：`--json` 输出到 stdout 时，程序自身 stdout 也在同一流中；需要纯 JSON 的调用方 MUST 使用不打印的脚本或后续版本的文件输出能力。
 
 #### Scenario: R2-cli 场景
-- **Given** `examples/hello.wang`，**When** `wang pprof examples/hello.wang --json`，**Then** stdout 含 `hello wang` 与 `"format": "wang-pprof/1"`，退出码 0。
-- **Given** `examples/tour.wang`，**When** `wang pprof examples/tour.wang --top 3`，**Then** 表头后最多 3 行函数。
+- **Given** `examples/Hello.wang`，**When** `wang pprof examples/Hello.wang --json`，**Then** stdout 含 `hello wang` 与 `"format": "wang-pprof/1"`，退出码 0。
+- **Given** `examples/Tour.wang`，**When** `wang pprof examples/Tour.wang --top 3`，**Then** 表头后最多 3 行函数。
 
 ### Requirement: R3-boundaries — 采样语义与边界 [implemented]
 
@@ -55,7 +55,7 @@ profiler MUST 是 opt-in 的解释器能力；普通 `wang run` MUST NOT 启用�
 - 约束：采样精度与平台时钟一致，不承诺微秒级以下差异。
 
 #### Scenario: R3-boundaries 场景
-- **Given** `wang run examples/hello.wang`，**When** 观察输出，**Then** 不出现 `profile:` 行。
+- **Given** `wang run examples/Hello.wang`，**When** 观察输出，**Then** 不出现 `profile:` 行。
 - **Given** `wang pprof` 文档，**When** 描述输出，**Then** 使用 "inclusive wall time"，不写成 "CPU profile"。
 
 ### Requirement: R4-worker-aggregation — 跨 worker 共享 sink 聚合 [implemented]

@@ -14,4 +14,4 @@ Add four explicit byte-field conversions to the existing Wang utf8 package. Vali
 
 ## Impact
 
-Only `crates/wang-core/stdlib/utf8.wang`, its `tests/utf8.test.wang`, `examples/utf8_packet.wang`, `docs/utf8.md`, `openspec/specs/stdlib-utf8/spec.md` and this change. No additional import, dependency, host operation, native API or change to existing consumers.
+Only `crates/wang-core/stdlib/utf8.wang`, its `tests/utf8.test.wang`, `examples/Utf8Packet.wang`, `docs/utf8.md`, `openspec/specs/stdlib-utf8/spec.md` and this change. No additional import, dependency, host operation, native API or change to existing consumers.

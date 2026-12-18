@@ -1,6 +1,6 @@
 ## Why
 
-示例 examples/stdlib_cli.wang 使用 cli.progress。当前 advance 先做有符号加法，只在超过总量时截断。撤回过多会产生负百分比，合法 int64 大计数在计算百分比和填充格数时也可能溢出。现有生成用例只覆盖小计数。
+示例 examples/StdlibCli.wang 使用 cli.progress。当前 advance 先做有符号加法，只在超过总量时截断。撤回过多会产生负百分比，合法 int64 大计数在计算百分比和填充格数时也可能溢出。现有生成用例只覆盖小计数。
 
 ## What Changes
 

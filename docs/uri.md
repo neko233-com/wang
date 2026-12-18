@@ -1,6 +1,6 @@
 # uri：订单链接、相对引用和有序表单
 
-**已写待验。** `import uri;` 不需要外部依赖。只处理文本，不查 DNS、不连接服务器，不替换外部 `wang-url`。完整示例见 [order_link.wang](../examples/order_link.wang)。
+**已写待验。** `import uri;` 不需要外部依赖。只处理文本，不查 DNS、不连接服务器，不替换外部 `wang-url`。完整示例见 [order_link.wang](../examples/OrderLink.wang)。
 
 ```wang
 import uri;

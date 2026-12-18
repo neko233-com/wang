@@ -17,7 +17,7 @@ await opcodes. Replace seven declarations and six prefix waits:
 Removing an expression prefix does **not** remove the blocking operation.
 `Task.Launch` still owns the worker. The two unconverted synchronous fixtures are
 deliberate: `tests/typed-task-await.test.wang` supplies the nominal/non-Task IR
-projection assertions in `foundation.rs`; `examples/async.wang` still supplies
+projection assertions in `foundation.rs`; `examples/Async.wang` still supplies
 the syntax smoke marker. Migrate each together with its replacement contract at
 the language switch. All 29 resumable fixtures remain untouched. No completion
 of ordinary typed async, hot continuation migration or new ABI is implied.

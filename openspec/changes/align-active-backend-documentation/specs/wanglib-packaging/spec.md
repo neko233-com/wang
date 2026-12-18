@@ -5,11 +5,11 @@
 构建可执行程序时，`build` 与 `build-bin` 默认 MUST 使用 Cranelift；原生失败必须非零退出，不得回退到 VM。只有 `build-bin --backend vm` 或 `build-bin --vm` 显式选择内嵌解释器。`build-lib` 与 `build --mode lib` 产出源码归档，不是原生库。
 
 #### Scenario: 默认及显式原生程序
-- **WHEN** 分别执行 `wang build examples/hello.wang` 和 `wang build-bin examples/hello.wang --backend native`
+- **WHEN** 分别执行 `wang build examples/Hello.wang` 和 `wang build-bin examples/Hello.wang --backend native`
 - **THEN** 成功时各自的 `wang.pack.json` 记录 `target=bin-aot`；原生工具链或代码生成失败不产生 VM 包。
 
 #### Scenario: 显式 VM 包
-- **WHEN** 执行 `wang build-bin examples/hello.wang --backend vm -o out`
+- **WHEN** 执行 `wang build-bin examples/Hello.wang --backend vm -o out`
 - **THEN** 无须原生工具链即可生成自包含程序，清单记录 `target=bin`，运行输出 `hello wang, total = 10`。
 
 #### Scenario: 源码归档

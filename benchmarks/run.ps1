@@ -326,12 +326,12 @@ Write-Host '- `[blocked: no incremental parse/check cache]` — the loader re-pa
 Write-Host ""
 
 # D3: test -j
-Write-Host '### D3. `wang test` parallelism (examples/tests.test.wang, 14 tests)'
+Write-Host '### D3. `wang test` parallelism (examples/Tests.test.wang, 14 tests)'
 Write-Host ""
 Write-Host "| -j | wall ms |"
 Write-Host "|---:|---:|"
 foreach ($j in 1, 4, 8) {
-    $t = Measure-Command { & $Wang test (Join-Path $root "examples\tests.test.wang") -j $j 2>&1 | Out-Null }
+    $t = Measure-Command { & $Wang test (Join-Path $root "examples\Tests.test.wang") -j $j 2>&1 | Out-Null }
     Write-Host ("| {0} | {1:N1} |" -f $j, $t.TotalMilliseconds)
 }
 Write-Host "- Note: 14 tests is too small for worker pooling to show; wall time is dominated by process startup and module load. Parallel scaling needs a larger suite to measure fairly."

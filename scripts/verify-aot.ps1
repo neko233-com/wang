@@ -47,11 +47,36 @@ $scoped = @{
         stderr = 'wang: task panic: division by zero','wang: task panic: division by zero','wang: task panic: cannot compare NaN'
     }
 }
+$sampleSourcePaths = @{
+    'typed-operators.test' = 'tests/typed-operators.test.wang'
+    'float-remainder.test' = 'tests/float-remainder.test.wang'
+    'async' = 'examples/Async.wang'
+    'particle_replay' = 'examples/ParticleReplay.wang'
+    'integer-boundaries.test' = 'tests/integer-boundaries.test.wang'
+    'call-arguments.test' = 'tests/call-arguments.test.wang'
+    'nested-field.test' = 'tests/nested-field.test.wang'
+    'match-expressions.test' = 'tests/match-expressions.test.wang'
+    'hello' = 'examples/Hello.wang'
+    'soa' = 'examples/Soa.wang'
+    'value_layout' = 'examples/ValueLayout.wang'
+    'task_scope' = 'examples/TaskScope.wang'
+    'class' = 'examples/Class.wang'
+    'enum_state' = 'examples/EnumState.wang'
+    'dispatch_match' = 'examples/DispatchMatch.wang'
+    'reflection_schema' = 'examples/ReflectionSchema.wang'
+    'tour' = 'examples/Tour.wang'
+    'gc' = 'examples/Gc.wang'
+    'interface' = 'examples/Interface.wang'
+    'linq' = 'examples/Linq.wang'
+    'logging' = 'examples/Logging.wang'
+    'coroutine' = 'examples/Coroutine.wang'
+}
 $samples = 'typed-operators.test','float-remainder.test','async','particle_replay','integer-boundaries.test','call-arguments.test','nested-field.test','match-expressions.test','hello','soa','value_layout','task_scope','class','enum_state','dispatch_match','reflection_schema','tour','gc','interface','linq','logging','coroutine','scoped-fallible','scoped-call-cancel','scoped-join-boundary','scoped-numeric','scoped-index'
 foreach ($name in $samples) {
     $contract = $scoped[$name]
-    $file = if ($contract) { "$root/$($contract.file)" }
-        elseif ($name.EndsWith('.test')) { "$root/tests/$name.wang" } else { "$root/examples/$name.wang" }
+    $relativeSource = if ($contract) { $contract.file } else { $sampleSourcePaths[$name] }
+    if (!$relativeSource) { throw "Missing source path for existing AOT parity role: $name" }
+    $file = "$root/$relativeSource"
     $out = "$work/$name"
     $particle = $name -ceq 'particle_replay'
     $vmExit = Snapshot "$out/vm" $cli @('run',$file) -RecordExit:$particle
@@ -113,9 +138,9 @@ foreach ($name in $samples) {
 }
 # Worker order and IDs vary, but no detached work may vanish on main return.
 $out = "$work/mn"
-& $cli build "$root/examples/mn.wang" --no-plugins -o "$out/bin"
+& $cli build "$root/examples/Mn.wang" --no-plugins -o "$out/bin"
 if ($LASTEXITCODE) { throw 'Compilation failed: mn' }
-$program = if ($IsWindows) { "$out/bin/mn.exe" } else { "$out/bin/mn" }
+$program = if ($IsWindows) { "$out/bin/Mn.exe" } else { "$out/bin/Mn" }
 Snapshot "$out/aot" $program @()
 $lines = [IO.File]::ReadAllLines("$out/aot/stdout")
 $ids = foreach ($line in $lines) {

@@ -99,7 +99,7 @@ let shader = r"vec3 p = position;";
 
 - 逻辑与/或只有 `&&` / `||`；单独的 `&` / `|` 会报错并提示改用 `&&` / `||`。
 - 语句分隔：**表达式语句、`let` / `var` / `return` / `import` 语句必须以 `;` 结尾**。缺分号报错（实机）：`expected \`;\` after expression; found \`}\``；`import` 缺分号报 `expected \`;\` after import; found \`fn\``。
-- 探测命令：`target\debug\wang.exe run examples\hello.wang`（带分号可运行）；把函数体内 `Io.Println(...)` 后的 `;` 删掉复跑即见上述缺分号报错。
+- 探测命令：`target\debug\wang.exe run examples\Hello.wang`（带分号可运行）；把函数体内 `Io.Println(...)` 后的 `;` 删掉复跑即见上述缺分号报错。
 
 ## 3. 关键字表
 
@@ -485,7 +485,7 @@ class Player {
 
 字段声明以 `;` 结束，初始化条目之间用 `,` 分隔。 类和值结构的显式初始化表达式都按字段声明顺序各求值一次，和字面量中书写顺序无关。见[共用构造初始化计划](checked-constructor-execution.md)。
 
-自引用类型（如树节点、双向关系）可直接写 `class Node { children: List<Node>; }`：检查器先登记类型名再解析字段类型，因此 `List<Node>` / `Node` 字段在同类内可见。示例见 `examples/gc.wang`。
+自引用类型（如树节点、双向关系）可直接写 `class Node { children: List<Node>; }`：检查器先登记类型名再解析字段类型，因此 `List<Node>` / `Node` 字段在同类内可见。示例见 `examples/Gc.wang`。
 
 #### 5.3.1 接口 `interface` 与 `implements`
 
@@ -527,7 +527,7 @@ fn measure(shape: Shape) -> float64 {
 ### 5.5 方法 `[implemented]`
 
 > 状态：`[implemented]`（2026-12-06 回归测试 `class_methods_dispatch_with_field_mutation` 已入库，覆盖 `self.field` 修改和连续方法调用）。
-> 探测命令：`target\debug\wang.exe run examples\class.wang`；回归测试见 `crates/wang-core/tests/language.rs`。
+> 探测命令：`target\debug\wang.exe run examples\Class.wang`；回归测试见 `crates/wang-core/tests/language.rs`。
 
 ```wang
 class A {
@@ -855,7 +855,7 @@ fn action(state: Status, attempts: int) -> string {
 
 普通同步标量函数中，以无守卫 `_` 结尾的整型或布尔 `match`，在所有结果类型都与受检标量执行兼容时可运行于[私有寄存器程序](scalar-register-vm.md)。其他匹配仍使用原执行路径，语言求值规则不变。
 
-完整示例见 [订单分派](../examples/dispatch_match.wang)。
+完整示例见 [订单分派](../examples/DispatchMatch.wang)。
 
 ### 7.8 可选标量 `Option<P>` [partial]
 
@@ -1007,9 +1007,9 @@ fn main(args: [string]) {
 | `Reflect.Has(target, anno)` | 是否存在某注解（bool） |
 | `Reflect.Get(target, anno, key)` | 取注解命名参数的值（字符串）；`"value"` 回退到首个位置参数 |
 
-> 源码另提供 `Reflect.FieldAnnotations(target, field)` 与 `Reflect.FieldGet(target, field, anno, key)`，用于字段级注解查询，示例见 `examples/class.wang`。
+> 源码另提供 `Reflect.FieldAnnotations(target, field)` 与 `Reflect.FieldGet(target, field, anno, key)`，用于字段级注解查询，示例见 `examples/Class.wang`。
 
-目标可以使用名称或检查器完整键，未限定时按类型、函数（含方法）、全局变量查找；`type:`、`fn:`、`global:` 限定种类，例如 `fn:Account.describe`。重复同名注解按声明顺序列出，取参数时只查第一个。`"value"` 优先使用同名参数，否则取首个位置参数；`"+001"` 与 `"1"` 都表示第二个位置参数。字段与注解列表可以独立修改，后续查询不受影响。示例：[reflection_schema.wang](../examples/reflection_schema.wang)。
+目标可以使用名称或检查器完整键，未限定时按类型、函数（含方法）、全局变量查找；`type:`、`fn:`、`global:` 限定种类，例如 `fn:Account.describe`。重复同名注解按声明顺序列出，取参数时只查第一个。`"value"` 优先使用同名参数，否则取首个位置参数；`"+001"` 与 `"1"` 都表示第二个位置参数。字段与注解列表可以独立修改，后续查询不受影响。示例：[reflection_schema.wang](../examples/ReflectionSchema.wang)。
 
 `Reflect.Kind`、`Reflect.Annotations`、`Reflect.Has`、`Reflect.Get` 先确定声明，再看注解。两个模块都声明了 `Cell` 时，`"Cell"` 和 `"type:Cell"` 都有歧义；即使只有一个类带目标注解，也不会选它或改查同名函数。字面量在首参报 `E_REFLECT_AMBIGUOUS_TYPE`，计算得到的名称在各实参依次求值一次后判定。请使用名称唯一的类；要查同名函数或全局变量时，仍可显式写 `fn:Cell` 或 `global:Cell`。参见[声明元数据示例](../tests/fixtures/class-metadata.wang)。
 
@@ -1042,7 +1042,7 @@ Win64 MSVC 的本地独立 Server 原生构建中，具体本地类的 `@Equals`
 ## 12. 协程 `wang func` `[implemented]`（基础）
 
 > 状态：`[implemented]`（基础；截至 2026-12-07 构建实测）。
-> 探测命令：`target\debug\wang.exe run examples\coroutine.wang`；最小探针 `wang func worker("hi");` 实测输出 `coro hi`，主流程继续执行。
+> 探测命令：`target\debug\wang.exe run examples\Coroutine.wang`；最小探针 `wang func worker("hi");` 实测输出 `coro hi`，主流程继续执行。
 
 语法：`wang 函数名(实参...);` 或 `wang func 函数名(实参...);`，在独立执行流中启动自由函数。`func` 是可选的上下文标记；`wang func(实参...);` 调用名为 `func` 的函数。`go` 是普通标识符，不能用 `go work();` 启动协程。
 
@@ -1062,13 +1062,13 @@ fn main() {
 - 实现分两套调度：
   - native：可增长的工作线程池（M:N），`wang func` 只提交任务，任务数可大于 worker 数；每个任务新建独立 `Vm`，主流程退出前等待全部任务。初始 worker 数取 `available_parallelism()`，至少 1；协程在 `Task.Join` 阻塞时按需扩容，上限 1024。
   - wasm32：单线程协作式任务队列，`wang func` 只入队；`Time.SleepMs`、`Thread.YieldNow()` 与程序退出时排空队列，任务按 FIFO 运行到完成，不抢占、不并行。
-- **native 不保证调度顺序**：协程与主流程、协程彼此之间的输出顺序取决于 worker 调度；`examples/coroutine.wang` 中两个 worker 的 tick 可能交错。wasm 下顺序固定为入队顺序。
+- **native 不保证调度顺序**：协程与主流程、协程彼此之间的输出顺序取决于 worker 调度；`examples/Coroutine.wang` 中两个 worker 的 tick 可能交错。wasm 下顺序固定为入队顺序。
 - **执行模型是运行到完成**：`Time.SleepMs` 等阻塞宿主调用会占住一个 worker，直到调用返回；当前没有栈切换、抢占或通用阻塞感知扩容。`Task.Join` 是唯一会主动扩容的阻塞点。
 - worker 内 panic 会被捕获并打印 `[wang] a coroutine panicked`，不会击穿主进程；协程失败诊断写 stderr，不回传主 VM。
 - 等待 native 协程结束由调度器 `pending` 归零控制；程序退出会等待全部协程。wasm 下在协作让出点或退出时按顺序执行完队列。
 - 实参在调用者内从左到右各求值一次。仅支持 Wang 代码内的自由函数；`extern fn`、方法和内置目标在检查期拒绝。匿名 `wang func() { ... }()` 依赖闭包，当前未支持。
 - 不开放裸线程创建：没有 `thread.create` / `thread.spawn`；用户只通过 `wang func` 创建逻辑协程。
-- 线程信息命名空间：`Thread.Id()`（native 返回调度器 worker id，主线程 1、worker 从 2 起；wasm 恒为 0）、`Thread.AvailableParallelism()`（native 返回池大小；wasm 恒为 1）、`Thread.YieldNow()`（wasm 触发协作让出）。`examples/thread.wang` 与 `examples/mn.wang` 可跑。
+- 线程信息命名空间：`Thread.Id()`（native 返回调度器 worker id，主线程 1、worker 从 2 起；wasm 恒为 0）、`Thread.AvailableParallelism()`（native 返回池大小；wasm 恒为 1）、`Thread.YieldNow()`（wasm 触发协作让出）。`examples/Thread.wang` 与 `examples/Mn.wang` 可跑。
 
 ### 12.1 Channel、Task 与协作取消 `[implemented]`（解释器 / wasm）
 
@@ -1171,13 +1171,13 @@ fn main() {
 
 ### 13.1 可用形态
 
-- `async fn`：顶层异步函数，也可作为类内方法（见 `examples/async.wang` 的 `Player.load`）。
+- `async fn`：顶层异步函数，也可作为类内方法（见 `examples/Async.wang` 的 `Player.load`）。
 - `await expr`：异步求值表达式，可嵌套；`await` 的返回值可像普通表达式一样参与后续计算。
 - `async fn main`：入口函数同样可以是 async。
 
 有返回值的顶层 `async fn` 必须直接调用。比如 `async fn score(n:int32) -> int32 { return n; }` 可以写 `let value = score(7);`。不能把 `score` 保存成普通函数值或传给 `Task.Launch`、`Task.LaunchWith`，也不能写 `wang func score(7);`。这些入口无法保留异步结果，检查器会在目标处报 `E_ASYNC_RESULT_ERASURE`。若本意是同步回调，请改用 `fn`。现有 `Task.LaunchResumable` 仍只接受经过续体检查的无返回值异步函数；普通调用目前仍同步求值，不产生 `Task<int32>`。
 
-真实可跑示例：`examples/async.wang`
+真实可跑示例：`examples/Async.wang`
 
 ```wang
 class Player {
@@ -1207,7 +1207,7 @@ async fn main() {
 }
 ```
 
-探测命令：`target\debug\wang.exe run examples\async.wang`
+探测命令：`target\debug\wang.exe run examples\Async.wang`
 
 实测输出：
 
@@ -1266,8 +1266,8 @@ error: `await` is only allowed inside an `async fn`
 
 | 能力 | 状态 | 说明 / 依据 |
 |---|---|---|
-| 语法解析 / 类型检查 / 解释执行 | `[implemented]` | `examples/hello.wang`、`examples/tour.wang` 实机通过 |
-| class + 字段 + 注解 | `[implemented]` | `examples/class.wang` |
+| 语法解析 / 类型检查 / 解释执行 | `[implemented]` | `examples/Hello.wang`、`examples/Tour.wang` 实机通过 |
+| class + 字段 + 注解 | `[implemented]` | `examples/Class.wang` |
 | struct 数值副本 | `[partial]` | 可嵌套，最多 4 个 `int32` / `float32` 叶字段；见 §5.3 与 [回归用例](../tests/nested-value-struct.test.wang) |
 | class 方法（隐式 self，形参参与运算） | `[implemented]` | 21:25 实测 `dbl=8`、`add=3`，回归测试 `class_methods_dispatch_with_field_mutation`，见 §5.5 |
 | 注解反射 `reflect.*` | `[implemented]` | 实机 `has/get/fields/field_type` 通过 |
@@ -1377,12 +1377,12 @@ fn main() {
 其他常用命令：
 
 ```powershell
-wang run examples/hello.wang
-wang check examples/hello.wang
+wang run examples/Hello.wang
+wang check examples/Hello.wang
 wang test tests/value-struct.test.wang -j 2
 wang test tests/value-struct.test.wang --native
 wang task --list
-wang build examples/hello.wang --target native -o build
+wang build examples/Hello.wang --target native -o build
 wang version
 ```
 

@@ -44,8 +44,8 @@
 - 约束：`FILTER` 按测试名子串匹配（`contains`），不是正则、不是全等。
 
 #### Scenario: R1-cli-wiring 场景
-- **Given** `examples\tests.test.wang` 含 14 个 `@test` 函数（其中 1 个 `@skip`），**When** 执行 `.\target\debug\wang.exe test examples\tests.test.wang -j 8`，**Then** 首行打印 `running 14 test(s) with 8 thread(s)`（可运行测试为 13，线程数钳制到 `-j 8`），13 个用例 `ok`、1 个 `skipped`，汇总 `result: 13 passed, 1 skipped, 0 failed, 14 total`。
-- **Given** 执行 `wang test examples\tests.test.wang json`，**When** 过滤，**Then** 仅运行名含 `json` 的测试函数。
+- **Given** `examples\Tests.test.wang` 含 14 个 `@test` 函数（其中 1 个 `@skip`），**When** 执行 `.\target\debug\wang.exe test examples\Tests.test.wang -j 8`，**Then** 首行打印 `running 14 test(s) with 8 thread(s)`（可运行测试为 13，线程数钳制到 `-j 8`），13 个用例 `ok`、1 个 `skipped`，汇总 `result: 13 passed, 1 skipped, 0 failed, 14 total`。
+- **Given** 执行 `wang test examples\Tests.test.wang json`，**When** 过滤，**Then** 仅运行名含 `json` 的测试函数。
 
 ### Requirement: R2-discovery — `@test` 函数发现与跳过规则 [implemented]（2026-12-06 21:21 构建实测）
 
@@ -85,7 +85,7 @@
 
 #### Scenario: R4-output-exit 场景
 - **Given** 上述含失败用例的自建包，**When** 执行 `.\target\debug\wang.exe test <pkg> -j 2`，**Then** 通过用例打印 `test adds ... ok (0 ms)`；失败用例 stderr 含 `error: runtime error: assertion failed: \`1\` != \`2\`` 并带调用栈 note；汇总行计数与失败数一致，退出码非 0。
-- **Given** 全部通过的 `examples\tests.test.wang`，**When** 运行，**Then** 退出码 0，汇总行 `0 failed`。
+- **Given** 全部通过的 `examples\Tests.test.wang`，**When** 运行，**Then** 退出码 0，汇总行 `0 failed`。
 
 **R4-output-exit 约束与验证依据**
 
@@ -108,7 +108,7 @@
 
 `Mock.Set(name, value)` / `Mock.Get(name)` / `Mock.GetI64(name)` / `Mock.GetBool(name)` / `Mock.Has(name)` / `Mock.Clear()` SHALL 提供按名称替换的测试值注册表，每个测试 VM 独立；未注册或类型不符 MUST 报错。接口替身通过真实类/假类实现同一 `interface` 完成。
 
-- 依据：`builtins.rs` 的 `mock.*`、`Vm` 的 `mocks` 表、`examples/mock.test.wang`
+- 依据：`builtins.rs` 的 `mock.*`、`Vm` 的 `mocks` 表、`examples/Mock.test.wang`
 - 约束：注册表只替换显式读取的 mock 值，不自动改写函数调用。
 - 约束：自动 mock 生成需要闭包/函数值，仍为 `[planned]`。
 - 约束：各编译后端 MUST 实现相同的注册表与错误行为，未支持的后端必须显式拒绝，不得静默生成不可用二进制。自举目标见 selfhost-subset S37。
@@ -116,7 +116,7 @@
 #### Scenario: R6-mock 场景
 - **Given** 同文件前一测试写入 `Mock.Set("shared", false)` 且未清理，**When** 下一个测试开始，**Then** VM 和 native 均在全局初始化前提供空注册表，`Mock.Has("shared")` 为 `false`。
 - **Given** `Mock.Set("player", "Neko")`，**When** `Mock.Get("player")`，**Then** 输出 `Neko`；`Mock.Clear()` 后 `Mock.Has("player")` 为 `false`。
-- **Given** `examples/mock.test.wang` 中的 `Greeter` 真实类/假类，**When** `wang test examples/mock.test.wang -j 2`，**Then** 3 passed。
+- **Given** `examples/Mock.test.wang` 中的 `Greeter` 真实类/假类，**When** `wang test examples/Mock.test.wang -j 2`，**Then** 3 passed。
 
 ### Requirement: R7-file-convention — `*.test.wang` 命名约定与目录递归发现 [implemented]（2026-12-07 构建实测）
 

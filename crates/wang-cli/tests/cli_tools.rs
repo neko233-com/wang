@@ -118,7 +118,7 @@ fn match_expressions_retain_lazy_calls_in_all_artifacts() {
 fn inventory_code_uses_the_baseenc_module_in_all_artifacts() {
     let project = AppScratch(scratch("inventory-code"));
     let dir = &project.0;
-    std::fs::write(dir.join("main.wang"), include_str!("../../../examples/inventory_code.wang")).unwrap();
+    std::fs::write(dir.join("main.wang"), include_str!("../../../examples/InventoryCode.wang")).unwrap();
     let doc = compare_vm_archive_native(dir, b"-_8\n7P7Q====\n");
     assert_import(&doc["retention"], "baseenc.wang", Some("baseenc"), false);
 }
@@ -506,7 +506,7 @@ fn main() { Io.Println("x".Tag()); }"#);
 fn reflection_projections_match_vm_and_archive() {
     let project = AppScratch(scratch("reflection-schema"));
     let dir = &project.0;
-    std::fs::copy(repo_root().join("examples/reflection_schema.wang"), dir.join("main.wang")).unwrap();
+    std::fs::copy(repo_root().join("examples/ReflectionSchema.wang"), dir.join("main.wang")).unwrap();
     let doc = compare_vm_archive_native(dir, concat!(
         "type\nglobal\nmethod\n/account\nUsers\nusers\n[entity, entity]\ntrue\nfalse\n",
         "[name, active]\nstring\ntags=[column]\nu_name\n用户名\ntrue\ntrue\nabc\n"
@@ -691,7 +691,7 @@ fn check_standalone_app(name: &str, source: &str, expected: &[u8]) {
 #[test]
 fn order_link_uses_identical_escaped_bytes_across_artifacts() {
     check_standalone_app(
-        "order-link", include_str!("../../../examples/order_link.wang"),
+        "order-link", include_str!("../../../examples/OrderLink.wang"),
         b"https://shop.test/v1/orders/%E8%8C%B6%2F42?tag=new+arrivals&tag=C%2B%2B\nnew arrivals | C++\n",
     );
 }
@@ -699,7 +699,7 @@ fn order_link_uses_identical_escaped_bytes_across_artifacts() {
 #[test]
 fn checksum_combination_across_artifacts() {
     check_standalone_app(
-        "part-checksum", include_str!("../../../examples/part_checksum.wang"),
+        "part-checksum", include_str!("../../../examples/PartChecksum.wang"),
         b"3808858755\n",
     );
 }
@@ -707,7 +707,7 @@ fn checksum_combination_across_artifacts() {
 #[test]
 fn inventory_frames_are_identical_across_artifacts() {
     check_standalone_app(
-        "stock-delta", include_str!("../../../examples/stock_delta.wang"),
+        "stock-delta", include_str!("../../../examples/StockDelta.wang"),
         b"item=300 change=-150\nitem=42 change=64\n",
     );
 }
@@ -1035,7 +1035,7 @@ fn native_pruning_removes_global_data_and_rejects_reachable_calls() {
 
 #[test]
 fn run_coroutine_example_joins_both_workers() {
-    let source = repo_root().join("examples").join("coroutine.wang");
+    let source = repo_root().join("examples").join("Coroutine.wang");
     let out = wang()
         .arg("run")
         .arg(&source)
@@ -1066,7 +1066,7 @@ fn run_coroutine_example_joins_both_workers() {
 
 #[test]
 fn run_linq_example_filters_and_maps() {
-    let source = repo_root().join("examples").join("linq.wang");
+    let source = repo_root().join("examples").join("Linq.wang");
     let out = wang()
         .arg("run")
         .arg(&source)
@@ -1087,7 +1087,7 @@ fn run_linq_example_filters_and_maps() {
 
 #[test]
 fn run_mn_example_completes_more_goroutines_than_workers() {
-    let source = repo_root().join("examples").join("mn.wang");
+    let source = repo_root().join("examples").join("Mn.wang");
     let out = wang()
         .arg("run")
         .arg(&source)
@@ -1110,7 +1110,7 @@ fn run_mn_example_completes_more_goroutines_than_workers() {
 
 #[test]
 fn run_thread_example_reports_distinct_workers() {
-    let source = repo_root().join("examples").join("thread.wang");
+    let source = repo_root().join("examples").join("Thread.wang");
     let out = wang()
         .arg("run")
         .arg(&source)
@@ -1131,7 +1131,7 @@ fn run_thread_example_reports_distinct_workers() {
 
 #[test]
 fn pprof_prints_json_report() {
-    let hello = repo_root().join("examples").join("hello.wang");
+    let hello = repo_root().join("examples").join("Hello.wang");
     let out = wang()
         .arg("pprof")
         .arg(&hello)
@@ -1192,7 +1192,7 @@ fn build_lib_mode_writes_archive_and_manifest() {
 
 #[test]
 fn analysis_json_report_is_single_document() {
-    let hello = repo_root().join("examples").join("hello.wang");
+    let hello = repo_root().join("examples").join("Hello.wang");
     let out = wang()
         .arg("analysis")
         .arg(&hello)
@@ -1221,7 +1221,7 @@ fn analysis_json_report_is_single_document() {
 
 #[test]
 fn build_rejects_unknown_mode() {
-    let hello = repo_root().join("examples").join("hello.wang");
+    let hello = repo_root().join("examples").join("Hello.wang");
     let out = wang()
         .arg("build")
         .arg(&hello)
@@ -1236,7 +1236,7 @@ fn build_rejects_unknown_mode() {
 
 #[test]
 fn build_bin_rejects_lib_mode() {
-    let hello = repo_root().join("examples").join("hello.wang");
+    let hello = repo_root().join("examples").join("Hello.wang");
     let out = wang()
         .arg("build-bin")
         .arg(&hello)
@@ -1359,7 +1359,7 @@ fn removed_cpp_entry_points_are_rejected() {
 #[test]
 fn build_bin_outputs_a_standalone_executable() {
     let dir = scratch("build-bin");
-    let hello = repo_root().join("examples").join("hello.wang");
+    let hello = repo_root().join("examples").join("Hello.wang");
     let out_dir = dir.join("out");
     let build = wang()
         .arg("build-bin")
@@ -1373,7 +1373,7 @@ fn build_bin_outputs_a_standalone_executable() {
         "build-bin failed: {}",
         String::from_utf8_lossy(&build.stderr)
     );
-    let exe = out_dir.join(format!("hello{}", std::env::consts::EXE_SUFFIX));
+    let exe = out_dir.join(format!("Hello{}", std::env::consts::EXE_SUFFIX));
     assert!(exe.is_file(), "missing {}", exe.display());
     let run = Command::new(&exe)
         .current_dir(&dir)
@@ -1783,7 +1783,7 @@ fn build_bin_rejects_implicit_vm_and_retired_backend_options() {
 #[test]
 fn build_bin_vm_flag_keeps_the_embedded_bundle() {
     let dir = scratch("build-bin-vm");
-    let hello = repo_root().join("examples").join("hello.wang");
+    let hello = repo_root().join("examples").join("Hello.wang");
     let out_dir = dir.join("out");
     let build = wang()
         .arg("build-bin")
@@ -1798,7 +1798,7 @@ fn build_bin_vm_flag_keeps_the_embedded_bundle() {
         "VM bundle failed: {}",
         String::from_utf8_lossy(&build.stderr)
     );
-    let exe = out_dir.join(format!("hello{}", std::env::consts::EXE_SUFFIX));
+    let exe = out_dir.join(format!("Hello{}", std::env::consts::EXE_SUFFIX));
     let run = Command::new(&exe).output().expect("run VM bundle");
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "hello wang, total = 10");
     let _ = std::fs::remove_dir_all(&dir);

@@ -20,4 +20,4 @@ None.
 
 ## Impact
 
-Production code is confined to `crates/wang-core/stdlib/soa.wang`. The accompanying files are its existing tests, `examples/soa.wang`, `docs/soa.md`, the canonical soa spec and this change. No new package, compiler, native primitive, ABI, dependency or host pointer operation.
+Production code is confined to `crates/wang-core/stdlib/soa.wang`. The accompanying files are its existing tests, `examples/Soa.wang`, `docs/soa.md`, the canonical soa spec and this change. No new package, compiler, native primitive, ABI, dependency or host pointer operation.

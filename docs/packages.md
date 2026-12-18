@@ -285,8 +285,8 @@ do not change the legacy default-HEAD acquisition and cache behavior.
 单文件示例：
 
 ```text
-wang run examples/hello.wang
-wang check examples/hello.wang
+wang run examples/Hello.wang
+wang check examples/Hello.wang
 ```
 
 文件入参会从所在目录向上查找最近的 `wang.toml`；命中则继承该包清单的 `[dependencies]`（入口仍为被调用文件本身），便于 `tests/*.test.wang` 这类嵌套文件解析 sibling / path 依赖；找不到 `wang.toml` 时才退回匿名合成清单。
@@ -369,7 +369,7 @@ wang clean
 | `wang run [PATH] [-w] [-- args...]` | 解释执行；`-w` 进程内热重载；`--` 后参数进入 `Os.Args()`；可直接运行 `.wanglib` 归档 | `[implemented]` |
 | `wang check [PATH] [--all]` | 只做解析 + 类型检查，打印 module/function/struct 计数；`--all` 遍历工作区成员并汇总 | `[implemented]` |
 | `wang build-bin [PATH]` | 默认 Cranelift AOT；`--backend native\|vm` 选后端；`--vm` 为 `--backend vm` 别名；`--no-plugins`、`--target <triple>` | `[implemented: core subset]`；见 §8.2 |
-| `wang build-lib [PATH]` | 打包 `.wanglib` 源码归档（解释执行承载） | `[implemented]`；探测 `target\debug\wang.exe build-lib examples\tour.wang -o build\tour.wanglib`，见 §8.4 |
+| `wang build-lib [PATH]` | 打包 `.wanglib` 源码归档（解释执行承载） | `[implemented]`；探测 `target\debug\wang.exe build-lib examples\Tour.wang -o build\tour.wanglib`，见 §8.4 |
 | `wang build [PATH] [--all]` | 默认 `--target native` 强制 Cranelift，`--all` 遍历工作区成员并汇总 | native `[partial]`；wasm `[experimental]`，见 §8 |
 | `wang test [PATH] [FILTER] [--all]` | 收集 `@test` 函数，按 `-j/--jobs` 并发执行；`--all` 遍历工作区成员并汇总 | `[implemented]`（基础）；探测 `target\debug\wang.exe test examples\tests.wang -j 2` |
 | `wang task [NAME]` | 读取根目录 `wang.tasks.toml`，支持依赖与 `{{vars}}` 展开 | `[implemented]`（基础）；探测 `target\debug\wang.exe task --list` |
@@ -437,20 +437,20 @@ wang module verify "C:\Received\MyModule.wangtr" --content-id "<trusted-separate
 ### 8.2 Cranelift AOT（`build-bin`）
 
 ```text
-wang build-bin examples/hello.wang -o build\bin
-build\bin\hello.exe
+wang build-bin examples/Hello.wang -o build\bin
+build\bin\Hello.exe
 ```
 
 插件引导能力取决于目标运行时；嵌入宿主字节不等于支持热替换，详见 [Cranelift 插件说明](aot-cranelift.md)。不需要插件时显式禁用：
 
 ```text
-wang build-bin examples/hello.wang -o build\gateway --no-plugins
+wang build-bin examples/Hello.wang -o build\gateway --no-plugins
 ```
 
 旧 VM 包：
 
 ```text
-wang build-bin examples/tour.wang -o build\vm --vm
+wang build-bin examples/Tour.wang -o build\vm --vm
 ```
 
 后端选择 `--backend native|vm`，默认严格原生。任何原生构建错误都以非零退出，不生成 VM 包。VM 必须显式选择，详见 [工程约定](project.md#4-build-bin-后端选择-implemented-core-subset)。
@@ -459,7 +459,7 @@ wang build-bin examples/tour.wang -o build\vm --vm
 
 ```powershell
 $env:TARGET_CC = 'x86_64-linux-musl-gcc'
-wang build-bin examples/hello.wang --backend native -o build/linux --target x86_64-unknown-linux-musl --no-plugins
+wang build-bin examples/Hello.wang --backend native -o build/linux --target x86_64-unknown-linux-musl --no-plugins
 ```
 
 实现与支持子集见 [`./aot-cranelift.md`](./aot-cranelift.md)。缓存位于 `<out>/.wang-aot/`：`runtime.c` 与按 triple/插件开关区分的运行时目标文件会复用，用户程序每次重新发射对象文件。
@@ -469,8 +469,8 @@ VM 包的 trailer 格式为：payload + 8 字节小端 payload 长度 + 16 字�
 ### 8.3 本机应用（`build`）
 
 ```powershell
-wang build examples/hello.wang --no-plugins -o build/hello
-wang build examples/hello.wang --target native --mode app --no-plugins -o build/app
+wang build examples/Hello.wang --no-plugins -o build/hello
+wang build examples/Hello.wang --target native --mode app --no-plugins -o build/app
 ```
 
 两条命令都只用 Cranelift，不会回退到 VM 包。检查 `wang.pack.json` 的 `target` 为 `bin-aot`，并实际运行产物，逐项核对解释器输出与退出码。

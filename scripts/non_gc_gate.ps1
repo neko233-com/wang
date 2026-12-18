@@ -412,10 +412,10 @@ $r = Invoke-Native -Exe $wang -Arguments @('check', $arenaStmtFixture) -WorkDir 
 Dump-Result '07_arena_stmt' ("wang check <fixture>/arena_stmt.wang  (arena { } statement)") $r
 Report 'planned' ("N2 arena {{ }} scope: rejected, exit={0}, err='{1}' (gc-free-mode N2 [planned])" -f $r.Exit, (Get-FirstLine $r.Stderr))
 
-$arenaExample = Join-Path $repo 'examples\ownership_arena.wang'
+$arenaExample = Join-Path $repo 'examples\OwnershipArena.wang'
 if (Test-Path -LiteralPath $arenaExample -PathType Leaf) {
     $r = Invoke-Native -Exe $wang -Arguments @('run', $arenaExample) -WorkDir $repo
-    Dump-Result '07_arena_builtin' ("wang run examples/ownership_arena.wang") $r
+    Dump-Result '07_arena_builtin' ("wang run examples/OwnershipArena.wang") $r
     Report 'INFO' ("runtime arena.* builtin is separate from arena {{ }} statement: exit={0}, out='{1}'" -f $r.Exit, ((Get-HitLines $r.Stdout) -join ' | '))
 }
 

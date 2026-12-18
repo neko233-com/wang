@@ -17,7 +17,7 @@ fn main() {
 }
 ```
 
-[完整示例](../examples/clip_channel.wang)从已有资源窗口定位四帧立体声，使用 `binary.copy_rows` 取出第 2、3 帧的右声道，再导出单声道片段。
+[完整示例](../examples/ClipChannel.wang)从已有资源窗口定位四帧立体声，使用 `binary.copy_rows` 取出第 2、3 帧的右声道，再导出单声道片段。
 
 ## 检查一个窗口
 

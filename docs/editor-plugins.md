@@ -39,7 +39,7 @@ cargo test -p wang-core --lib editor::
 pwsh -NoProfile -File ./editors/build.ps1 -IdeHome "D:\IDE\Rider"
 ```
 
-输出在 `build/editors/<工作区版本>/`。脚本用真实 Wang CLI 测试 Rider、VS Code 桥接，运行 OpenIDEA 单元测试、TypeScript Wasm 测试并验证包结构。手动验收：打开 `examples/hello.wang`，从 total 使用处跳到声明，重命名后检查字符串插值、撤销，再对语法错误输入执行格式化，原文应不变。
+输出在 `build/editors/<工作区版本>/`。脚本用真实 Wang CLI 测试 Rider、VS Code 桥接，运行 OpenIDEA 单元测试、TypeScript Wasm 测试并验证包结构。手动验收：打开 `examples/Hello.wang`，从 total 使用处跳到声明，重命名后检查字符串插值、撤销，再对语法错误输入执行格式化，原文应不变。
 
 [插件工作流](../.github/workflows/editors.yml) 在相关变更及每周检查时按最新稳定版 Rider SDK 编译；Dependabot 每周检查 gitlink 并提出更新 PR，不自动合并。维护者先推子仓库，再提交主仓 gitlink。CLI 与包的发行版本来自根 Cargo 元数据。发布流程把四种包及 `updatePlugins.xml` 加入同一份草稿和校验清单，不自动公开。
 

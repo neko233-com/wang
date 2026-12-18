@@ -20,7 +20,7 @@ $wang = (Resolve-Path $(if ($IsWindows) { './target/release/wang.exe' } else { '
 
 ## Premier programme
 
-Ouvrez `examples/hello.wang`. La borne supérieure est exclue : le programme additionne les entiers de 0 à 4 et affiche `hello wang, total = 10`. Dans un module classique, les instructions se terminent par un point-virgule.
+Ouvrez `examples/Hello.wang`. La borne supérieure est exclue : le programme additionne les entiers de 0 à 4 et affiche `hello wang, total = 10`. Dans un module classique, les instructions se terminent par un point-virgule.
 
 ```wang
 fn main() {
@@ -34,8 +34,8 @@ fn main() {
 ```
 
 ```powershell
-& $wang check examples/hello.wang
-& $wang run examples/hello.wang
+& $wang check examples/Hello.wang
+& $wang run examples/Hello.wang
 ```
 
 ## Wang Script et les flux de données
@@ -79,7 +79,7 @@ Enregistrez cet exemple dans `score.test.wang`. Le chemin détermine le groupe. 
 & $wang test score.test.wang --strict
 & $wang test tests/conformance --list-groups
 & $wang test tests/conformance --group loops --strict -q -j 8
-& $wang format examples/hello.wang --check
+& $wang format examples/Hello.wang --check
 ```
 
 ## Distribution et rechargement à chaud

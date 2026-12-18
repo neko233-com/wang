@@ -1,7 +1,7 @@
 ## Why
 
 A deterministic frame could call the scalar MINSTD step, but could not reuse
-the bounded sampler already used for [spawn selection](../../../examples/replay_spawns.wang).
+the bounded sampler already used for [spawn selection](../../../examples/ReplaySpawns.wang).
 The proof rejected its result type, construction, field reads and signed
 width conversions. Moving sampling outside the frame or copying the algorithm
 would split the state and budget decision from its consumer.

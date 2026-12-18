@@ -1,7 +1,7 @@
 // arc<T>: cross-threaded atomic reference count. An arc handle can be passed
 // through task.launch; clones are counted atomically and drop on every thread.
 //
-//   wang run examples/ownership_arc.wang
+//   wang run examples/OwnershipArc.wang
 
 import os;
 

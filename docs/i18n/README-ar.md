@@ -20,7 +20,7 @@ $wang = (Resolve-Path $(if ($IsWindows) { './target/release/wang.exe' } else { '
 
 ## برنامجك الأول
 
-افتح الملف `examples/hello.wang`. الحد الأعلى غير مشمول في النطاق، لذا يجمع البرنامج الأعداد من 0 إلى 4 ويطبع `hello wang, total = 10`. تنتهي التعليمات في الوحدات العادية بفاصلة منقوطة.
+افتح الملف `examples/Hello.wang`. الحد الأعلى غير مشمول في النطاق، لذا يجمع البرنامج الأعداد من 0 إلى 4 ويطبع `hello wang, total = 10`. تنتهي التعليمات في الوحدات العادية بفاصلة منقوطة.
 
 ```wang
 fn main() {
@@ -34,8 +34,8 @@ fn main() {
 ```
 
 ```powershell
-& $wang check examples/hello.wang
-& $wang run examples/hello.wang
+& $wang check examples/Hello.wang
+& $wang run examples/Hello.wang
 ```
 
 ## البرامج النصية وتدفق البيانات
@@ -79,7 +79,7 @@ fn main() {
 & $wang test score.test.wang --strict
 & $wang test tests/conformance --list-groups
 & $wang test tests/conformance --group loops --strict -q -j 8
-& $wang format examples/hello.wang --check
+& $wang format examples/Hello.wang --check
 ```
 
 ## التوزيع واستبدال الوحدات أثناء التشغيل

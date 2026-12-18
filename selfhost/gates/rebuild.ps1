@@ -146,7 +146,7 @@ function Test-WangRebuild {
     Capture "$log-mutant.c" @($previous,'selfhost/compile.wang','c','--stdlib',$stdlib) -Isolated
     if ((Get-FileHash "$log-mutant.c").Hash -ceq (Get-FileHash "$log-stage1.c").Hash) { throw 'Source change ignored' }
     Link "$log-mutant.c"
-    Capture "$log-probe" @("$prefix/app$ext",'examples/hello.wang','bad-mode') $probe -Isolated
+    Capture "$log-probe" @("$prefix/app$ext",'examples/Hello.wang','bad-mode') $probe -Isolated
     Capture "$log-mutant-next.c" @("$prefix/app$ext",'selfhost/compile.wang','c','--stdlib',$stdlib) -Isolated
     EqualBytes "$log-mutant.c" "$log-mutant-next.c"
     'PASS changed compiler propagates a fresh diagnostic and rebuilds itself'

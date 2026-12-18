@@ -20,7 +20,7 @@ $wang = (Resolve-Path $(if ($IsWindows) { './target/release/wang.exe' } else { '
 
 ## पहला प्रोग्राम
 
-`examples/hello.wang` खोलें। रेंज में अंतिम सीमा शामिल नहीं होती, इसलिए प्रोग्राम 0 से 4 तक की संख्याएँ जोड़कर `hello wang, total = 10` दिखाता है। सामान्य मॉड्यूल में स्टेटमेंट के अंत में सेमीकोलन लगाएँ।
+`examples/Hello.wang` खोलें। रेंज में अंतिम सीमा शामिल नहीं होती, इसलिए प्रोग्राम 0 से 4 तक की संख्याएँ जोड़कर `hello wang, total = 10` दिखाता है। सामान्य मॉड्यूल में स्टेटमेंट के अंत में सेमीकोलन लगाएँ।
 
 ```wang
 fn main() {
@@ -34,8 +34,8 @@ fn main() {
 ```
 
 ```powershell
-& $wang check examples/hello.wang
-& $wang run examples/hello.wang
+& $wang check examples/Hello.wang
+& $wang run examples/Hello.wang
 ```
 
 ## Wang Script और डेटा पाइपलाइन
@@ -79,7 +79,7 @@ fn main() {
 & $wang test score.test.wang --strict
 & $wang test tests/conformance --list-groups
 & $wang test tests/conformance --group loops --strict -q -j 8
-& $wang format examples/hello.wang --check
+& $wang format examples/Hello.wang --check
 ```
 
 ## वितरण और मॉड्यूल बदलना

@@ -2,7 +2,7 @@
 // scope releases the inner value exactly once. weak<T> is the only built-in
 // way to break a reference cycle.
 //
-//   wang run examples/ownership_rc.wang
+//   wang run examples/OwnershipRc.wang
 
 fn main() {
     let a: rc<int> = Rc.New(100);

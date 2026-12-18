@@ -81,9 +81,9 @@ if ($LASTEXITCODE -ne 0) { throw "VM suite failed" }
 & $wang test . --native --strict -j 8
 if ($LASTEXITCODE -ne 0) { throw "native suite failed" }
 # 单程序差分，分别保留进程退出码和原始输出字节
-& $wang build-bin examples/tour.wang --backend native -o build/parity
+& $wang build-bin examples/Tour.wang --backend native -o build/parity
 if ($LASTEXITCODE -ne 0) { throw "native build failed" }
-& $wang run examples/tour.wang > build/parity/vm.txt
+& $wang run examples/Tour.wang > build/parity/vm.txt
 $vmCode = $LASTEXITCODE
 & ./build/parity/tour.exe > build/parity/native.txt
 $nativeCode = $LASTEXITCODE

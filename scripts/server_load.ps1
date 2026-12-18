@@ -1,4 +1,4 @@
-# Load harness for the Wang threaded echo server (examples/server_load_target.wang).
+# Load harness for the Wang threaded echo server (examples/ServerLoadTarget.wang).
 #
 # Usage:
 #   .\scripts\server_load.ps1 -Connections 1000 -PerConn 20
@@ -161,7 +161,7 @@ Add-Type -TypeDefinition $csharp -Language CSharp
 
 $repo = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $repo "target\debug\wang.exe"
-$target = Join-Path $repo "examples\server_load_target.wang"
+$target = Join-Path $repo "examples\ServerLoadTarget.wang"
 
 if (-not (Test-Path $exe)) { throw "missing $exe; build the CLI first" }
 

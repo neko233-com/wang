@@ -27,7 +27,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\non_gc_gate.ps1
 | 顶层 `var`（scalar）native AOT 与解释器一致 | 本构建一致（未复现历史差异） | interp `counter=2`，native `counter=2`，两者 exit 0 |
 | 顶层 `var`（`List<int64>`）native AOT 与解释器一致 | 本构建一致 | interp `len=2`，native `len=2`，两者 exit 0 |
 | 环引用自动回收 | 不存在 / by-design leak | 500 自环 → `live_slots=1000,1000,1000`（3 次），永不下降 |
-| 运行时 `arena.*` builtin（解释器） | `[implemented]` | `wang run examples/ownership_arena.wang` → exit 0，`after end len = 0` |
+| 运行时 `arena.*` builtin（解释器） | `[implemented]` | `wang run examples/OwnershipArena.wang` → exit 0，`after end len = 0` |
 | `arena { }` 语句 / gc-free-mode N2 | `[planned]` | `wang check` fixture → exit 1，`expected ';' ... found identifier 'frame'` |
 | `--gc=off` / `#nogc` 模块开关（N1） | `[planned]` | `wang run ... --gc=off` → exit 2，`unexpected argument '--gc' found` |
 | 完整所有权（take / clone / var 参数 / `E_BORROW_ESCAPE`） | `[planned]` | 仅 v0 `E_MOVE_USE` 落地；见 `ownership-model.md` §4/§6、`gc-free-mode/spec.md` N8/N9 |
@@ -76,7 +76,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\non_gc_gate.ps1
 gap probes:
    wang run cycles.wang --gc=off  => exit=2, unexpected argument '--gc' found
    wang check arena_stmt.wang     => exit=1, expected `;` after expression; found identifier `frame`
-   wang run examples/ownership_arena.wang => exit=0, after end len = 0
+   wang run examples/OwnershipArena.wang => exit=0, after end len = 0
 ```
 
 `live_slots` 是 `HEAP` 弱注册表里仍存活的 Rc 容器/对象槽位数，**不是 OS RSS，也不是字节数**（`docs/analysis.md`）。所以第 5 条证明的是“没有自动回收环”，不是“内存占用数值”。
@@ -115,4 +115,4 @@ gap probes:
 - `openspec/specs/ownership-memory/spec.md`（S1 显式句柄 implemented；其余 planned）
 - `docs/ownership.md`、`docs/ownership-model.md`、`docs/analysis.md`
 - `crates/wang-core/src/value.rs`、`crates/wang-cli/tests/cli_tools.rs::ownership_check_flags_use_after_move`
-- `examples/gc.wang`、`examples/ownership_arena.wang`
+- `examples/Gc.wang`、`examples/OwnershipArena.wang`

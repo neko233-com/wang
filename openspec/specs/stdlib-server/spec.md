@@ -94,7 +94,7 @@
 回归证据：
 
 - Wang 用例：`crates/wang-core/stdlib/tests/Server.test.wang`（echo 回显、add 参数调用 40+2=42）。
-- 示例：`examples/server_echo.wang`、`examples/server_rpc.wang`。
+- 示例：`examples/ServerEcho.wang`、`examples/ServerRpc.wang`。
 
 ### Requirement: S4-shutdown — 优雅关闭 [implemented]
 

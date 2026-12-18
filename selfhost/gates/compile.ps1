@@ -214,7 +214,7 @@ try {
     }
     if ($suites.Count -lt 14) { throw 'Missing standard library test vectors' }
     $suites['bytes'] = "$stdlib/tests/Bytes.test.wang"
-    $suites['mock'] = 'examples/mock.test.wang'
+    $suites['mock'] = 'examples/Mock.test.wang'
     $suites['mock-registry'] = 'tests/mock_registry.test.wang'
     $suites['global'] = "$stdlib/tests/Global.test.wang"
     $suites['math'] = "$stdlib/tests/Math.test.wang"
@@ -245,11 +245,11 @@ try {
     $suites['json-paths'] = 'tests/json_paths.test.wang'
     $suites['replace-unicode'] = 'tests/replace_unicode.test.wang'
     if ($Conformance) { Add-ConformanceSuites }
-    $samples = 'selfhost/gates/fixtures/contracts/main.wang','examples/interface.wang',
+    $samples = 'selfhost/gates/fixtures/contracts/main.wang','examples/Interface.wang',
         'selfhost/gates/fixtures/state/main.wang','selfhost/gates/fixtures/structured/main.wang',
-        'selfhost/gates/fixtures/generic/main.wang','selfhost/gates/fixtures/host/main.wang','examples/generics.wang',
+        'selfhost/gates/fixtures/generic/main.wang','selfhost/gates/fixtures/host/main.wang','examples/Generics.wang',
         'selfhost/gates/fixtures/parallel/main.wang','selfhost/gates/fixtures/json/main.wang','selfhost/gates/fixtures/domain/main.wang',
-        'examples/hello.wang','selfhost/gates/fixtures/compiler/main.wang','selfhost/gates/fixtures/objects/main.wang',
+        'examples/Hello.wang','selfhost/gates/fixtures/compiler/main.wang','selfhost/gates/fixtures/objects/main.wang',
         'selfhost/gates/fixtures/buffers/main.wang','selfhost/gates/fixtures/sourceprune/main.wang',
         'selfhost/gates/fixtures/arrays/main.wang','crates/wang-core/stdlib/tests/Binary.test.wang'
     $arguments = 'first', 'two words', '', '末尾'
@@ -266,7 +266,7 @@ try {
         $ir = [IO.File]::ReadAllText("$log-native.ir")
         $source = [IO.File]::ReadAllText("$log-native.c")
         if (!$ir.StartsWith('wang-ir/1 entry ') -or !$source.Contains('int main(')) { throw 'Missing compiler output' }
-        if ($entry -eq 'examples/hello.wang' -and $source -match 'fs_read|os_args|map_set|seq_new|seq_has_|ascii_case') {
+        if ($entry -eq 'examples/Hello.wang' -and $source -match 'fs_read|os_args|map_set|seq_new|seq_has_|ascii_case') {
             throw 'Unreachable runtime domain in hello'
         }
         if ($entry -like '*/compiler/*' -and ($ir.Contains('fn w2 ') -or $source.Contains(' w2(') -or

@@ -14,4 +14,4 @@ Add a stable signed-key row index over one selected window. Use an existing outp
 
 ## Impact
 
-Only `crates/wang-core/stdlib/soa.wang`, its `tests/soa.test.wang`, `examples/soa.wang`, `docs/soa.md`, `openspec/specs/soa/spec.md` and this change. No new package, table layout, compiler, FFI or replay-format changes.
+Only `crates/wang-core/stdlib/soa.wang`, its `tests/soa.test.wang`, `examples/Soa.wang`, `docs/soa.md`, `openspec/specs/soa/spec.md` and this change. No new package, table layout, compiler, FFI or replay-format changes.

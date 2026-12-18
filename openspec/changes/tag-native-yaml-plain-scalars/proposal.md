@@ -1,6 +1,6 @@
 ## Why
 
-[The tour](../../../examples/tour.wang) reads a configuration containing `engine: wang` and `hot: true`, but inspects only the text. A flag or count from the same native mapping was stored as a raw integer. The ordinary JSON readers require tagged values, including for false and zero. Length and initial-letter checks also changed ordinary names into flags.
+[The tour](../../../examples/Tour.wang) reads a configuration containing `engine: wang` and `hot: true`, but inspects only the text. A flag or count from the same native mapping was stored as a raw integer. The ordinary JSON readers require tagged values, including for false and zero. Length and initial-letter checks also changed ordinary names into flags.
 
 ## What Changes
 

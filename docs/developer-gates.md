@@ -7,7 +7,7 @@
 - 任何语法 / 语义改动必须三处同步：`openspec/specs/` 规格、`docs/` 文档、测试用例。只改源码不改文档，不予合入。
 - **语言风格基线**：类型名用 Go 风格全称（`int` / `int64` / `byte` / `float64`），不再新增短名兼容；class 和 struct 字段以 `;` 结束；`if` / `while` 条件写括号；代码格式化命令是 `wang format`，禁止写 `fmt` 或新增 `fmt` 子命令。
 - **解释器语义是基准**：`crates/wang-core/src/interp.rs` 的行为定义语言语义；Cranelift 原生产物必须与解释器对齐。
-- **AOT 验收标准**：同一 `.wang` 在解释器与 AOT 产物下 stdout 逐字节一致——退出码、`io` 输出、全局状态（含 hot var 重载后的值）逐项比对；任一不一致即验收失败。含时间戳的日志输出（如 `examples/logging.wang`）按去掉 ISO 时间戳后的文本比对。并发示例（如 `examples/coroutine.wang`）允许线程交错顺序不同，按“每个 worker 的事件序列 + 全部事件集合”比对。
+- **AOT 验收标准**：同一 `.wang` 在解释器与 AOT 产物下 stdout 逐字节一致——退出码、`io` 输出、全局状态（含 hot var 重载后的值）逐项比对；任一不一致即验收失败。含时间戳的日志输出（如 `examples/Logging.wang`）按去掉 ISO 时间戳后的文本比对。并发示例（如 `examples/Coroutine.wang`）允许线程交错顺序不同，按“每个 worker 的事件序列 + 全部事件集合”比对。
 - 原生支持范围按 [能力矩阵](foundation.md)、[AOT 说明](aot.md) 与当前候选实测判定。不要用旧样例数和旧工具链体积当承诺。
 - **PE 链接器铁律**：镜像基址固定 `0x400000` 且 `RELOCS_STRIPPED`；`__ImageBase` 必须解析为 RVA 0（不是 runtime.c 里那个 C 变量），否则 MSVC 的 RVA 相对寻址会算错基址；导入目录里 DLL 名必须整体排在描述符数组之前（加载器按 20 字节步长遍历，交错会漏解析第二个 DLL）。
 - 新增底层原语前先在 `docs/stdlib.md` 登记 Wang 层无法表达的原因、签名、权限、行为与裁剪方式。可用 Wang 实现的能力走内置包，不新增宿主库命名空间绕开该规则。
@@ -24,7 +24,7 @@
 
 - 官方能力分两条通道：**Wang 编写的内置标准库**与**Wang 编写的独立官方二方库**。MySQL、Redis、Kafka 等服务适配属于后者。
 - `datetime`、`cron` 等每个项目都需要的官方能力是**内置包**：源码在 `crates/wang-core/stdlib/`，注册在 `crates/wang-core/src/builtin_packages.rs`，经 `include_str!` 编译进二进制。`import <name>;` 不写 `wang.toml` 依赖，解释器 / native AOT / Wasm / `.wanglib` 必须同行为。
-- 新增内置包必须同步：`builtin_packages.rs`、`libraries/libraries.json 中登记的大小写精确测试路径`、`docs/stdlib.md`、`docs/<name>.md`、`examples/tests.test.wang` 至少一个用例，并跑解释器 + AOT 冒烟（wasm 冒烟自 2026-12-07 起为可选项，见下）。
+- 新增内置包必须同步：`builtin_packages.rs`、`libraries/libraries.json 中登记的大小写精确测试路径`、`docs/stdlib.md`、`docs/<name>.md`、`examples/Tests.test.wang` 至少一个用例，并跑解释器 + AOT 冒烟（wasm 冒烟自 2026-12-07 起为可选项，见下）。
 - `libraries/` 下每个**外部库**是独立 Git 仓库，不是 submodule，也不是主仓库源码；`libraries/wang-datetime` 与 `libraries/wang-cron` 是冻结历史镜像，不再开发。
 - 主仓库只跟踪 `libraries/README.md`、`libraries/libraries.json` 与 `scripts/sync-libraries.*`；`.gitignore` 用 `/libraries/*` 排除库内容。
 - 每个外部库必须有自己的 `wang.toml`（`entry = "src/lib.wang"`）、`tests/`、README 与 `vMAJOR.MINOR.PATCH` tag。
@@ -77,7 +77,7 @@ cargo test
   .\target\debug\wang.exe test . -j 8
   ```
 
-  单文件模式仍兼容（`wang test examples\tests.test.wang -j 8`）。目录模式下测试名为 `<相对路径>::<函数名>`，末尾仍是一行 `result: N passed, M skipped, K failed, T total`。
+  单文件模式仍兼容（`wang test examples\Tests.test.wang -j 8`）。目录模式下测试名为 `<相对路径>::<函数名>`，末尾仍是一行 `result: N passed, M skipped, K failed, T total`。
 
 - **原生 AOT 测试（`wang test --native`）**：用 Cranelift 原生二进制跑同一批 `*.test.wang`，不支持的构造显式报 `native: <file> unsupported: <原因>` 并计入 unsupported，不静默回退解释器。详细语义见 `docs/aot-cranelift.md`。
 
@@ -104,23 +104,23 @@ cargo test
 - **Wasm 门禁（自 2026-12-07 起降级为可选）**：wasm 目标不再作为提交门禁，本轮起默认不跑；只有显式改 `crates/wang-wasm` 或 wasm 资产时才需要重建 `wang-wasm` 并把 `target\wasm32-unknown-unknown\release\wang_wasm.wasm` 复制到 `crates\wang-core\assets\wang_wasm.wasm` 再重建 CLI。文档与站点必须把 wasm 标为 `[experimental]`，不得作为主推能力。
 
   ```powershell
-  .\target\debug\wang.exe build examples\tour.wang --target wasm -o dist\wasm-tour
+  .\target\debug\wang.exe build examples\Tour.wang --target wasm -o dist\wasm-tour
   node tests\wasm_smoke.mjs dist\wasm-tour
   ```
 
 - **站点门禁**：改 `site/` 后必须本地起 HTTP 服务检查首页、`/docs/`、`/playground/` 无 404，并跑 `node tests\site_smoke.mjs`。部署只允许 `cf` CLI 的 assets-only Worker（`.\scripts\deploy-site.ps1` / `cf deploy wang`），禁止 wrangler；cf 1.0 已移除 legacy Pages 的 `pages deploy`。发布后 `.\scripts\sync-releases.ps1` 刷新 `site/releases.json`，保证 GitHub API 限流时下载区仍可用。
 
 - **交叉编译门禁**：发布前 Linux 必须是 `x86_64-unknown-linux-musl` 与 `aarch64-unknown-linux-musl` 静态产物；Windows 为 `x86_64-pc-windows-msvc` 与 `aarch64-pc-windows-msvc`；macOS 同时出 `aarch64-apple-darwin` 与 `x86_64-apple-darwin`。静态验证用 `file`，必须显示 `statically linked` 或 `static-pie linked`；禁止发布依赖 glibc 的 Linux 二进制。Windows ARM64 资产从 v0.1.1 起纳入矩阵，v0.1.0 仅有五个平台。
-- **async 冒烟**：改动语言语义后，`run examples\async.wang` 必须输出 `player = Neko, score = 427` 与 `async/await ok`：
+- **async 冒烟**：改动语言语义后，`run examples\Async.wang` 必须输出 `player = Neko, score = 427` 与 `async/await ok`：
 
   ```powershell
-  .\target\debug\wang.exe run examples\async.wang
+  .\target\debug\wang.exe run examples\Async.wang
   ```
 
 - **`.wanglib` 冒烟**：`build-lib` 归档后 `run` 装载执行，输出须与解释器 tour 7 行一致：
 
   ```powershell
-  .\target\debug\wang.exe build-lib examples\tour.wang -o build\tour.wanglib
+  .\target\debug\wang.exe build-lib examples\Tour.wang -o build\tour.wanglib
   .\target\debug\wang.exe run build\tour.wanglib
   ```
 
@@ -137,7 +137,7 @@ cargo test
   docker --context kiri run --rm --platform linux/amd64 alpine:3.20 uname -sm
   cargo build --locked -p wang-cli --target x86_64-unknown-linux-musl --target-dir target/kiri-check
   $bin = (Resolve-Path ./target/kiri-check/x86_64-unknown-linux-musl/debug/wang).Path
-  $src = (Resolve-Path ./examples/hello.wang).Path
+  $src = (Resolve-Path ./examples/Hello.wang).Path
   docker --context kiri run --rm --platform linux/amd64 --mount "type=bind,src=$bin,dst=/wang,readonly" --mount "type=bind,src=$src,dst=/hello.wang,readonly" alpine:3.20 /wang run /hello.wang
   ```
 
@@ -149,19 +149,19 @@ cargo test
   - **自举一致性全目录**：专项核对子集编译器与一致性用例时，Windows 给 `compile.ps1` 加 `-Conformance`；Kiri 使用 `pwsh -NoProfile -File scripts/verify-hosted-linux.ps1 -Full -Conformance`。逐文件比对种子和第三代的 C、实际链接运行第三代结果，并核对 VM 数量。摘要算法改动须同步核对 `crates/wang-aot/src/runtime_types.c` 与 `selfhost/back/codec.wang`，禁止为通过门禁过滤失败组。测试向量不重复计入仓库总数。
   - **自举网络**：整组门禁包括 Net 和 server 回环、超时、半帧、关闭以及纯帧程序裁剪。已独立检出 MySQL 与 Redis 时，Windows 增加 `-WithProtocolLibraries`，Linux 的 `-Libraries` 同时列出 `wang-mysql,wang-redis`。离线测试不能替代真实服务验证；后者只允许在无端口映射、网络隔离的一次性实例上进行。
   - **自举宿主与泛型**：原型专项验收时执行上述门禁。三代编译用 `--stdlib crates/wang-core/stdlib` 读取实际 fs、os 包；检查编译器自身未保留文件写入和创建子进程的代码。fs、io、os 用原始测试复核；子进程用例只在可信临时目录运行。保持 `tests/string_alias.test.wang` VM 与原生对照，并将泛型函数和类的实例化样例与 VM 逐字节比较。不得把平台跳过算作执行通过。
-  - **macOS ARM64**：Windows 上安装 Rust 目标并配置目标 C 编译器和归档器后，运行 `cargo check --locked -p wang-cli --target aarch64-apple-darwin`，只能记作交叉检查。Kiri 的 `linux/arm64` 不是 macOS。实机或 macOS CI 在 pwsh 下确认 `uname -sm` 为 `Darwin arm64`，再运行 `cargo build --locked -p wang-cli --target aarch64-apple-darwin` 和 `./target/aarch64-apple-darwin/debug/wang run examples/hello.wang`，退出 0 且输出同上才算原生通过。
+  - **macOS ARM64**：Windows 上安装 Rust 目标并配置目标 C 编译器和归档器后，运行 `cargo check --locked -p wang-cli --target aarch64-apple-darwin`，只能记作交叉检查。Kiri 的 `linux/arm64` 不是 macOS。实机或 macOS CI 在 pwsh 下确认 `uname -sm` 为 `Darwin arm64`，再运行 `cargo build --locked -p wang-cli --target aarch64-apple-darwin` 和 `./target/aarch64-apple-darwin/debug/wang run examples/Hello.wang`，退出 0 且输出同上才算原生通过。
 
 - **交叉编译必须使用 Rust musl**：Linux 发布产物必须由 `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl` 构建；Rust 工具链、CI 与本地验证统一 musl，不得用 glibc 目标替代。`.cargo/config.toml` 的 `+crt-static` 与 `release.yml` 的 musl target 是发布基线。
 
 - **Wasm 冒烟**：`build --target wasm` 后必须用 Node 实际执行 bundle，不能只看文件是否生成：
 
   ```powershell
-  .\target\debug\wang.exe build examples\hello.wang --target wasm -o dist-wasm
+  .\target\debug\wang.exe build examples\Hello.wang --target wasm -o dist-wasm
   node tests\wasm_smoke.mjs dist-wasm
   ```
 
   修改 `crates/wang-wasm` 后必须重建并更新内嵌运行时资产：`cargo build -p wang-wasm --target wasm32-unknown-unknown --release`，再把 `target\wasm32-unknown-unknown\release\wang_wasm.wasm` 复制到 `crates\wang-core\assets\wang_wasm.wasm`。
-- **内存冒烟**：改动 `value.rs` / `builtins.rs` / `interp.rs` 后，`run examples\gc.wang` 必须输出：
+- **内存冒烟**：改动 `value.rs` / `builtins.rs` / `interp.rs` 后，`run examples\Gc.wang` 必须输出：
 
   ```text
   reachable children=1
@@ -175,9 +175,9 @@ cargo test
   ```powershell
   cargo test -p wang-core net::tests::websocket
   # 终端 A
-  .\target\debug\wang.exe run examples\ws_echo.wang
+  .\target\debug\wang.exe run examples\WsEcho.wang
   # 终端 B
-  .\target\debug\wang.exe run examples\ws_client.wang
+  .\target\debug\wang.exe run examples\WsClient.wang
   ```
 
   客户端须输出 `reply=echo:hello`，服务端须输出 `recv=hello`。`wss://` 若改 rustls 依赖，必须用公网 TLS 端点复测，不能只验证 `ws://`。
@@ -188,10 +188,10 @@ cargo test
 - **打包模式冒烟**：主线验证 build-bin、build-lib 与以下 Cranelift server / app 样例：
 
   ```powershell
-  .\target\debug\wang.exe build examples\hello.wang --mode server -o build\pack-server
-  .\target\debug\wang.exe build examples\hello.wang --mode app -o build\pack-app
-  .\build\pack-server\hello.exe
-  .\build\pack-app\hello.exe | Out-Host # 管道明确重定向 GUI 产物的 stdout
+  .\target\debug\wang.exe build examples\Hello.wang --mode server -o build\pack-server
+  .\target\debug\wang.exe build examples\Hello.wang --mode app -o build\pack-app
+  .\build\pack-server\Hello.exe
+  .\build\pack-app\Hello.exe | Out-Host # 管道明确重定向 GUI 产物的 stdout
   .\target\debug\wang.exe build-lib examples\hotpatch -o build\pack-lib.wanglib
   .\target\debug\wang.exe run build\pack-lib.wanglib
   ```
@@ -201,10 +201,10 @@ cargo test
 - **`build-bin` 冒烟**：改动 `bundle.rs` / `wanglib::encode_for` 后显式测试 VM 包；默认原生产物使用独立目录。以下目录应为本次新建，任一步失败就停止，不读取上次产物。
 
   ```powershell
-  .\target\debug\wang.exe build-bin examples\hello.wang --backend vm -o build\bin-smoke
-  .\build\bin-smoke\hello.exe
-  .\target\debug\wang.exe build-bin examples\hello.wang -o build\bin-native
-  .\build\bin-native\hello.exe
+  .\target\debug\wang.exe build-bin examples\Hello.wang --backend vm -o build\bin-smoke
+  .\build\bin-smoke\Hello.exe
+  .\target\debug\wang.exe build-bin examples\Hello.wang -o build\bin-native
+  .\build\bin-native\Hello.exe
   ```
 
   两路退出码均须为 0，输出均为 `hello wang, total = 10`。分别核对 `wang.pack.json`：显式 VM 的 `target` 为 `bin`，不带原生保留报告；默认原生为 `bin-aot`，带 [retention](native-retention.md)。VM 包不得依赖源码目录，复制到仓库外仍须可运行。不能用相同输出代替后端检查；原生错误必须明确失败。
@@ -212,8 +212,8 @@ cargo test
 - **`wang pprof` 冒烟**：改动解释器调用链后必须验证：
 
   ```powershell
-  .\target\debug\wang.exe pprof examples\tour.wang --top 8
-  .\target\debug\wang.exe pprof examples\tour.wang --json
+  .\target\debug\wang.exe pprof examples\Tour.wang --top 8
+  .\target\debug\wang.exe pprof examples\Tour.wang --json
   cargo test -p wang-core --test language profiler_records_function_calls
   ```
 
@@ -222,8 +222,8 @@ cargo test
 - **`wang analysis` 冒烟**：改动解释器调用链或 GC 后必须验证：
 
   ```powershell
-  .\target\debug\wang.exe analysis examples\tour.wang --json --top 5
-  .\target\debug\wang.exe analysis examples\hello.wang --serve --addr 127.0.0.1:19998 --idle-timeout 5
+  .\target\debug\wang.exe analysis examples\Tour.wang --json --top 5
+  .\target\debug\wang.exe analysis examples\Hello.wang --serve --addr 127.0.0.1:19998 --idle-timeout 5
   ```
 
   JSON 必须可解析且含 `"format": "wang-analysis/1"`、`stdout`、`profile`；`--serve` 端点对 `{"cmd":"heap"}` 返回 `{"event":"heap"}`，对 `{"cmd":"quit"}` 返回 `{"event":"bye"}`。
@@ -231,7 +231,7 @@ cargo test
 - **平台标准库冒烟**：改动 `builtins.rs` / `checker.rs` / `wang-aot/src/lib.rs` 后必须验证：
 
   ```powershell
-  .\target\debug\wang.exe run examples\stdlib_ext.wang
+  .\target\debug\wang.exe run examples\StdlibExt.wang
   ```
 
   必须输出 `stdlib ext ok`；`uuid` 不得引入 wasm-bindgen 导入。AOT 对 `uuid` / `crypto` / `compress` 必须可用：uuid/crypto 与解释器向量一致，compress 完成 gzip/zlib Base64 往返；`http.get` / `http.post`、`http.serve`、TCP/UDP、`ws://` 必须完成本机回环冒烟；`https://` / `wss://` 必须编译期显式拒绝；如果未来接入 TLS，先改 `openspec/specs/stdlib-platform/spec.md` 与 `docs/stdlib.md`。
@@ -239,10 +239,10 @@ cargo test
 - **README 语言约定**：`README.md` 必须全英文；中文版本只写 `README-cn.md`。两版都要写清目标领域、AOT + 热更插件边界、开放 Git 依赖、标准库可用面与已知限制。
 
 - **UI/GPU 边界**：Wang 核心不得直接引入窗口/GPU 依赖。BlackEngine-Editor 走独立 `../wang-gui` Wang 库（不是 Rust 的 wangui）。布局、控件、事件、窗口和 GPU 后端都用 .wang，Ptr 直接调用系统 API。已验证 Windows x64，其他平台 [planned]。Editor 经 wang.toml 依赖，不跨仓相对 import。引擎、Hub、Editor、wang-gui 各管各的 OpenSpec；仅 BlackEngine 通过一级 gitlink 引用 Demo2D / Demo3D，不递归。详见同级 BlackEngine/docs/projects.md。
-- 性能门禁：解释器跑 `examples/tour.wang` 的耗时相对当前基线不得回退超过 20%。测量命令（PowerShell）：
+- 性能门禁：解释器跑 `examples/Tour.wang` 的耗时相对当前基线不得回退超过 20%。测量命令（PowerShell）：
 
   ```powershell
-  Measure-Command { .\target\debug\wang.exe run examples\tour.wang }
+  Measure-Command { .\target\debug\wang.exe run examples\Tour.wang }
   ```
 
   基线以当前 debug 构建为准；CI 上用 release 测量并另立基线，不与 debug 数值混用。
@@ -266,7 +266,7 @@ feat(aot): align native codegen output with interpreter
 - 发布节奏必须慢：所有门禁、文档、站点、安装脚本三平台实跑全部完成前，禁止发布 draft。禁止“先发再补”。
 - 发布前 checklist：
   1. `cargo check --workspace` 与 `cargo test --workspace` 通过
-  2. `examples/hello.wang`、`examples/tour.wang`、`examples/async.wang` 实机跑通
+  2. `examples/Hello.wang`、`examples/Tour.wang`、`examples/Async.wang` 实机跑通
   3. AOT 与解释器 stdout 逐字节一致；Wasm Node 冒烟通过；`wang pprof` 与 server/app/lib 打包冒烟通过
   4. 文档中的特性状态与矩阵一致，无把 `partial` / `planned` 写成已可用
   5. 版本号、CHANGELOG、tag 三者对齐

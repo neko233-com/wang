@@ -20,4 +20,4 @@
 
 ## Impact
 
-仅 `crates/wang-core/stdlib/framing.wang`、`tests/framing.test.wang`、`examples/stock_delta.wang`、`docs/framing.md`、stdlib-framing 规范与本记录。旧线格式、公开字段、调用方式、server、网络和底层运行时不变。
+仅 `crates/wang-core/stdlib/framing.wang`、`tests/framing.test.wang`、`examples/StockDelta.wang`、`docs/framing.md`、stdlib-framing 规范与本记录。旧线格式、公开字段、调用方式、server、网络和底层运行时不变。

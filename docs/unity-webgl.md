@@ -79,10 +79,10 @@ Unity 的 `.jslib` 负责：
 ## 6. 验收
 
 ```powershell
-wang build examples/coroutine.wang --target wasm -o build/wasm-coroutine
+wang build examples/Coroutine.wang --target wasm -o build/wasm-coroutine
 node tests/wasm_coroutine_smoke.mjs build/wasm-coroutine
 
-wang build examples/web_thread.wang --target wasm -o build/wasm-web-thread
+wang build examples/WebThread.wang --target wasm -o build/wasm-web-thread
 node tests/wasm_single_thread_smoke.mjs build/wasm-web-thread
 ```
 

@@ -5,7 +5,7 @@
 ```powershell
 wang test . --list --json
 wang test tests/conformance codec_sha256_050 --group codec --list --json
-wang test examples/tests.test.wang --list
+wang test examples/Tests.test.wang --list
 ```
 
 `--list` 逐文件加载并做正式语义检查，然后复用 VM 的反射发现规则。不会实例化 VM、执行全局初始化、入口、钩子或测试。默认输出缩进 JSON，`--json` 改为单行。不同于仅枚举文件的 `--list-groups`，本命令可检查测试函数签名、过滤函数名、读取 `--profile` 并解释预期跳过；不验证实际运行或 native 支持。
