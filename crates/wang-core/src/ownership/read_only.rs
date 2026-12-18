@@ -115,7 +115,8 @@ pub(super) fn mutated_base<'a>(project: &'a CheckedProject, expr: &'a Expr) -> O
             match (ty, name) {
                 (
                     Type::Array(_) | Type::List(_),
-                    "Set" | "Push" | "Pop" | "Insert" | "Remove" | "Clear",
+                    "Set" | "Push" | "Add" | "AddRange" | "Pop" | "Insert" | "Remove" | "RemoveAt"
+                    | "RemoveValue" | "Clear" | "Swap" | "Reverse" | "Fill" | "Truncate",
                 )
                 | (Type::Map(_, _), "Set" | "Remove" | "Clear")
                 | (Type::Set(_), "Add" | "Remove" | "Clear")

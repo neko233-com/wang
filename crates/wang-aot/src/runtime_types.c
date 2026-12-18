@@ -586,6 +586,141 @@ int64_t wang_list_contains(int64_t h, slot_t slot, int64_t tag) {
     return 0;
 }
 
+/* Index of the first element equal to `slot`, or -1. Same comparison contract
+ * as wang_list_contains so IndexOf/Count and Contains never disagree. */
+int64_t wang_list_index_of(int64_t h, slot_t slot, int64_t tag) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0) {
+        return -1;
+    }
+    for (int64_t i = 0; i < s->len; ++i) {
+        if (t_slot_eq(s->items[i], slot, tag)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* Number of elements equal to `slot`; 0 on an empty or null list. */
+int64_t wang_list_count(int64_t h, slot_t slot, int64_t tag) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0) {
+        return 0;
+    }
+    int64_t n = 0;
+    for (int64_t i = 0; i < s->len; ++i) {
+        if (t_slot_eq(s->items[i], slot, tag)) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+/* Removes the first element equal to `slot`; 1 when something was removed. */
+int64_t wang_list_remove_value(int64_t h, slot_t slot, int64_t tag) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0) {
+        return 0;
+    }
+    for (int64_t i = 0; i < s->len; ++i) {
+        if (t_slot_eq(s->items[i], slot, tag)) {
+            for (int64_t j = i; j + 1 < s->len; ++j) {
+                s->items[j] = s->items[j + 1];
+            }
+            --s->len;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int64_t wang_list_is_empty(int64_t h) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    return s == 0 || s->len == 0 ? 1 : 0;
+}
+
+slot_t wang_list_first(int64_t h) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0 || s->len <= 0) {
+        wang_fail("First on an empty list", sizeof("First on an empty list") - 1);
+        return 0;
+    }
+    return s->items[0];
+}
+
+slot_t wang_list_last(int64_t h) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0 || s->len <= 0) {
+        wang_fail("Last on an empty list", sizeof("Last on an empty list") - 1);
+        return 0;
+    }
+    return s->items[s->len - 1];
+}
+
+void wang_list_swap(int64_t h, int64_t i, int64_t j) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0 || i < 0 || j < 0 || i >= s->len || j >= s->len) {
+        wang_fail("swap index out of bounds", sizeof("swap index out of bounds") - 1);
+        return;
+    }
+    slot_t tmp = s->items[i];
+    s->items[i] = s->items[j];
+    s->items[j] = tmp;
+}
+
+void wang_list_reverse(int64_t h) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0) {
+        return;
+    }
+    for (int64_t i = 0, j = s->len - 1; i < j; ++i, --j) {
+        slot_t tmp = s->items[i];
+        s->items[i] = s->items[j];
+        s->items[j] = tmp;
+    }
+}
+
+/* Sets every existing element; the length is unchanged, so Fill never grows a
+ * list by accident. */
+void wang_list_fill(int64_t h, slot_t slot) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0) {
+        return;
+    }
+    for (int64_t i = 0; i < s->len; ++i) {
+        s->items[i] = slot;
+    }
+}
+
+/* Keeps the first `n` elements. A negative n clears, an oversized n is a no-op. */
+void wang_list_truncate(int64_t h, int64_t n) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0) {
+        return;
+    }
+    if (n < 0) {
+        n = 0;
+    }
+    if (n < s->len) {
+        s->len = n;
+    }
+}
+
+/* Appends a copy of every element of `other`. Self-appending doubles the list
+ * because the length is captured before the loop. */
+void wang_list_add_range(int64_t h, int64_t other) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    WangSeq *o = (WangSeq *)(intptr_t)other;
+    if (s == 0 || o == 0) {
+        return;
+    }
+    int64_t n = o->len;
+    for (int64_t i = 0; i < n; ++i) {
+        t_seq_grow(s);
+        s->items[s->len++] = o->items[i];
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* map                                                                 */
 /* ------------------------------------------------------------------ */

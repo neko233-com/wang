@@ -306,6 +306,10 @@ fn main() {
 - `List<T>` / `[T]` 可赋给 `ReadOnlyList<T>`；`ReadOnlyList` 元素类型协变。
 - 读取面：`len/get/contains/join/where/map/any/all/count/first` 与索引 `values[i]`。
 - `push/pop/set/insert/remove/clear` 在只读类型上直接编译错误：`mutates a ReadOnlyList`。
+- 可变列表的常用面：`Add`（`Push` 的别名）、`AddRange(other)`（把另一列表的元素追加进来，`AddRange(self)` 按调用前的长度追加一趟）、`Insert(i, v)`、`RemoveAt(i)`（`Remove` 的别名）、`RemoveValue(v)`（删除第一个等值元素，返回是否删到）、`Swap(i, j)`、`Reverse()`、`Fill(v)`（只改写已有元素，长度不变）、`Truncate(n)`（`n <= 0` 清空，超过长度是无操作）、`Clear()`。
+- 与元素无关的读取面：`IsEmpty()`、`Last()`、`IndexOf(v)`（找不到返回 `-1`）、`CountOf(v)`。`First()`、`Count(pred)`、`First(pred)` 仍是查询面语义，`Count` 不接受元素值，按值计数请用 `CountOf`。
+- 判等口径与 `Contains` 一致：`IndexOf` / `CountOf` / `RemoveValue` 不会和 `Contains` 给出互相矛盾的结论。数字、枚举、`string` 按值比较；`class` / `record` 元素在 VM 上按字段值判等（与 `==` 一致），Win64 AOT 对这种元素直接拒绝编译（后端只能做身份比较），不会静默给出与 VM 不同的答案。
+- 这些方法在 VM 与 Win64 AOT 上同语义；AOT 走 `wang_list_*` 运行时，不在解释器里兜底。
 - `Map<K, V>` 可直接赋给相同键值类型的 `ReadOnlyMap<K, V>`，保留 `Len/Get/GetOr/Has/Keys/Values`。`Set<T>` 可赋给同元素类型的 `ReadOnlySet<T>`，保留 `Len/Has/Values`。这两种视图共享原容器，不允许反向赋值或写入。
 - `Map.GetOr(key, fallback)` 仅在键不存在时返回默认值；值为零、空串或 false 仍算命中。`Map.Keys()`、`Map.Values()` 和 `Set.Values()` 按插入顺序生成独立的浅快照，不随原容器增删而改变。`Clear()` 清空原集合，保留可用句柄和别名，队列重新入队仍按 FIFO 读取。
 - `bytes` 或 `memview` 作键或元素时，`Map` 的键查找、`Set` 的成员判定以及列表和数组的 `Contains` 按当前范围的长度和字节内容判等，包含零字节；窗口外的数据不参与。等键更新不换键、不挪位置；删除重插排到末尾。快照只固定成员与顺序，底层字节仍共享，不会自动合并后来变成等值的成员。要保持键稳定，请勿在存放期间改写它，必要时先用原缓冲区的 `Slice` 复制对应范围。

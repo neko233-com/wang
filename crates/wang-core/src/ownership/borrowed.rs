@@ -138,7 +138,8 @@ pub(super) fn retaining_arguments<'a>(
         return &[];
     };
     match (expression_type(project, base), name.as_str()) {
-        (Some(Type::Array(_) | Type::List(_) | Type::Json), "Push")
+        (Some(Type::Array(_) | Type::List(_) | Type::Json), "Push" | "Add" | "Fill")
+        | (Some(Type::Array(_) | Type::List(_)), "AddRange")
         | (Some(Type::Queue(_)), "Push" | "Enqueue")
         | (Some(Type::Set(_)), "Add") => args.get(..1).unwrap_or_default(),
         (Some(Type::Array(_) | Type::List(_)), "Set" | "Insert")

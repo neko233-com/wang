@@ -635,6 +635,17 @@ struct Runtime {
     list_remove: RuntimeId,
     list_contains: RuntimeId,
     list_clear: RuntimeId,
+    list_index_of: RuntimeId,
+    list_count: RuntimeId,
+    list_remove_value: RuntimeId,
+    list_is_empty: RuntimeId,
+    list_first: RuntimeId,
+    list_last: RuntimeId,
+    list_swap: RuntimeId,
+    list_reverse: RuntimeId,
+    list_fill: RuntimeId,
+    list_truncate: RuntimeId,
+    list_add_range: RuntimeId,
     map_new: RuntimeId,
     map_set: RuntimeId,
     map_get: RuntimeId,
@@ -930,6 +941,17 @@ impl Runtime {
             list_remove: declare("wang_list_remove", &[ptr, types::I64], &[types::I64])?,
             list_contains: declare("wang_list_contains", &[ptr, types::I64, types::I64], &[types::I64])?,
             list_clear: declare("wang_list_clear", &[ptr], &[])?,
+            list_index_of: declare("wang_list_index_of", &[ptr, types::I64, types::I64], &[types::I64])?,
+            list_count: declare("wang_list_count", &[ptr, types::I64, types::I64], &[types::I64])?,
+            list_remove_value: declare("wang_list_remove_value", &[ptr, types::I64, types::I64], &[types::I64])?,
+            list_is_empty: declare("wang_list_is_empty", &[ptr], &[types::I64])?,
+            list_first: declare("wang_list_first", &[ptr], &[types::I64])?,
+            list_last: declare("wang_list_last", &[ptr], &[types::I64])?,
+            list_swap: declare("wang_list_swap", &[ptr, types::I64, types::I64], &[])?,
+            list_reverse: declare("wang_list_reverse", &[ptr], &[])?,
+            list_fill: declare("wang_list_fill", &[ptr, types::I64], &[])?,
+            list_truncate: declare("wang_list_truncate", &[ptr, types::I64], &[])?,
+            list_add_range: declare("wang_list_add_range", &[ptr, ptr], &[])?,
             map_new: declare("wang_map_new", &[], &[ptr])?,
             map_set: declare("wang_map_set", &[ptr, types::I64, types::I64, types::I64], &[])?,
             map_get: declare("wang_map_get", &[ptr, types::I64, types::I64], &[types::I64])?,
@@ -4994,20 +5016,86 @@ impl<'a> AotCompiler<'a> {
             "Len" => self
                 .call_runtime(builder, self.runtime.list_len, &[receiver])
                 .ok_or_else(|| "AOT list_len returned no value".to_string()),
-            "Push" => {
+            "Push" | "Add" => {
                 let ty = self.expr_type(args[0].id)?;
                 let slot = self.slot_from_value(builder, vals[0], &ty);
                 self.call_runtime(builder, self.runtime.list_push, &[receiver, slot]);
                 Ok(zero)
             }
-            "Get" | "Pop" | "Remove" => {
+            "AddRange" => {
+                self.call_runtime(builder, self.runtime.list_add_range, &[receiver, vals[0]]);
+                Ok(zero)
+            }
+            "Swap" => {
+                self.call_runtime(builder, self.runtime.list_swap, &[receiver, vals[0], vals[1]]);
+                Ok(zero)
+            }
+            "Reverse" => {
+                self.call_runtime(builder, self.runtime.list_reverse, &[receiver]);
+                Ok(zero)
+            }
+            "Fill" => {
+                let ty = match recv_ty {
+                    Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => (**t).clone(),
+                    other => return Err(format!("AOT invalid sequence receiver `{other}`")),
+                };
+                let slot = self.slot_from_value(builder, vals[0], &ty);
+                self.call_runtime(builder, self.runtime.list_fill, &[receiver, slot]);
+                Ok(zero)
+            }
+            "Truncate" => {
+                self.call_runtime(builder, self.runtime.list_truncate, &[receiver, vals[0]]);
+                Ok(zero)
+            }
+            "IsEmpty" => self
+                .call_runtime(builder, self.runtime.list_is_empty, &[receiver])
+                .ok_or_else(|| "AOT list_is_empty returned no value".to_string()),
+            "Last" => {
+                let inner = match recv_ty {
+                    Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => (**t).clone(),
+                    other => return Err(format!("AOT invalid sequence receiver `{other}`")),
+                };
+                let slot = match name {
+                    "First" => self.call_runtime(builder, self.runtime.list_first, &[receiver]),
+                    _ => self.call_runtime(builder, self.runtime.list_last, &[receiver]),
+                }
+                .ok_or_else(|| format!("AOT List.{name} returned no value"))?;
+                Ok(self.value_from_slot(builder, slot, &inner))
+            }
+            "IndexOf" | "CountOf" | "RemoveValue" => {
+                let ty = match recv_ty {
+                    Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => (**t).clone(),
+                    other => return Err(format!("AOT invalid sequence receiver `{other}`")),
+                };
+                // The runtime compares slots: numbers by value, strings by bytes,
+                // everything else by identity. Classes and records would need field
+                // comparison that the VM has and this backend does not, so refuse
+                // instead of answering with a different result than the VM.
+                if matches!(ty, Type::Struct(_)) {
+                    return Err(format!(
+                        "AOT `List.{name}` needs element equality for `{ty}`; this backend compares \
+                         class instances by identity, so the result would differ from the VM. \
+                         Compare fields explicitly or search a scalar/string key instead"
+                    ));
+                }
+                let tag = builder.ins().iconst(types::I64, Self::coll_key_tag(recv_ty));
+                let slot = self.slot_from_value(builder, vals[0], &ty);
+                let rt = match name {
+                    "IndexOf" => self.runtime.list_index_of,
+                    "CountOf" => self.runtime.list_count,
+                    _ => self.runtime.list_remove_value,
+                };
+                self.call_runtime(builder, rt, &[receiver, slot, tag])
+                    .ok_or_else(|| format!("AOT List.{name} returned no value"))
+            }
+            "Get" | "Pop" | "Remove" | "RemoveAt" => {
                 let inner = match recv_ty {
                     Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => (**t).clone(),
                     other => return Err(format!("AOT invalid sequence receiver `{other}`")),
                 };
                 let slot = match name {
                     "Pop" => self.call_runtime(builder, self.runtime.list_pop, &[receiver]),
-                    "Remove" => self.call_runtime(builder, self.runtime.list_remove, &[receiver, vals[0]]),
+                    "Remove" | "RemoveAt" => self.call_runtime(builder, self.runtime.list_remove, &[receiver, vals[0]]),
                     _ => self.call_runtime(builder, self.runtime.list_get, &[receiver, vals[0]]),
                 }.ok_or_else(|| format!("AOT List.{name} returned no value"))?;
                 Ok(self.value_from_slot(builder, slot, &inner))
@@ -5090,7 +5178,7 @@ impl<'a> AotCompiler<'a> {
         Ok(builder.block_params(done)[0])
     }
 
-    fn map_method(
+fn map_method(
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,

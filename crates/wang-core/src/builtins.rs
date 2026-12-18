@@ -4395,9 +4395,81 @@ fn call_list_method<H: Host>(
             }
         }
         "Len" => Ok(Value::Int(items.borrow().len() as i64)),
-        "Push" => {
+        "Push" | "Add" => {
             items.borrow_mut().push(arg(&args, 0, module, span)?);
             Ok(Value::Void)
+        }
+        "AddRange" => {
+            let other = arg(&args, 0, module, span)?;
+            let Value::List(other_items) = other else {
+                return Err(err(module, span, "AddRange expects a list"));
+            };
+            // Snapshot first: `other` may be the same list as `items`.
+            let snapshot: Vec<Value> = other_items.borrow().clone();
+            items.borrow_mut().extend(snapshot);
+            Ok(Value::Void)
+        }
+        "Swap" => {
+            let i = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            let j = as_i64(&arg(&args, 1, module, span)?, module, span)?;
+            let mut items = items.borrow_mut();
+            let len = items.len() as i64;
+            if i < 0 || j < 0 || i >= len || j >= len {
+                return Err(err(module, span, "swap index out of bounds"));
+            }
+            items.swap(i as usize, j as usize);
+            Ok(Value::Void)
+        }
+        "Reverse" => {
+            items.borrow_mut().reverse();
+            Ok(Value::Void)
+        }
+        "Fill" => {
+            let value = arg(&args, 0, module, span)?;
+            for slot in items.borrow_mut().iter_mut() {
+                *slot = value.clone();
+            }
+            Ok(Value::Void)
+        }
+        "Truncate" => {
+            let n = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            let mut items = items.borrow_mut();
+            if n <= 0 {
+                items.clear();
+            } else if (n as usize) < items.len() {
+                items.truncate(n as usize);
+            }
+            Ok(Value::Void)
+        }
+        "IsEmpty" => Ok(Value::Bool(items.borrow().is_empty())),
+        "Last" => {
+            let items = items.borrow();
+            let found = items.last();
+            found
+                .cloned()
+                .ok_or_else(|| err(module, span, format!("{name} on an empty list")))
+        }
+        "IndexOf" => {
+            let needle = arg(&args, 0, module, span)?;
+            let items = items.borrow();
+            let at = items.iter().position(|v| values_equal(v, &needle));
+            Ok(Value::Int(at.map_or(-1, |i| i as i64)))
+        }
+        "CountOf" => {
+            let needle = arg(&args, 0, module, span)?;
+            let n = items.borrow().iter().filter(|v| values_equal(v, &needle)).count();
+            Ok(Value::Int(n as i64))
+        }
+        "RemoveValue" => {
+            let needle = arg(&args, 0, module, span)?;
+            let mut items = items.borrow_mut();
+            match items.iter().position(|v| values_equal(v, &needle)) {
+                Some(at) => {
+                    items.remove(at);
+                    Ok(Value::Bool(true))
+                }
+                None => Ok(Value::Bool(false)),
+            }
         }
         "Pop" => {
             let mut items = items.borrow_mut();
@@ -4433,7 +4505,7 @@ fn call_list_method<H: Host>(
             items.insert(index as usize, value);
             Ok(Value::Void)
         }
-        "Remove" => {
+        "Remove" | "RemoveAt" => {
             let index = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let mut items = items.borrow_mut();
             if index < 0 || index as usize >= items.len() {

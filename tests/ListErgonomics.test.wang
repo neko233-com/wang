@@ -1,0 +1,165 @@
+// Ergonomic List surface: Add/AddRange/IsEmpty/First/Last/IndexOf/Count/
+// RemoveAt/RemoveValue/Swap/Reverse/Fill/Truncate. Every case must behave the
+// same on the VM and on the AOT runtime.
+
+fn check_add_alias() {
+    let seq: List<int> = List.New();
+    seq.Add(1);
+    seq.Add(2);
+    AssertEq(seq.Len(), 2);
+    AssertEq(seq.Get(0), 1);
+    AssertEq(seq.Get(1), 2);
+    AssertEq(seq.Pop(), 2);
+}
+
+fn check_is_empty() {
+    let seq: List<int> = List.New();
+    AssertEq(seq.IsEmpty(), true);
+    seq.Add(0);
+    AssertEq(seq.IsEmpty(), false);
+    seq.Clear();
+    AssertEq(seq.IsEmpty(), true);
+}
+
+fn check_first_last() {
+    let seq: List<string> = List.New();
+    seq.Add("a");
+    seq.Add("b");
+    seq.Add("c");
+    AssertEq(seq.First(), "a");
+    AssertEq(seq.Last(), "c");
+    seq.Truncate(1);
+    AssertEq(seq.Last(), "a");
+}
+
+fn check_index_of() {
+    let seq: List<int> = List.New();
+    seq.Add(7);
+    seq.Add(9);
+    seq.Add(7);
+    AssertEq(seq.IndexOf(9), 1);
+    AssertEq(seq.IndexOf(7), 0);
+    AssertEq(seq.IndexOf(404), -1);
+    AssertEq(seq.CountOf(7), 2);
+    AssertEq(seq.CountOf(404), 0);
+}
+
+fn check_remove_value() {
+    let seq: List<int> = List.New();
+    seq.Add(1);
+    seq.Add(2);
+    seq.Add(1);
+    AssertEq(seq.RemoveValue(1), true);
+    AssertEq(seq.Len(), 2);
+    AssertEq(seq.Get(0), 2);
+    AssertEq(seq.RemoveValue(1), true);
+    AssertEq(seq.RemoveValue(1), false);
+    AssertEq(seq.Len(), 1);
+    AssertEq(seq.IsEmpty(), false);
+    AssertEq(seq.Last(), 2);
+}
+
+fn check_remove_value_on_empty() {
+    let seq: List<int> = List.New();
+    AssertEq(seq.RemoveValue(1), false);
+    AssertEq(seq.IsEmpty(), true);
+}
+
+fn check_remove_at() {
+    let seq: List<int> = List.New();
+    seq.Add(4);
+    seq.Add(5);
+    seq.Add(6);
+    AssertEq(seq.RemoveAt(1), 5);
+    AssertEq(seq.Len(), 2);
+    AssertEq(seq.Get(1), 6);
+}
+
+fn check_swap_reverse() {
+    let seq: List<int> = List.New();
+    seq.Add(1);
+    seq.Add(2);
+    seq.Add(3);
+    seq.Add(4);
+    seq.Swap(0, 3);
+    AssertEq(seq.Get(0), 4);
+    AssertEq(seq.Get(3), 1);
+    seq.Reverse();
+    AssertEq(seq.Get(0), 1);
+    AssertEq(seq.Get(3), 4);
+    // An odd length keeps its middle element in place: [1,3,2] -> [2,3,1].
+    seq.Truncate(3);
+    seq.Reverse();
+    AssertEq(seq.Get(0), 2);
+    AssertEq(seq.Get(1), 3);
+    AssertEq(seq.Get(2), 1);
+}
+
+fn check_fill() {
+    let seq: List<int> = List.New();
+    seq.Add(1);
+    seq.Add(2);
+    seq.Add(3);
+    seq.Fill(8);
+    AssertEq(seq.Len(), 3);
+    AssertEq(seq.Get(0), 8);
+    AssertEq(seq.Get(2), 8);
+    let empty: List<int> = List.New();
+    empty.Fill(5);
+    AssertEq(empty.IsEmpty(), true);
+}
+
+fn check_truncate() {
+    let seq: List<int> = List.New();
+    var i = 0;
+    while (i < 5) {
+        seq.Add(i);
+        i += 1;
+    }
+    seq.Truncate(2);
+    AssertEq(seq.Len(), 2);
+    AssertEq(seq.Last(), 1);
+    seq.Truncate(10);
+    AssertEq(seq.Len(), 2);
+    seq.Truncate(0);
+    AssertEq(seq.IsEmpty(), true);
+}
+
+fn check_add_range() {
+    let a: List<int> = List.New();
+    a.Add(1);
+    a.Add(2);
+    let b: List<int> = List.New();
+    b.Add(3);
+    b.AddRange(a);
+    AssertEq(b.Len(), 3);
+    AssertEq(b.Get(0), 3);
+    AssertEq(b.Get(2), 2);
+    // A list appended to itself sees the length it started with.
+    b.AddRange(b);
+    AssertEq(b.Len(), 6);
+    AssertEq(b.Get(5), 2);
+}
+
+fn check_all() {
+    check_add_alias();
+    check_is_empty();
+    check_first_last();
+    check_index_of();
+    check_remove_value();
+    check_remove_value_on_empty();
+    check_remove_at();
+    check_swap_reverse();
+    check_fill();
+    check_truncate();
+    check_add_range();
+}
+
+@Test
+fn list_ergonomics() {
+    check_all();
+}
+
+fn main() {
+    check_all();
+}
