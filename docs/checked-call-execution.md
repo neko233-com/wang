@@ -8,6 +8,6 @@ Windows 源码构建后验证：
 
 ```powershell
 cargo test -p wang-core --test executable_call_plan
-.\target\debug\wang.exe test tests/checked-calls.test.wang --strict
-.\target\debug\wang.exe test tests/checked-calls.test.wang --native --strict
+.\target\debug\wang.exe test tests/CheckedCalls.test.wang --strict
+.\target\debug\wang.exe test tests/CheckedCalls.test.wang --native --strict
 ```

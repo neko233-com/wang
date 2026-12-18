@@ -1,5 +1,5 @@
 // No sockets: import only the protocol helpers and test hard-coded wire goldens.
-import "fixtures/soak-loopback-service.wang" as protocol;
+import "fixtures/SoakLoopbackService.wang" as protocol;
 
 fn encoded_reply(op: int32, sequence: int64, digest: int64) -> string {
     let packet = Bytes.New(8);

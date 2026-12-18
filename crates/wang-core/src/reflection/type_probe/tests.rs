@@ -63,15 +63,15 @@ fn nominal_probe_matches_checked_keys_not_shared_shapes() {
         &[
             (
                 "main.wang".into(),
-                include_str!("../../../../../tests/fixtures/reflect-nominal-probe/main.wang").into(),
+                include_str!("../../../../../tests/fixtures/reflect-nominal-probe/Main.wang").into(),
             ),
             (
-                "bids.wang".into(),
-                include_str!("../../../../../tests/fixtures/reflect-nominal-probe/bids.wang").into(),
+                "Bids.wang".into(),
+                include_str!("../../../../../tests/fixtures/reflect-nominal-probe/Bids.wang").into(),
             ),
             (
-                "asks.wang".into(),
-                include_str!("../../../../../tests/fixtures/reflect-nominal-probe/asks.wang").into(),
+                "Asks.wang".into(),
+                include_str!("../../../../../tests/fixtures/reflect-nominal-probe/Asks.wang").into(),
             ),
         ],
     )

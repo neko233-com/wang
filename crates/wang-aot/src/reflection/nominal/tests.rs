@@ -15,11 +15,11 @@ fn lower(build: &Build) -> Result<(), String> {
 fn native_nominal_accepts_constructed_classes_and_same_value_aliases() {
     let program = build_sources("main.wang", &[
         ("main.wang".into(),
-            include_str!("../../../../../tests/fixtures/native-nominal-probe.wang").into()),
-        ("reflect-nominal-probe/bids.wang".into(),
-            include_str!("../../../../../tests/fixtures/reflect-nominal-probe/bids.wang").into()),
-        ("reflect-nominal-probe/asks.wang".into(),
-            include_str!("../../../../../tests/fixtures/reflect-nominal-probe/asks.wang").into()),
+            include_str!("../../../../../tests/fixtures/NativeNominalProbe.wang").into()),
+        ("reflect-nominal-probe/Bids.wang".into(),
+            include_str!("../../../../../tests/fixtures/reflect-nominal-probe/Bids.wang").into()),
+        ("reflect-nominal-probe/Asks.wang".into(),
+            include_str!("../../../../../tests/fixtures/reflect-nominal-probe/Asks.wang").into()),
     ]).unwrap();
     lower(&Build::from_checked(program, PathBuf::new(), "orders", "0.1.0")).unwrap();
 }

@@ -1,11 +1,11 @@
 error: expected an expression, found `;`
-  --> <case>/input.wang:2:13
+  --> <case>/Input.wang:2:13
   |
 2 |     let x = ;
   |             ^
 
 error: expected `;` after variable declaration; found `}`
-  --> <case>/input.wang:3:1
+  --> <case>/Input.wang:3:1
   |
 3 | }
   | ^

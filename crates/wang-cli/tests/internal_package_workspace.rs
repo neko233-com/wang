@@ -21,11 +21,11 @@ const CLI: &str = env!("CARGO_BIN_EXE_wang");
 const FILES: &[(&str, &str)] = &[
     ("wang.project.toml", include_str!("../../../tests/fixtures/internal-package-workspace/wang.project.toml")),
     ("apps/demo/wang.toml", include_str!("../../../tests/fixtures/internal-package-workspace/apps/demo/wang.toml")),
-    ("apps/demo/src/main.wang", include_str!("../../../tests/fixtures/internal-package-workspace/apps/demo/src/main.wang")),
+    ("apps/demo/src/Main.wang", include_str!("../../../tests/fixtures/internal-package-workspace/apps/demo/src/Main.wang")),
     ("libs/workbench/wang.toml", include_str!("../../../tests/fixtures/internal-package-workspace/libs/workbench/wang.toml")),
-    ("libs/workbench/src/lib.wang", include_str!("../../../tests/fixtures/internal-package-workspace/libs/workbench/src/lib.wang")),
+    ("libs/workbench/src/Lib.wang", include_str!("../../../tests/fixtures/internal-package-workspace/libs/workbench/src/Lib.wang")),
     ("libs/tuning/wang.toml", include_str!("../../../tests/fixtures/internal-package-workspace/libs/tuning/wang.toml")),
-    ("libs/tuning/src/lib.wang", include_str!("../../../tests/fixtures/internal-package-workspace/libs/tuning/src/lib.wang")),
+    ("libs/tuning/src/Lib.wang", include_str!("../../../tests/fixtures/internal-package-workspace/libs/tuning/src/Lib.wang")),
 ];
 
 struct Scratch {
@@ -559,7 +559,7 @@ fn same_checkout_declared_siblings_work_offline_in_stock_check_run_and_native() 
     let denied = only_error(&scratch.cli(".", "check apps/demo --profile restricted --error-format json", 1));
     assert_eq!(denied["code"], "E_MODULE_DENIED");
     assert!(denied["message"].as_str().unwrap().contains("module `tuning`"), "{denied}");
-    assert!(denied["file"].as_str().unwrap().replace('\\', "/").ends_with("/libs/workbench/src/lib.wang"));
+    assert!(denied["file"].as_str().unwrap().replace('\\', "/").ends_with("/libs/workbench/src/Lib.wang"));
 
     // The package is already loaded through workbench and is allowed by the
     // application profile. Neither fact creates an undeclared direct edge.
@@ -633,7 +633,7 @@ fn stock_explicit_workspace_requires_compatible_local_member_versions() {
     fs::write(&tuning, compatible.replace("1.3.0", "2.0.0")).unwrap();
     // A source parse error is intentionally ready, but the graph must
     // refuse the incompatible version before opening dependency sources.
-    let library = fixture.path("libs/tuning/src/lib.wang");
+    let library = fixture.path("libs/tuning/src/Lib.wang");
     let library_original = fs::read(&library).unwrap();
     fs::write(&library, b"invalid @ source").unwrap();
     let deny = only_error(&fixture.cli(".", RUN, 1));

@@ -442,7 +442,7 @@ mod tests {
         }
     }
 
-    const TWO_STAGE_SOURCE: &str = include_str!("../../../../tests/fixtures/two-stage-stock-result-cleanup.wang");
+    const TWO_STAGE_SOURCE: &str = include_str!("../../../../tests/fixtures/TwoStageStockResultCleanup.wang");
 
     fn stock_proof(build: &Build) -> (&CheckedProject, &FnDef, &Body) {
         let project = build.program.as_ref();
@@ -602,7 +602,7 @@ mod tests {
         }
     }
 
-    const FORK_SOURCE: &str = include_str!("../../../../tests/fixtures/forked-stock-result-cleanup.wang");
+    const FORK_SOURCE: &str = include_str!("../../../../tests/fixtures/ForkedStockResultCleanup.wang");
 
     fn reservation_proof(build: &Build) -> (&CheckedProject, &FnDef, &Body) {
         let project = build.program.as_ref();

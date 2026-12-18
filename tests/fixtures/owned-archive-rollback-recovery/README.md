@@ -12,9 +12,9 @@ dependencies, build hooks, or external sources are needed.
 
 | Source | Version | Role |
 | --- | --- | --- |
-| `v1.wang` | 1.0.0 | Installed owner and gated old worker |
-| `rejected.wang` | 2.0.0 | Same hot schema; benign invalid setting in a new global |
-| `recovery.wang` | 3.0.0 | Compatible publication and new worker |
+| `V1.wang` | 1.0.0 | Installed owner and gated old worker |
+| `Rejected.wang` | 2.0.0 | Same hot schema; benign invalid setting in a new global |
+| `Recovery.wang` | 3.0.0 | Compatible publication and new worker |
 
 All watch controls are fixed leaves in a fresh, private
 `r12b-live-<nonce>` directory, initially containing exactly the v1

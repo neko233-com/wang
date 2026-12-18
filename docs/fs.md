@@ -233,8 +233,8 @@ Windows x64 的 [子进程回归](../crates/wang-cli/tests/windows_child_console
 
 ```powershell
 .\target\debug\wang.exe test crates\wang-core\stdlib\tests\Fs.test.wang -j 4
-.\target\debug\wang.exe test tests\native-fs.test.wang -j 1
-.\target\debug\wang.exe test tests\native-fs.test.wang --native -j 1
+.\target\debug\wang.exe test tests\NativeFs.test.wang -j 1
+.\target\debug\wang.exe test tests\NativeFs.test.wang --native -j 1
 ```
 
 ## 多个解释器 VM 的权限生命周期
@@ -254,8 +254,8 @@ Windows x64 的 [子进程回归](../crates/wang-cli/tests/windows_child_console
 `os.args()` 不含可执行文件名。以下 PowerShell 7 示例要求两次都输出 `argv ok`，覆盖带空格的参数和空参数：
 
 ```powershell
-wang run tests/native_args.wang -- 3306 'a b' ''
-wang build tests/native_args.wang --no-plugins -o build/args
+wang run tests/NativeArgs.wang -- 3306 'a b' ''
+wang build tests/NativeArgs.wang --no-plugins -o build/args
 $exe = if ($IsWindows) { './build/args/native_args.exe' } else { './build/args/native_args' }
 & $exe 3306 'a b' ''
 ```

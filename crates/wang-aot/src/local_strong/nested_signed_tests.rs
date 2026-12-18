@@ -2,7 +2,7 @@
 use super::*;
 use crate::tests::in_memory_build;
 
-const FIXTURE: &str = include_str!("../../../../tests/fixtures/range-result-nested-signed-zones.wang");
+const FIXTURE: &str = include_str!("../../../../tests/fixtures/RangeResultNestedSignedZones.wang");
 
 fn plan(build: &Build) -> Option<Box<Plan>> {
     let p = build.program.as_ref();

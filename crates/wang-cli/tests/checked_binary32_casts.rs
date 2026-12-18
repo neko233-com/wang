@@ -50,7 +50,7 @@ fn source_archive_and_actual_default_pe_have_the_same_golden_binary32_cast_bits(
     let expected = b"4607182418800017408\n1585446913\n1593835521\n";
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/checked-binary32-casts.test.wang"),
+        include_str!("../../../tests/CheckedBinary32Casts.test.wang"),
     )
     .unwrap();
 

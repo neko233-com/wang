@@ -8,8 +8,8 @@ const ORDERS: [&str; 2] = [
     r#"import "left.wang" as left; import "right.wang" as right;"#,
     r#"import "right.wang" as right; import "left.wang" as left;"#,
 ];
-const LEFT: &str = include_str!("../../../../../tests/fixtures/reflect-distinct-classes/left.wang");
-const RIGHT: &str = include_str!("../../../../../tests/fixtures/reflect-distinct-classes/right.wang");
+const LEFT: &str = include_str!("../../../../../tests/fixtures/reflect-distinct-classes/Left.wang");
+const RIGHT: &str = include_str!("../../../../../tests/fixtures/reflect-distinct-classes/Right.wang");
 
 #[test]
 fn field_target_literals_reject_before_field_and_annotation_filters() {
@@ -45,9 +45,9 @@ fn field_target_literals_reject_before_field_and_annotation_filters() {
 #[test]
 fn field_target_exact_keys_select_their_own_declarations() {
     let project = build_sources("main.wang", &[
-        ("main.wang".into(), include_str!("../../../../../tests/fixtures/field-metadata.wang").into()),
-        ("reflect-distinct-classes/left.wang".into(), LEFT.into()),
-        ("reflect-distinct-classes/right.wang".into(), RIGHT.into()),
+        ("main.wang".into(), include_str!("../../../../../tests/fixtures/FieldMetadata.wang").into()),
+        ("reflect-distinct-classes/Left.wang".into(), LEFT.into()),
+        ("reflect-distinct-classes/Right.wang".into(), RIGHT.into()),
     ]).unwrap();
     let meta = &project.reflection;
     for target in ["Cell", "type:Cell"] {

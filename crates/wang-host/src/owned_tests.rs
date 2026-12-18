@@ -247,7 +247,7 @@ fn main() -> int64 {
     return points;
 }
 "#;
-    const REJECTED: &str = include_str!("../../../tests/fixtures/owned-archive-rollback-recovery/rejected.wang");
+    const REJECTED: &str = include_str!("../../../tests/fixtures/owned-archive-rollback-recovery/Rejected.wang");
     const RECOVERY: &str = r#"
 hot var points: int64 = 100;
 fn main() -> int64 { return points + 25; }

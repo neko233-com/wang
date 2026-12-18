@@ -1,6 +1,6 @@
 {
   "description": "An out-of-bounds list access fails with a stable runtime diagnostic.",
-  "input": "input.wang",
+  "input": "Input.wang",
   "invocations": [
     {
       "name": "run",

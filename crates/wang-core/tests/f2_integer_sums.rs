@@ -131,11 +131,11 @@ fn signed_optional_and_full_width_error_propagation_run_in_source_vm() {
         &[
             (
                 "main.wang".into(),
-                include_str!("../../../tests/f2-integer-sums.test.wang").into(),
+                include_str!("../../../tests/F2IntegerSums.test.wang").into(),
             ),
             (
-                "fixtures/f2-integer-sums/bridge.wang".into(),
-                include_str!("../../../tests/fixtures/f2-integer-sums/bridge.wang").into(),
+                "fixtures/f2-integer-sums/Bridge.wang".into(),
+                include_str!("../../../tests/fixtures/f2-integer-sums/Bridge.wang").into(),
             ),
         ],
     )

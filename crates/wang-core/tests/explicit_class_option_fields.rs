@@ -4,7 +4,7 @@ use wang_core::{
     driver::build_sources, wanglib, BufferHost, Build, CheckedProject, Diagnostic, Value, Vm,
 };
 
-const SOURCE: &str = include_str!("../../../tests/fixtures/explicit-class-option-storage/main.wang");
+const SOURCE: &str = include_str!("../../../tests/fixtures/explicit-class-option-storage/Main.wang");
 
 fn checked(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources("main.wang", &[("main.wang".into(), source.into())])

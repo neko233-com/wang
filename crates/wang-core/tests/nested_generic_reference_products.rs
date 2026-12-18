@@ -5,17 +5,17 @@ use wang_core::ir::{executable_body, Body, ConstructorPlan, Statement};
 use wang_core::types::IntTy;
 use wang_core::{CheckedProject, Diagnostic, Type};
 
-const MAIN: &str = include_str!("../../../tests/fixtures/nested-generic-reference-products/main.wang");
-const WEST: &str = include_str!("../../../tests/fixtures/nested-generic-reference-products/west.wang");
-const EAST: &str = include_str!("../../../tests/fixtures/nested-generic-reference-products/east.wang");
+const MAIN: &str = include_str!("../../../tests/fixtures/nested-generic-reference-products/Main.wang");
+const WEST: &str = include_str!("../../../tests/fixtures/nested-generic-reference-products/West.wang");
+const EAST: &str = include_str!("../../../tests/fixtures/nested-generic-reference-products/East.wang");
 
 fn check(main: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources(
         "main.wang",
         &[
             ("main.wang".into(), main.into()),
-            ("west.wang".into(), WEST.into()),
-            ("east.wang".into(), EAST.into()),
+            ("West.wang".into(), WEST.into()),
+            ("East.wang".into(), EAST.into()),
         ],
     )
 }
@@ -98,7 +98,7 @@ fn nested_reference_products_keep_qualified_ordered_slots() {
 
 #[test]
 fn nested_reference_products_stay_closed() {
-    let declarations = "import \"west.wang\" as west; import \"east.wang\" as east; \
+    let declarations = "import \"West.wang\" as west; import \"East.wang\" as east; \
         class Outer<A,B> { readonly left:A; readonly right:B; } \
         class Plain { readonly coordinate:int32; }";
     let locals = "let w = new west.Cell { coordinate: 3, occupied: true }; \

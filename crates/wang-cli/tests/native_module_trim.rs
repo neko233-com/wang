@@ -21,10 +21,10 @@ use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HAN
     FILE_ATTRIBUTE_REPARSE_POINT};
 
 const MANIFEST: &str = include_str!("../../../tests/fixtures/d06-native-trim/wang.toml");
-const EMPTY: &str = include_str!("../../../tests/fixtures/d06-native-trim/empty.wang");
-const TERRAIN: &str = include_str!("../../../tests/fixtures/d06-native-trim/terrain.wang");
-const OPTIONAL: &str = include_str!("../../../tests/fixtures/d06-native-trim/optional.wang");
-const REQUIRED_JSON: &str = include_str!("../../../tests/fixtures/d06-native-trim/required-json.wang");
+const EMPTY: &str = include_str!("../../../tests/fixtures/d06-native-trim/Empty.wang");
+const TERRAIN: &str = include_str!("../../../tests/fixtures/d06-native-trim/Terrain.wang");
+const OPTIONAL: &str = include_str!("../../../tests/fixtures/d06-native-trim/Optional.wang");
+const REQUIRED_JSON: &str = include_str!("../../../tests/fixtures/d06-native-trim/RequiredJson.wang");
 const OPTIONAL_IMPORT: &str = "import \"optional.wang\" as optional;\n";
 const MARKER: &[u8] = b"d06: optional clock initialized 7aa2";
 const PRODUCT: [&str; 3] = ["trim-terrain.obj", "trim-terrain.exe", "wang.pack.json"];

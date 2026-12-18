@@ -1,5 +1,5 @@
-import "west.wang" as west;
-import "east.wang" as east;
+import "West.wang" as west;
+import "East.wang" as east;
 
 fn trace_coordinate(label: int32, coordinate: int8) -> int8 {
     Io.Println(label);

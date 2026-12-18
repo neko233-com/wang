@@ -13,9 +13,9 @@ use wang_embed::{
     WANG_EMBED_ABI_VERSION,
 };
 
-const CLIENT: &str = include_str!("../../../tests/fixtures/d07-client/main.wang");
-const LOGIC_A: &str = include_str!("../../../tests/fixtures/d07-client/logic-a.wang");
-const LOGIC_B: &str = include_str!("../../../tests/fixtures/d07-client/logic-b.wang");
+const CLIENT: &str = include_str!("../../../tests/fixtures/d07-client/Main.wang");
+const LOGIC_A: &str = include_str!("../../../tests/fixtures/d07-client/LogicA.wang");
+const LOGIC_B: &str = include_str!("../../../tests/fixtures/d07-client/LogicB.wang");
 const SOURCE_LIMIT: usize = 4 * 1024;
 const ARCHIVE_LIMIT: usize = 64 * 1024;
 const TOTAL_ARTIFACT_LIMIT: usize = 8 * 1024 * 1024;

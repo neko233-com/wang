@@ -28,9 +28,9 @@ fn run(image: impl AsRef<Path>, cwd: &Path, args: &[&str]) -> Output {
 #[test]
 fn thread_yield_completes_in_vm_and_cold_win64_root_and_worker() {
     let fixtures = [
-        ("thread-yield-root", include_str!("../../../tests/fixtures/thread-yield-root.wang"),
+        ("thread-yield-root", include_str!("../../../tests/fixtures/ThreadYieldRoot.wang"),
             &b"before-yield\nafter-yield\n"[..]),
-        ("thread-yield-worker", include_str!("../../../tests/fixtures/thread-yield-worker.wang"),
+        ("thread-yield-worker", include_str!("../../../tests/fixtures/ThreadYieldWorker.wang"),
             &b"worker-yield: 17 true\n"[..]),
     ];
     let cli = env!("CARGO_BIN_EXE_wang");

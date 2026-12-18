@@ -83,7 +83,7 @@ fn assert_default_pe(scratch: &Scratch, source: &Path, expected: &[u8]) {
 fn default_cranelift_pe_observes_the_same_scalar_sequence_equality_as_vm() {
     let scratch = Scratch::new();
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/scalar-sequence-equality.test.wang");
+        .join("../../tests/ScalarSequenceEquality.test.wang");
     assert_default_pe(&scratch, &source, b"scalar sequence equality matched\n");
 }
 
@@ -91,7 +91,7 @@ fn default_cranelift_pe_observes_the_same_scalar_sequence_equality_as_vm() {
 fn default_cranelift_pe_observes_the_same_nested_sequence_equality_as_vm() {
     let scratch = Scratch::new();
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/nested-sequence-equality.test.wang");
+        .join("../../tests/NestedSequenceEquality.test.wang");
     assert_default_pe(&scratch, &source, b"nested sequence equality matched\n");
 }
 

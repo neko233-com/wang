@@ -1,6 +1,6 @@
 {
   "description": "The checker accepts a class, a function and a call; the interpreter then runs it.",
-  "input": "input.wang",
+  "input": "Input.wang",
   "invocations": [
     {
       "name": "check",

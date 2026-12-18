@@ -91,7 +91,7 @@ cv.broadcast()                      // void
 ```
 
 `wait` MUST 原子地释放传入的互斥锁并在唤醒/超时后重新取得；返回 `true` 表示被
-信号唤醒，`false` 表示超时。调用方须先持有锁。`signal` 只通知一个已登记的等待者，`broadcast` 通知当前全部等待者。没有等待者时不积累信号。调用方仍应在锁内循环检查业务条件。回归：`tests/sync-notify.test.wang`，另覆盖 AtomicI64 跨符号边界时的 64 位返回值。
+信号唤醒，`false` 表示超时。调用方须先持有锁。`signal` 只通知一个已登记的等待者，`broadcast` 通知当前全部等待者。没有等待者时不积累信号。调用方仍应在锁内循环检查业务条件。回归：`tests/SyncNotify.test.wang`，另覆盖 AtomicI64 跨符号边界时的 64 位返回值。
 
 ### 2.5 `Once`
 
@@ -116,7 +116,7 @@ wg.wait(timeout_ms)   // bool：true 计数归零，false 超时
 
 同一轮可以有多个等待者。工作者先写入受支持的共享存储（例如原子槽），
 再调用 `done()`；等待者在 `wait` 成功后再读取。不要借此在线程间直接传递
-可变对象。示例见 [等待组的两个观察者](../tests/wait-group-zero.test.wang)。
+可变对象。示例见 [等待组的两个观察者](../tests/WaitGroupZero.test.wang)。
 
 ### 2.7 `Barrier`
 

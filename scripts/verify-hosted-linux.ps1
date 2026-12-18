@@ -163,7 +163,7 @@ try {
     foreach ($key in $src.Keys) {
         Set-Content -LiteralPath (Join-Path $dir "$key.wang") -Value $src[$key] -Encoding utf8NoBOM
     }
-    foreach ($file in 'examples/Hello.wang', 'examples/ArgsSmoke.wang', 'tests/hosted-posix.test.wang', 'tests/sync-notify.test.wang', 'tests/native-network.test.wang', 'tests/native-log.test.wang') {
+    foreach ($file in 'examples/Hello.wang', 'examples/ArgsSmoke.wang', 'tests/HostedPosix.test.wang', 'tests/SyncNotify.test.wang', 'tests/NativeNetwork.test.wang', 'tests/NativeLog.test.wang') {
         Copy-Item -LiteralPath $file -Destination $dir
     }
     Kiri cp "$dir/." "${id}:/tmp/probes"

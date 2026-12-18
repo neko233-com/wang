@@ -50,7 +50,7 @@ fn checked_nontrapping_float_has_source_archive_and_standalone_win64_pe_parity()
     const EXPECTED: &[u8] = b"2139095040\n2143289344\n9221120237041090560\n9223372036854775808\n4286578688\n9221120237041090560\n";
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/checked-nopanic-float-divrem.test.wang"),
+        include_str!("../../../tests/CheckedNopanicFloatDivrem.test.wang"),
     )
     .unwrap();
 

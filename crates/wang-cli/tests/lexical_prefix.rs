@@ -57,7 +57,7 @@ fn function<'a>(retention: &'a Value, suffix: &str) -> &'a Value {
 fn native_removes_false_roots_without_losing_live_operands_or_cleanup() {
     let scratch = Scratch::new();
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/checked-lexical-prefix.test.wang");
+        .join("../../tests/CheckedLexicalPrefix.test.wang");
     let expected = b"live initializer\nreturn\nscope\nlive return operand\n73\n19\n20\n119\nend\n";
     let vm = wang().arg("run").arg(&source).output().unwrap();
     assert!(vm.status.success(), "{}", String::from_utf8_lossy(&vm.stderr));

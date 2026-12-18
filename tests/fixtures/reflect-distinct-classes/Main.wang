@@ -1,5 +1,5 @@
-import "left.wang" as left;
-import "right.wang" as right;
+import "Left.wang" as left;
+import "Right.wang" as right;
 
 class Summary {
     count: int32;

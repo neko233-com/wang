@@ -1,7 +1,7 @@
 [package]
 name = "png-legacy-restricted"
 version = "0.1.0"
-entry = "main.wang"
+entry = "Main.wang"
 
 [modules]
 allow = ["png", "binary", "checksum", "Simd", "Bytes", "List", "Panic", "Assert"]

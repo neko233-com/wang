@@ -4,7 +4,7 @@ This is a proposed single-process workload for the service-soak row in [PLAN.md]
 
 ## Protocol
 
-The service [fixture](../tests/fixtures/soak-loopback-service.wang) binds only `127.0.0.1:0`, then prints `READY 127.0.0.1:<assigned-port>`. It accepts serial loopback connections. Each is used for exactly one request frame of eight bytes and at most one eight-byte response, then closed. Extra pipelined bytes are not consumed as another frame. Clients must not use pipelining. A short EOF, wrong marker, unknown opcode, wrong sequence or nonzero STOP payload closes that connection without response or state advancement.
+The service [fixture](../tests/fixtures/SoakLoopbackService.wang) binds only `127.0.0.1:0`, then prints `READY 127.0.0.1:<assigned-port>`. It accepts serial loopback connections. Each is used for exactly one request frame of eight bytes and at most one eight-byte response, then closed. Extra pipelined bytes are not consumed as another frame. Clients must not use pipelining. A short EOF, wrong marker, unknown opcode, wrong sequence or nonzero STOP payload closes that connection without response or state advancement.
 
 Byte offsets are zero-based. All fields are binary, not text:
 
@@ -28,7 +28,7 @@ Example offline transcript (hex, excluding TCP framing):
 | `0101000000805731` | `81010000009f0231` |
 | `0202000000005731` | `82020000009f0231` |
 
-After those STEP/STOP frames, the expected last line is `STOP 2 671`. [The offline Wang test](../tests/soak-loopback-protocol.test.wang) exercises helper functions, exact wire goldens, and malformed input without opening a socket. Prior production evidence covers the [checked TCP send window](../openspec/changes/send-checked-tcp-windows/validation.md) and [direct local Arena frame](../openspec/changes/check-ended-direct-arena-frames/verification.md), not their combination in this fixture.
+After those STEP/STOP frames, the expected last line is `STOP 2 671`. [The offline Wang test](../tests/SoakLoopbackProtocol.test.wang) exercises helper functions, exact wire goldens, and malformed input without opening a socket. Prior production evidence covers the [checked TCP send window](../openspec/changes/send-checked-tcp-windows/validation.md) and [direct local Arena frame](../openspec/changes/check-ended-direct-arena-frames/verification.md), not their combination in this fixture.
 
 ## Planned proof, not performed
 

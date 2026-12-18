@@ -51,7 +51,7 @@ fn real_source_archive_and_default_pe_round_before_binary64_widening() {
         b"4715268809856909312\n0\n9223372036854775808\n9218868437227405312\n";
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/checked-binary32-operations.test.wang"),
+        include_str!("../../../tests/CheckedBinary32Operations.test.wang"),
     )
     .unwrap();
 

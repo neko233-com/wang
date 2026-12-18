@@ -94,15 +94,15 @@ fn distinct_classes() -> [(String, String); 3] {
     [
         (
             "main.wang",
-            include_str!("../../../tests/fixtures/reflect-distinct-classes/main.wang"),
+            include_str!("../../../tests/fixtures/reflect-distinct-classes/Main.wang"),
         ),
         (
-            "left.wang",
-            include_str!("../../../tests/fixtures/reflect-distinct-classes/left.wang"),
+            "Left.wang",
+            include_str!("../../../tests/fixtures/reflect-distinct-classes/Left.wang"),
         ),
         (
-            "right.wang",
-            include_str!("../../../tests/fixtures/reflect-distinct-classes/right.wang"),
+            "Right.wang",
+            include_str!("../../../tests/fixtures/reflect-distinct-classes/Right.wang"),
         ),
     ]
     .map(|(name, source)| (name.into(), source.into()))

@@ -2,7 +2,7 @@
 use super::*;
 use crate::tests::in_memory_build;
 
-const SOURCE: &str = include_str!("../../../../tests/fixtures/range-result-unsigned-zones.wang");
+const SOURCE: &str = include_str!("../../../../tests/fixtures/RangeResultUnsignedZones.wang");
 const CASES: [(&str, UIntTy); 2] = [("collect_u32", UIntTy::U32), ("collect_u64", UIntTy::U64)];
 
 fn checked(build: &Build, name: &str) -> bool {

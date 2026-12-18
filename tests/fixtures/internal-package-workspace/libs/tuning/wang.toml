@@ -1,6 +1,6 @@
 [package]
 name = "tuning"
-entry = "src/lib.wang"
+entry = "src/Lib.wang"
 
 [modules.profiles.offline]
 allow = []

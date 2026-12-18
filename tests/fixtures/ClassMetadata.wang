@@ -1,5 +1,5 @@
-import "reflect-distinct-classes/left.wang" as left;
-import "reflect-distinct-classes/right.wang" as right;
+import "reflect-distinct-classes/Left.wang" as left;
+import "reflect-distinct-classes/Right.wang" as right;
 
 @entity("total", "units")
 @entity("ignored")

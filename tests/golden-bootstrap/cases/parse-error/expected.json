@@ -1,6 +1,6 @@
 {
   "description": "A malformed declaration produces stable parser diagnostics.",
-  "input": "input.wang",
+  "input": "Input.wang",
   "invocations": [
     {
       "name": "check",

@@ -19,4 +19,4 @@ fn wrapped() -> int32 {
 
 通过后 VM 和 Cranelift 使用同一个已检查的标量返回值。原始源码、依赖和裁剪规则继续保留；调用、返回、任务取消和热重载检查点的协议不变。源码归档重新检查并计算，不携带可信缓存。普通 `@Pure` 调用仍可使用[可选折叠和回退](bounded-constant-calls.md)。
 
-Windows 定向验证：`cargo test --locked --offline -p wang-core --test required_const_eval --test constant_call`，`wang test tests/p1-required-const-eval.test.wang --strict` 及同用例的 `--native --strict`。
+Windows 定向验证：`cargo test --locked --offline -p wang-core --test required_const_eval --test constant_call`，`wang test tests/P1RequiredConstEval.test.wang --strict` 及同用例的 `--native --strict`。

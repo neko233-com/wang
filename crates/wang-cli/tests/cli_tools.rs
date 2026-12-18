@@ -101,7 +101,7 @@ fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
 fn nested_arguments_and_aliases_match_across_artifacts() {
     let project = AppScratch(scratch("call-arguments"));
     let dir = &project.0;
-    std::fs::write(dir.join("main.wang"), include_str!("../../../tests/call-arguments.test.wang")).unwrap();
+    std::fs::write(dir.join("main.wang"), include_str!("../../../tests/CallArguments.test.wang")).unwrap();
     compare_vm_archive_native(dir, b"a long source string outside inline storage|1|2|3\n");
 }
 
@@ -109,7 +109,7 @@ fn nested_arguments_and_aliases_match_across_artifacts() {
 fn match_expressions_retain_lazy_calls_in_all_artifacts() {
     let project = AppScratch(scratch("match_patterns"));
     let dir = &project.0;
-    std::fs::write(dir.join("main.wang"), include_str!("../../../tests/match-expressions.test.wang")).unwrap();
+    std::fs::write(dir.join("main.wang"), include_str!("../../../tests/MatchExpressions.test.wang")).unwrap();
     let doc = compare_vm_archive_native(dir, b"SGB\n");
     module_decision(&doc["retention"], "main.wang", false);
 }
@@ -605,7 +605,7 @@ impl App<'_> {
 fn json_root_writes_match_across_backends() {
     let project = AppScratch(scratch("json-root"));
     let dir = &project.0;
-    std::fs::copy(repo_root().join("tests/json_paths.test.wang"), dir.join("paths.wang")).unwrap();
+    std::fs::copy(repo_root().join("tests/JsonPaths.test.wang"), dir.join("paths.wang")).unwrap();
     std::fs::write(dir.join("probe.wang"), r#"
 import "paths.wang" as paths;
 

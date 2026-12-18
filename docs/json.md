@@ -49,17 +49,17 @@ fn main() {
 - 路径遵循读取规则：用 `items[2].id` 表示数组元素字段；末段的裸数字也可表示下标，非末段的裸数字是对象键。含点号的字面键用 `Json.Put`，不能用 Set 代替。
 - 单次 Set 最多 128 个有效段，最多新增 1,048,576 个数组槽（包含填充项，跨层累计）。超过限制分别报 `json set path too deep` 或 `json set array growth limit exceeded`，原树不变。限制不是整个文档的内存上限。
 - `Json.Keys` 对普通对象按键排序，对数组返回十进制下标字符串，对标量返回空数组。`Json.Len` 计算字符串的 Unicode 标量数，不是 UTF-8 字节数。普通 JSON 的紧凑输出和缩进输出均按键排序，独立 `Json.Order` 仍要求插入序。
-- 复制子树的成本与内容大小相关。测试入口：[Wang 路径用例](../tests/json_paths.test.wang)、[子进程用例](../crates/wang-cli/tests/cli_tools.rs) 的 `json_root_writes_match_across_backends`。解释器、native 和归档均待集中验收，不能据此推断浮点格式或所有数值转换已一致。
+- 复制子树的成本与内容大小相关。测试入口：[Wang 路径用例](../tests/JsonPaths.test.wang)、[子进程用例](../crates/wang-cli/tests/cli_tools.rs) 的 `json_root_writes_match_across_backends`。解释器、native 和归档均待集中验收，不能据此推断浮点格式或所有数值转换已一致。
 
 ### 普通 JSON 的数组下标
 
 `Json.Get`、`Json.Has`、`Json.Set` 和 `Json.Remove` 及其方法形式只在方括号内裁去下标两端的 Unicode White_Space。比如 Wang 字符串 `"players[\u{3000}+01\u{00A0}].id"` 与 `"players[1].id"` 指向同一字段。下标可有一个 ASCII 加号和前导零，数字之间不能插入空白。补位和删除仍按数组位置处理；要区分显式 null 与缺失字段，用 `Has`，不能只看 `Get`。
 
-路径外层和裸键不裁边。`Json.Put` 和 `Json.Order` 仍按字面键处理。U+FEFF、U+200B 和 NUL 都不是此处的空白。无效下标片段按原有规则跳过，并不保证整条路径失败；不要用它校验外部输入。旧原生程序如果依赖非 ASCII 空白使有效数字被跳过，请改用明确路径并重新构建。见[定向存档样例](../tests/fixtures/json-path-spaces.wang)。
+路径外层和裸键不裁边。`Json.Put` 和 `Json.Order` 仍按字面键处理。U+FEFF、U+200B 和 NUL 都不是此处的空白。无效下标片段按原有规则跳过，并不保证整条路径失败；不要用它校验外部输入。旧原生程序如果依赖非 ASCII 空白使有效数字被跳过，请改用明确路径并重新构建。见[定向存档样例](../tests/fixtures/JsonPathSpaces.wang)。
 
 ## 普通 JSON 的回归边界
 
-`tests/json_paths.test.wang` 验证代理对和 BMP 转义、重复键末值、显式 null、下标删除、数组压缩及缩进输出。畸形转义、孤立代理项、过深嵌套、残缺数字和输入尾随其他值需另测失败路径。不能据此推断全部数值范围和深拷贝语义一致。独立的 Wang 子集编译器使用自己生成的 C11 运行时，见[自举 JSON](selfhost-compiler.md#json队列数学与编码)。
+`tests/JsonPaths.test.wang` 验证代理对和 BMP 转义、重复键末值、显式 null、下标删除、数组压缩及缩进输出。畸形转义、孤立代理项、过深嵌套、残缺数字和输入尾随其他值需另测失败路径。不能据此推断全部数值范围和深拷贝语义一致。独立的 Wang 子集编译器使用自己生成的 C11 运行时，见[自举 JSON](selfhost-compiler.md#json队列数学与编码)。
 
 ## 保序调用面
 
@@ -77,4 +77,4 @@ fn main() {
 
 ## 嵌套资源清单
 
-在解释器与 Windows x64 Cranelift 中，用 `Json.Has(doc, "packages.demo")` 判断条目，含 null 的键仍存在。`Json.Remove(doc, "packages.demo")` 原位删除，缺失中间键不改变原值。数组下标用 `[n]`；末段下标越界、父类型不正确或删除根值会报错。路径不转义点号，不能把含点的包名当成单个路径段。此项不改变对象键排序。复验：`wang test tests/player-math.test.wang` 和同命令加 `--native`。
+在解释器与 Windows x64 Cranelift 中，用 `Json.Has(doc, "packages.demo")` 判断条目，含 null 的键仍存在。`Json.Remove(doc, "packages.demo")` 原位删除，缺失中间键不改变原值。数组下标用 `[n]`；末段下标越界、父类型不正确或删除根值会报错。路径不转义点号，不能把含点的包名当成单个路径段。此项不改变对象键排序。复验：`wang test tests/PlayerMath.test.wang` 和同命令加 `--native`。

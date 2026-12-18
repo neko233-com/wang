@@ -10,10 +10,10 @@ use std::{
 };
 use wang_core::{driver::build_sources, wanglib, Build};
 
-const MAIN: &str = include_str!("../../../tests/fixtures/d07-client/main.wang");
+const MAIN: &str = include_str!("../../../tests/fixtures/d07-client/Main.wang");
 const LOGIC: [(&str, &str); 3] = [
-    ("app_a.wanglib", include_str!("../../../tests/fixtures/d07-client/logic-a.wang")),
-    ("app_b.wanglib", include_str!("../../../tests/fixtures/d07-client/logic-b.wang")),
+    ("app_a.wanglib", include_str!("../../../tests/fixtures/d07-client/LogicA.wang")),
+    ("app_b.wanglib", include_str!("../../../tests/fixtures/d07-client/LogicB.wang")),
     ("app_rejected.wanglib", include_str!("fixtures/OrdinaryAppRollbackLogic.wang")),
 ];
 const SOURCE_LIMIT: usize = 1024;

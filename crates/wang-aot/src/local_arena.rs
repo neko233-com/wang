@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn immutable_local_arena_copies_lower_without_admitting_other_handle_paths() {
-        lower(include_str!("../../../tests/fixtures/arena-local-strong-copy.wang")).unwrap();
+        lower(include_str!("../../../tests/fixtures/ArenaLocalStrongCopy.wang")).unwrap();
 
         let prefix = "fn main() { let frame = Arena.Begin();";
         for tail in [

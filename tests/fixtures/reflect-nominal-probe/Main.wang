@@ -1,5 +1,5 @@
-import "bids.wang" as bids;
-import "asks.wang" as asks;
+import "Bids.wang" as bids;
+import "Asks.wang" as asks;
 
 class Quote {
     units: int32;

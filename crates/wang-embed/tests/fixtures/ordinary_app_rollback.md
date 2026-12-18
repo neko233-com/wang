@@ -24,7 +24,7 @@ DLL. Do not relabel it as this App check or skip the App assertions.
    "WANG_D07_APP_SOURCE" and "WANG_D07_APP_TREE" must be the approved lowercase
    Git commit/tree IDs, and "WANG_D07_APP_INPUT_SHA256" the four independently
    measured uppercase SHA-256 values joined with colons, in order:
-   "tests/fixtures/d07-client/main.wang", "logic-a.wang", "logic-b.wang",
+   "tests/fixtures/d07-client/Main.wang", "LogicA.wang", "LogicB.wang",
    and "crates/wang-embed/tests/fixtures/OrdinaryAppRollbackLogic.wang".
    Compare the raw bytes to the exact fixture source at the frozen tree
    including its approved checkout newline form; never normalize to fit.

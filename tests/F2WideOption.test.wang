@@ -1,4 +1,4 @@
-import "fixtures/f2-wide-option/bridge.wang" as bridge;
+import "fixtures/f2-wide-option/Bridge.wang" as bridge;
 
 var producer_calls: int32 = 0;
 

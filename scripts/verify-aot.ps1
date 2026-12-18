@@ -36,26 +36,26 @@ $scoped = @{
         stderr = @()
     }
     'scoped-index' = @{
-        file = 'tests/index-task-traps.test.wang'
+        file = 'tests/IndexTaskTraps.test.wang'
         stdout = 'parent completed'
         stderr = @('wang: task panic: array index out of bounds') * 4 +
             'wang: task panic: byte[] index out of bounds','wang: task panic: memview index out of bounds'
     }
     'scoped-numeric' = @{
-        file = 'tests/numeric-task-traps.test.wang'
+        file = 'tests/NumericTaskTraps.test.wang'
         stdout = 'parent completed'
         stderr = 'wang: task panic: division by zero','wang: task panic: division by zero','wang: task panic: cannot compare NaN'
     }
 }
 $sampleSourcePaths = @{
-    'typed-operators.test' = 'tests/typed-operators.test.wang'
-    'float-remainder.test' = 'tests/float-remainder.test.wang'
+    'typed-operators.test' = 'tests/TypedOperators.test.wang'
+    'float-remainder.test' = 'tests/FloatRemainder.test.wang'
     'async' = 'examples/Async.wang'
     'particle_replay' = 'examples/ParticleReplay.wang'
-    'integer-boundaries.test' = 'tests/integer-boundaries.test.wang'
-    'call-arguments.test' = 'tests/call-arguments.test.wang'
-    'nested-field.test' = 'tests/nested-field.test.wang'
-    'match-expressions.test' = 'tests/match-expressions.test.wang'
+    'integer-boundaries.test' = 'tests/IntegerBoundaries.test.wang'
+    'call-arguments.test' = 'tests/CallArguments.test.wang'
+    'nested-field.test' = 'tests/NestedField.test.wang'
+    'match-expressions.test' = 'tests/MatchExpressions.test.wang'
     'hello' = 'examples/Hello.wang'
     'soa' = 'examples/Soa.wang'
     'value_layout' = 'examples/ValueLayout.wang'

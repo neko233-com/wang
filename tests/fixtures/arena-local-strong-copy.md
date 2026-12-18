@@ -1,6 +1,6 @@
 # Ordinary immutable Arena copies on Win64 (prospective gate)
 
-Pin the exact tiny `arena-local-strong-copy.wang` and the ordinary Win64
+Pin the exact tiny `ArenaLocalStrongCopy.wang` and the ordinary Win64
 Types source set from one candidate. Use the source-marked Types-only
 production build, with the existing strong `wang_ownership` export and
 unchanged FS, Sync and Log roles. No C runtime change is expected outside

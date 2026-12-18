@@ -6,15 +6,15 @@ use wang_core::ir::{executable_body, Body, ConstructorPlan, Statement};
 use wang_core::types::IntTy;
 use wang_core::{CheckedProject, Diagnostic, Type};
 
-const MAIN: &str = include_str!("../../../tests/fixtures/annotated-readonly-generic-locals/main.wang");
-const WEST: &str = include_str!("../../../tests/fixtures/annotated-readonly-generic-locals/west.wang");
-const EAST: &str = include_str!("../../../tests/fixtures/annotated-readonly-generic-locals/east.wang");
+const MAIN: &str = include_str!("../../../tests/fixtures/annotated-readonly-generic-locals/Main.wang");
+const WEST: &str = include_str!("../../../tests/fixtures/annotated-readonly-generic-locals/West.wang");
+const EAST: &str = include_str!("../../../tests/fixtures/annotated-readonly-generic-locals/East.wang");
 
 fn check(main: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources("main.wang", &[
         ("main.wang".into(), main.into()),
-        ("west.wang".into(), WEST.into()),
-        ("east.wang".into(), EAST.into()),
+        ("West.wang".into(), WEST.into()),
+        ("East.wang".into(), EAST.into()),
     ])
 }
 
@@ -69,7 +69,7 @@ fn readonly_generic_local_annotations_preserve_existing_checked_identity() {
 
 #[test]
 fn readonly_generic_local_annotations_do_not_infer_types_or_enable_escape() {
-    let declarations = "import \"west.wang\" as west; import \"east.wang\" as east; \
+    let declarations = "import \"West.wang\" as west; import \"East.wang\" as east; \
         class Pair<A,B> { readonly a:A; readonly b:B; }";
     let bindings = "let west_coordinate:int8 = 7; let east_coordinate:int8 = 8; \
         let w = new west.Cell { coordinate:west_coordinate, occupied:true }; \

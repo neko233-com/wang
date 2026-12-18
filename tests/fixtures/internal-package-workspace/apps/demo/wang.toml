@@ -1,6 +1,6 @@
 [package]
 name = "demo"
-entry = "src/main.wang"
+entry = "src/Main.wang"
 
 [dependencies]
 workbench = { path = "../../libs/workbench" }

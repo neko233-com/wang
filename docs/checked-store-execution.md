@@ -12,6 +12,6 @@ Windows 验证：
 
 ```powershell
 cargo test -p wang-core --test executable_store_plan
-.\target\debug\wang.exe test tests/checked-stores.test.wang --strict
-.\target\debug\wang.exe test tests/checked-stores.test.wang --native --strict
+.\target\debug\wang.exe test tests/CheckedStores.test.wang --strict
+.\target\debug\wang.exe test tests/CheckedStores.test.wang --native --strict
 ```

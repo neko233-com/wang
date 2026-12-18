@@ -254,7 +254,7 @@ fn main() {
 
 参数、字段、容器读取、跨函数返回和不同值合流后的动态来源无法提供这个证明，即使运行时碰巧同类，也会在生成原生对象前报 `E_NATIVE_ANY_CLASS: cannot cast ...`。将类或接口引用保留为静态类型；需要一般动态分派前的下转检查时显式使用 VM。这不改变静态接口调用、VM 的动态检查或 `any as string` 的限制。
 
-**原生类和接口探测**：`Reflect.IsType(a, "Player")` 只接受同一函数内已证明的普通非泛型类构造值（含已解析的 `Reflect.New` 和同一内部值的直接别名），且第二项必须是唯一类名或接口名的字符串字面量。匹配依据是类身份或声明的接口，不是同名或同形；即使已知不匹配，也会计算第一项一次。探测不授予下转权限。控制流或断言可能使后续读取变成新的块参数；同名局部不能替代来源证明。动态选择器、未知名、内置标签及无法证明来源的普通值不在这条原生路径内（`E_NATIVE_IS_TYPE`）；需要这些用法请显式使用 VM。参见[同名订单类示例](../tests/fixtures/native-nominal-probe.wang)。
+**原生类和接口探测**：`Reflect.IsType(a, "Player")` 只接受同一函数内已证明的普通非泛型类构造值（含已解析的 `Reflect.New` 和同一内部值的直接别名），且第二项必须是唯一类名或接口名的字符串字面量。匹配依据是类身份或声明的接口，不是同名或同形；即使已知不匹配，也会计算第一项一次。探测不授予下转权限。控制流或断言可能使后续读取变成新的块参数；同名局部不能替代来源证明。动态选择器、未知名、内置标签及无法证明来源的普通值不在这条原生路径内（`E_NATIVE_IS_TYPE`）；需要这些用法请显式使用 VM。参见[同名订单类示例](../tests/fixtures/NativeNominalProbe.wang)。
 
 以下是语言和 VM 语义示例，不是原生动态类型支持清单。
 
@@ -605,7 +605,7 @@ pub var shared: int = 0;     // 跨模块可见
 2. 互相导入的模块组成一组，组外依赖先于本组初始化。多个组都可执行时，先执行包含最晚首次遍历到的模块的组；组内模块按首次遍历的逆序。同一模块内仍按全局声明顺序。
 3. 在执行显式初始化式前先装入可用默认值。原生裁剪仅移除对应的初始化式，不重排保留的模块。
 
-`byte[]`（`bytes`）全局的默认值是有效的空缓冲区。即使稍后会显式赋值，较早取得的视图也仍指向原来的空缓冲区。空缓冲区没有第一个元素；`Bytes.TryGetOption` 返回 `None`，而不是 `Some(0)`。这不表示 `memview` 自身可以省略初始化。见[批次查询示例](../tests/f2-global-buffer-query.test.wang)。
+`byte[]`（`bytes`）全局的默认值是有效的空缓冲区。即使稍后会显式赋值，较早取得的视图也仍指向原来的空缓冲区。空缓冲区没有第一个元素；`Bytes.TryGetOption` 返回 `None`，而不是 `Some(0)`。这不表示 `memview` 自身可以省略初始化。见[批次查询示例](../tests/F2GlobalBufferQuery.test.wang)。
 
 菱形导入中的依赖现在总是先于两个导入者初始化。如果之前先读到共享依赖标量的默认值 `0`，现在会读到其初始化值（例如 `7`）。源码归档采用同一规则。
 
@@ -1011,9 +1011,9 @@ fn main(args: [string]) {
 
 目标可以使用名称或检查器完整键，未限定时按类型、函数（含方法）、全局变量查找；`type:`、`fn:`、`global:` 限定种类，例如 `fn:Account.describe`。重复同名注解按声明顺序列出，取参数时只查第一个。`"value"` 优先使用同名参数，否则取首个位置参数；`"+001"` 与 `"1"` 都表示第二个位置参数。字段与注解列表可以独立修改，后续查询不受影响。示例：[reflection_schema.wang](../examples/ReflectionSchema.wang)。
 
-`Reflect.Kind`、`Reflect.Annotations`、`Reflect.Has`、`Reflect.Get` 先确定声明，再看注解。两个模块都声明了 `Cell` 时，`"Cell"` 和 `"type:Cell"` 都有歧义；即使只有一个类带目标注解，也不会选它或改查同名函数。字面量在首参报 `E_REFLECT_AMBIGUOUS_TYPE`，计算得到的名称在各实参依次求值一次后判定。请使用名称唯一的类；要查同名函数或全局变量时，仍可显式写 `fn:Cell` 或 `global:Cell`。参见[声明元数据示例](../tests/fixtures/class-metadata.wang)。
+`Reflect.Kind`、`Reflect.Annotations`、`Reflect.Has`、`Reflect.Get` 先确定声明，再看注解。两个模块都声明了 `Cell` 时，`"Cell"` 和 `"type:Cell"` 都有歧义；即使只有一个类带目标注解，也不会选它或改查同名函数。字面量在首参报 `E_REFLECT_AMBIGUOUS_TYPE`，计算得到的名称在各实参依次求值一次后判定。请使用名称唯一的类；要查同名函数或全局变量时，仍可显式写 `fn:Cell` 或 `global:Cell`。参见[声明元数据示例](../tests/fixtures/ClassMetadata.wang)。
 
-字段查询 `Reflect.Fields`、`Reflect.FieldType`、`Reflect.FieldAnnotations`、`Reflect.FieldGet` 先确定类，再查字段。两个模块若各有一个 `Cell`，`"Cell"` 和 `"type:Cell"` 都有歧义；即使只有一个类含有该字段，也不能按导入顺序选一个。字面量在首参报 `E_REFLECT_AMBIGUOUS_TYPE`，动态名在实参按顺序求值后报错。未知目标仍返回空数组或空串。请改用名称唯一的类，例如[字段元数据示例](../tests/fixtures/field-metadata.wang)中的 `Summary`。检查器完整键只在本次检查图内有效，不应存档。`FieldType` 结果用于显示，不是类型身份。
+字段查询 `Reflect.Fields`、`Reflect.FieldType`、`Reflect.FieldAnnotations`、`Reflect.FieldGet` 先确定类，再查字段。两个模块若各有一个 `Cell`，`"Cell"` 和 `"type:Cell"` 都有歧义；即使只有一个类含有该字段，也不能按导入顺序选一个。字面量在首参报 `E_REFLECT_AMBIGUOUS_TYPE`，动态名在实参按顺序求值后报错。未知目标仍返回空数组或空串。请改用名称唯一的类，例如[字段元数据示例](../tests/fixtures/FieldMetadata.wang)中的 `Summary`。检查器完整键只在本次检查图内有效，不应存档。`FieldType` 结果用于显示，不是类型身份。
 
 反射目标名约定：类型用类型名（如 `"Player"`）；方法用 `"Class.method"`（如 `"Player.heal"`）。
 
@@ -1268,7 +1268,7 @@ error: `await` is only allowed inside an `async fn`
 |---|---|---|
 | 语法解析 / 类型检查 / 解释执行 | `[implemented]` | `examples/Hello.wang`、`examples/Tour.wang` 实机通过 |
 | class + 字段 + 注解 | `[implemented]` | `examples/Class.wang` |
-| struct 数值副本 | `[partial]` | 可嵌套，最多 4 个 `int32` / `float32` 叶字段；见 §5.3 与 [回归用例](../tests/nested-value-struct.test.wang) |
+| struct 数值副本 | `[partial]` | 可嵌套，最多 4 个 `int32` / `float32` 叶字段；见 §5.3 与 [回归用例](../tests/NestedValueStruct.test.wang) |
 | class 方法（隐式 self，形参参与运算） | `[implemented]` | 21:25 实测 `dbl=8`、`add=3`，回归测试 `class_methods_dispatch_with_field_mutation`，见 §5.5 |
 | 注解反射 `reflect.*` | `[implemented]` | 实机 `has/get/fields/field_type` 通过 |
 | hot var + 解释器热重载 | `[implemented]` | `wang run -w`，`preserve_hot` 保留 hot 全局值 |
@@ -1379,8 +1379,8 @@ fn main() {
 ```powershell
 wang run examples/Hello.wang
 wang check examples/Hello.wang
-wang test tests/value-struct.test.wang -j 2
-wang test tests/value-struct.test.wang --native
+wang test tests/ValueStruct.test.wang -j 2
+wang test tests/ValueStruct.test.wang --native
 wang task --list
 wang build examples/Hello.wang --target native -o build
 wang version
@@ -1420,8 +1420,8 @@ fn main() {
 
 ### 整数求值与求值顺序
 
-两个已定型、符号相同的标量整数做 `+`、`-`、`*`、`/` 或 `%` 时，先按两个操作数中较宽的位宽求值，再把结果提升到外层类型。例如 `a`、`b` 是值为 127 和 1 的 `int8` 参数，函数返回 `int64` 时，`return a + b;` 与 `let t = a + b; return t;` 同为 -128。要得到 128，请写 `return (a as int64) + b;`。未定型字面量仍接受上下文：在同一返回类型下，`return a + 1;` 中的 `1` 是 `int64`，计算结果为 128。见[整数位宽对照](../tests/checked-integer-operation-width.test.wang)。
+两个已定型、符号相同的标量整数做 `+`、`-`、`*`、`/` 或 `%` 时，先按两个操作数中较宽的位宽求值，再把结果提升到外层类型。例如 `a`、`b` 是值为 127 和 1 的 `int8` 参数，函数返回 `int64` 时，`return a + b;` 与 `let t = a + b; return t;` 同为 -128。要得到 128，请写 `return (a as int64) + b;`。未定型字面量仍接受上下文：在同一返回类型下，`return a + 1;` 中的 `1` 是 `int64`，计算结果为 128。见[整数位宽对照](../tests/CheckedIntegerOperationWidth.test.wang)。
 
 整数的加减乘、取负和显式整数转换在每一步按结果位宽回绕，复合赋值在写回前同样收窄。外层提升到较宽类型不改变已经完成的内层操作。例如 `(255 as int8) + (1 as int64)` 为 0。除法向零截断，余数随被除数；有符号最小值除以 -1 为自身，余数为 0。整数除零是运行时错误。浮点有序比较遇到 NaN 报错，等于和不等于仍按 IEEE 规则。浮点 `%`、`%=` 使用向零截断的余数，保留有符号零；零除数产生安静 NaN。见[共用数值失败边](numeric-failure-edges.md)。无符号排序、除余、浮点转换及十进制输出不把最高位当成符号。
 
-检查器仅对已知的纯整数算术子树折叠常量。除零不折叠，不会提前执行未选中的 `&&` 或 `||` 右侧。普通操作数从左到右求值；`await` 在 VM 与 Cranelift 中都同步求值一次，不能用它隐式启动后台任务。见[回归样例](../tests/typed-operators.test.wang)。
+检查器仅对已知的纯整数算术子树折叠常量。除零不折叠，不会提前执行未选中的 `&&` 或 `||` 右侧。普通操作数从左到右求值；`await` 在 VM 与 Cranelift 中都同步求值一次，不能用它隐式启动后台任务。见[回归样例](../tests/TypedOperators.test.wang)。

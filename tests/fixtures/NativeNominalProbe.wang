@@ -1,5 +1,5 @@
-import "reflect-nominal-probe/bids.wang" as bids;
-import "reflect-nominal-probe/asks.wang" as asks;
+import "reflect-nominal-probe/Bids.wang" as bids;
+import "reflect-nominal-probe/Asks.wang" as asks;
 
 class Quote {
     units: int32;

@@ -14,6 +14,6 @@ VM 与 Cranelift 使用同一个已检查的结构化语句 IR。条件保留检
 
 ```powershell
 cargo test -p wang-core --test executable_statement_flow
-.\target\debug\wang.exe test tests/statement-flow.test.wang --strict
-.\target\debug\wang.exe test tests/statement-flow.test.wang --native --strict
+.\target\debug\wang.exe test tests/StatementFlow.test.wang --strict
+.\target\debug\wang.exe test tests/StatementFlow.test.wang --native --strict
 ```

@@ -34,7 +34,7 @@ impl Drop for Scratch {
 fn checked_fallible_statements_compile_and_keep_the_parent_alive() {
     let scratch = Scratch::new();
     let source =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fallible-checked-statements.test.wang");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/FallibleCheckedStatements.test.wang");
     let wang = env!("CARGO_BIN_EXE_wang");
     let vm = Command::new(wang).arg("run").arg(&source).output().unwrap();
     assert!(vm.status.success(), "{}", String::from_utf8_lossy(&vm.stderr));

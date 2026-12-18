@@ -53,4 +53,4 @@ fn main() {
 
 成功后返回宽、高、相对整个 `data` 的 `idat_offset` 及 `idat_bytes`。这些是检查当时的数值，不是借用或以后仍有效的承诺。失败没有部分元数据：宽、高和 IDAT 长度为 0，偏移量为 −1。`byte_limit` 与 `pixel_limit` 也可在同一个原始资产上放宽预算后重试。
 
-[本地图集资产用例](../tests/fixtures/png-inspect-atlas-container.wang)在同一个打包缓冲内检查 2×2 和 1×1，验证紧边界预算以及独立计算的 IDAT 位置。
+[本地图集资产用例](../tests/fixtures/PngInspectAtlasContainer.wang)在同一个打包缓冲内检查 2×2 和 1×1，验证紧边界预算以及独立计算的 IDAT 位置。

@@ -20,4 +20,4 @@ Cranelift 可将普通函数体内的 `@Pure` 直接调用折叠成标量常量�
 
 回归：`cargo test -p wang-core --test constant_call`、
 `cargo test -p wang-aot --lib native_eliminates_only_successfully_evaluated_pure_calls`，
-及 `wang test tests/f5-pure-constant-calls.test.wang --strict`（同时运行 `--native`）。
+及 `wang test tests/F5PureConstantCalls.test.wang --strict`（同时运行 `--native`）。

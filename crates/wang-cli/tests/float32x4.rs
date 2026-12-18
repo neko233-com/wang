@@ -50,7 +50,7 @@ fn checked_float32x4_runs_in_vm_and_default_win64_pe() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/checked-float32x4.test.wang"),
+        include_str!("../../../tests/CheckedFloat32x4.test.wang"),
     )
     .unwrap();
     let vm = wang(dir, &["run", "main.wang"]);

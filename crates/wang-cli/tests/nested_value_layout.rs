@@ -51,7 +51,7 @@ fn nested_layout_query_and_default_win64_pe_share_checked_shape() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/nested-value-struct.test.wang"),
+        include_str!("../../../tests/NestedValueStruct.test.wang"),
     )
     .unwrap();
 

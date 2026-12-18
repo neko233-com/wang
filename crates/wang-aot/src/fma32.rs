@@ -115,7 +115,7 @@ mod tests {
     fn one_local_integer_helper_and_no_float_fma_imports() {
         // Two reachable Fma32 sites, one in the wider result context.
         let build = crate::tests::in_memory_build(include_str!(
-            "../../../tests/checked-binary32-fma.test.wang"
+            "../../../tests/CheckedBinary32Fma.test.wang"
         ));
         let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
         let (bytes, _, _) = compiler.compile().unwrap();

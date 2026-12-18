@@ -1,5 +1,5 @@
-import "fixtures/b04-generics/left.wang" as left;
-import "fixtures/b04-generics/right.wang" as right;
+import "fixtures/b04-generics/Left.wang" as left;
+import "fixtures/b04-generics/Right.wang" as right;
 
 fn with_other<T, U>(other: U, value: T, spare: U, fallback: T) -> T {
     return value;

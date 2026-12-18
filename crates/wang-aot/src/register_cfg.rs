@@ -812,13 +812,13 @@ mod tests {
     fn native_scalar_cfg_calls_use_exact_checked_file_import_targets() {
         let sources = [
             ("main.wang".into(), include_str!(
-                "../../../tests/fixtures/shared-native-scalar-file-calls/main.wang"
+                "../../../tests/fixtures/shared-native-scalar-file-calls/Main.wang"
             ).into()),
-            ("west.wang".into(), include_str!(
-                "../../../tests/fixtures/shared-native-scalar-file-calls/west.wang"
+            ("West.wang".into(), include_str!(
+                "../../../tests/fixtures/shared-native-scalar-file-calls/West.wang"
             ).into()),
-            ("east.wang".into(), include_str!(
-                "../../../tests/fixtures/shared-native-scalar-file-calls/east.wang"
+            ("East.wang".into(), include_str!(
+                "../../../tests/fixtures/shared-native-scalar-file-calls/East.wang"
             ).into()),
         ];
         let project = wang_core::driver::build_sources("main.wang", &sources).unwrap();
@@ -841,8 +841,8 @@ mod tests {
             expected_ids.push(compiler.funcs[&format!("m{module}::{name}")].0.as_u32());
         }
         assert_eq!(actual, [
-            ("west.wang", "First"), ("east.wang", "Second"), ("west.wang", "Next"),
-            ("east.wang", "First"), ("west.wang", "Second"), ("east.wang", "Next"),
+            ("West.wang", "First"), ("East.wang", "Second"), ("West.wang", "Next"),
+            ("East.wang", "First"), ("West.wang", "Second"), ("East.wang", "Next"),
         ]);
         let (func, emitted) = lower(&mut compiler, key);
         assert_eq!(emitted, graph.instructions().len());

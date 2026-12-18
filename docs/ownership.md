@@ -58,7 +58,7 @@ let t: Task = Task.Launch(worker, a, 1000, ch);
 
 普通同步函数中，若 `var live = Arc.New(4000000000);`，则 `live = Arc.New(live.Get() + 1);` 先读出旧负载并构造新值，再替换局部槽、释放旧强引用。旧值没有其他强引用时，原有弱观察者立即看到计数为零。用 `live = peer.Clone();` 替换则保留另一持有者，源槽仍可用。`live = live.Clone();` 也先保留后释放，不等同于放行裸赋值 `live = live;`。
 
-[示例](../tests/f2-local-strong-replacement.test.wang)覆盖 `Rc<int64>` 和 `Arc<int64>` 的分支、局部块、范围循环与早返回。退出按当前路径清理槽的**现值**，不会再释放初始化时已被替换的值。
+[示例](../tests/F2LocalStrongReplacement.test.wang)覆盖 `Rc<int64>` 和 `Arc<int64>` 的分支、局部块、范围循环与早返回。退出按当前路径清理槽的**现值**，不会再释放初始化时已被替换的值。
 
 原生支持仅限 Windows x64 MSVC 默认自链接、关闭插件的普通程序。须能证明同步私有函数体内的强引用都是由同类 `New` 构造的不逃逸局部量；允许内建 `Get`、降级、弱计数和标量断言。形参持有者、字段或其他存储、转交、间接调用、跨任务、动态值和通用句柄赋值不在这项规则内。
 

@@ -69,7 +69,7 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 
 ### 3.1 已实现
 
-布尔形参支持直接传入 `Map.Has` 和 `Set.Has`。运行时的 64 位槽与 Wang 函数的布尔参数按被调签名转换；回归见 `tests/bool_slot.test.wang`。
+布尔形参支持直接传入 `Map.Has` 和 `Set.Has`。运行时的 64 位槽与 Wang 函数的布尔参数按被调签名转换；回归见 `tests/BoolSlot.test.wang`。
 
 - `fn main()`，无参数；返回 `void`、`bool` 或整数时映射为进程退出码。
 - 顶层普通函数：参数和返回值支持 `int` / `uint` / `bool` / `float` / `string`。
@@ -151,7 +151,7 @@ pwsh -NoProfile -File scripts/verify-hosted-linux.ps1 -Full
 
 两端各发现 56,126 项，包含 `tests/eval_order.test.wang`、`tests/array_parity.test.wang`、`tests/selfhost_project.test.wang`、`tests/json_paths.test.wang`、`tests/replace_unicode.test.wang` 各 2 项、`tests/selfhost_compile.test.wang` 10 项和 `tests/native_string_order.test.wang` 1 项。Windows freestanding 的 `wang_str_cmp` 按无符号 UTF-8 字节逐一比较，共同前缀相等再看长度；不在内嵌零字节处停止。旧实现把高位为 1 的字节当成负数，导致自举编译器将清单中的中文误判为控制字符。
 
-字符串 `Replace` 使用非重叠匹配。空查找串在首尾及每个 Unicode 标量之间插入，空输入只插入一次。Cranelift 在查找空串时不再直接返回原文，现与 VM 和自举 C 一致；回归入口为 `tests/replace_unicode.test.wang`。普通 JSON 的路径、代理对和基本格式化通过，不代表原生后端已覆盖所有浮点边界。
+字符串 `Replace` 使用非重叠匹配。空查找串在首尾及每个 Unicode 标量之间插入，空输入只插入一次。Cranelift 在查找空串时不再直接返回原文，现与 VM 和自举 C 一致；回归入口为 `tests/ReplaceUnicode.test.wang`。普通 JSON 的路径、代理对和基本格式化通过，不代表原生后端已覆盖所有浮点边界。
 
 独立的 `selfhost/gates/compile.ps1` 对照 VM、Cranelift 和子集编译器产物。求值顺序、缓冲区、数组以及错误场景的诊断和退出码按实际运行后端分别记账。
 

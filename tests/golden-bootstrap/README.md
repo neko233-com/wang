@@ -22,7 +22,7 @@ So the default gate reports `SKIP` (exit 2), never a false `PASS`.
 tests/golden-bootstrap/
   README.md
   cases/<case-name>/
-    input.wang | input.test.wang   # source fed to the compiler
+    Input.wang | Input.test.wang   # source fed to the compiler
     expected.json                 # invocations and expected result
     *.stdout.txt / *.stderr.txt    # exact expected streams
 ```
@@ -32,7 +32,7 @@ tests/golden-bootstrap/
 ```json
 {
   "description": "why this case exists",
-  "input": "input.wang",
+  "input": "Input.wang",
   "invocations": [
     {
       "name": "check",

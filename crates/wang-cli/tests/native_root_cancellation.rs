@@ -7,8 +7,8 @@ mod fixture_process;
 #[allow(dead_code)]
 mod support;
 
-const CANCELLED: &str = include_str!("../../../tests/fixtures/win64-root-cancel-checked.wang");
-const LIVE: &str = include_str!("../../../tests/fixtures/win64-root-cancel-live.wang");
+const CANCELLED: &str = include_str!("../../../tests/fixtures/Win64RootCancelChecked.wang");
+const LIVE: &str = include_str!("../../../tests/fixtures/Win64RootCancelLive.wang");
 
 struct Scratch(PathBuf);
 impl Drop for Scratch {

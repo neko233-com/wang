@@ -271,9 +271,9 @@ try {
         second=@('app_b.wanglib',4096,'ordinary-app-b','')
         rejected=@('app_rejected.wanglib',4096,'ordinary-app-staged-init-rejection','')
         c_source=@('ordinary_app_rollback.c',8192,'authored-c-consumer','crates/wang-embed/tests/fixtures/ordinary_app_rollback.c')
-        main_source=@('main.wang',1024,'authored-app-main','tests/fixtures/d07-client/main.wang')
-        first_source=@('logic-a.wang',1024,'authored-app-logic-a','tests/fixtures/d07-client/logic-a.wang')
-        second_source=@('logic-b.wang',1024,'authored-app-logic-b','tests/fixtures/d07-client/logic-b.wang')
+        main_source=@('main.wang',1024,'authored-app-main','tests/fixtures/d07-client/Main.wang')
+        first_source=@('logic-a.wang',1024,'authored-app-logic-a','tests/fixtures/d07-client/LogicA.wang')
+        second_source=@('logic-b.wang',1024,'authored-app-logic-b','tests/fixtures/d07-client/LogicB.wang')
         rejected_source=@('OrdinaryAppRollbackLogic.wang',1024,'authored-app-logic-with-init-error','crates/wang-embed/tests/fixtures/OrdinaryAppRollbackLogic.wang')
     }
     ExactKeys $spec.inputs @($roles.Keys) 'input roster'

@@ -1,6 +1,6 @@
 [package]
 name = "workbench"
-entry = "src/lib.wang"
+entry = "src/Lib.wang"
 
 [dependencies]
 tuning = { path = "../tuning" }

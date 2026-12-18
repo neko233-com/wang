@@ -1,5 +1,5 @@
 // 茶🌱 original code-unit offsets
-import "external.wang" as outside;
+import "External.wang" as outside;
 interface Reader {
     fn local_code() -> int32;
 }

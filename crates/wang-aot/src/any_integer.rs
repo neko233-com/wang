@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn any_integer_recovery_accepts_aliases_and_exact_target_families() {
-        lower(include_str!("../../../tests/fixtures/native-any-integer.wang")).unwrap();
+        lower(include_str!("../../../tests/fixtures/NativeAnyInteger.wang")).unwrap();
     }
 
     #[test]
@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn native_any_signed_literals_aliases_and_typed_wrap() {
-        lower(include_str!("../../../tests/fixtures/native-any-signed.wang")).unwrap();
+        lower(include_str!("../../../tests/fixtures/NativeAnySigned.wang")).unwrap();
     }
 
     #[test]

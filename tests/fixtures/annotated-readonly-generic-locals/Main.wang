@@ -1,5 +1,5 @@
-import "west.wang" as west;
-import "east.wang" as east;
+import "West.wang" as west;
+import "East.wang" as east;
 
 class Survey<Near, Far> {
     readonly far: Far;

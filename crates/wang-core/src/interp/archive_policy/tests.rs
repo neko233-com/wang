@@ -7,7 +7,7 @@ use std::{fs, path::PathBuf};
 use std::sync::atomic::AtomicUsize;
 
 const INITIAL: &str = include_str!(
-    "../../../../../tests/fixtures/abi2-archive-capability-ceiling/main.wang"
+    "../../../../../tests/fixtures/abi2-archive-capability-ceiling/Main.wang"
 );
 
 fn bytes(source: &str, allowed: Option<&[&str]>) -> Vec<u8> {

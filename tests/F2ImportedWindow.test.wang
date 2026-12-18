@@ -1,5 +1,5 @@
-import "fixtures/f2-imported-window/weighted/reader.wang" as histogram;
-import "fixtures/f2-imported-window/head/reader.wang" as first_byte;
+import "fixtures/f2-imported-window/weighted/Reader.wang" as histogram;
+import "fixtures/f2-imported-window/head/Reader.wang" as first_byte;
 
 var trace: int32 = 0;
 

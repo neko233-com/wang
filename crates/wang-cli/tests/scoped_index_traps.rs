@@ -58,7 +58,7 @@ fn native(source: &Path, out: &Path) -> Output {
 fn standalone_scoped_bounds_failures_emit_once_and_leave_the_parent_running() {
     let scratch = Scratch::new();
     let source = scratch.0.join("main.wang");
-    std::fs::write(&source, include_str!("../../../tests/index-task-traps.test.wang")).unwrap();
+    std::fs::write(&source, include_str!("../../../tests/IndexTaskTraps.test.wang")).unwrap();
     let vm = run(&source);
     let compiled = native(&source, &scratch.0.join("out"));
     for (backend, output) in [("VM", vm), ("Cranelift PE", compiled)] {

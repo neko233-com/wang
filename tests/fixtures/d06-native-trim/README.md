@@ -11,9 +11,9 @@ bundle, optional runtime replacement or other OS is involved.
 
 | Product | Checked entry | Difference | Exact logical stdout |
 |---|---|---|---|
-| `empty` | `empty.wang` bytes as `main.wang` | None | Empty |
-| `single` | `terrain.wang` bytes as `main.wang` | Single terrain program module | `27\n` |
-| `full` | `import "optional.wang" as optional;\n` then exact `terrain.wang` bytes | Adds the optional module, its one initializer/marker and clock domain | `d06: optional clock initialized 7aa2\n27\n` |
+| `empty` | `Empty.wang` bytes as `main.wang` | None | Empty |
+| `single` | `Terrain.wang` bytes as `main.wang` | Single terrain program module | `27\n` |
+| `full` | `import "optional.wang" as optional;\n` then exact `Terrain.wang` bytes | Adds the optional module, its one initializer/marker and clock domain | `d06: optional clock initialized 7aa2\n27\n` |
 | `trimmed` | Identical bytes to `full` | `--prune=optional` only | `27\n` |
 
 Require rc0, empty stderr, and retirement with both streams at EOF. Only the
@@ -25,7 +25,7 @@ image library list and sizes with `wang.pack.json`. Record kept/omitted
 runtime input bytes separately from final artifact bytes; PE alignment can
 hide a change in file length. No debug symbol count is required.
 
-For the fail-closed control, substitute the exact `required-json.wang`
+For the fail-closed control, substitute the exact `RequiredJson.wang`
 bytes and add `--prune=JsOn` targeting `trimmed`. A native diagnostic must
 identify the retained implicit initializer and leave all three prior files'
 identities, sizes and hashes unchanged. The report classifier case uses a

@@ -135,12 +135,12 @@ try {
     # Run the same side-effecting consumers through both host AOT paths.
     # Compare actual stdout streams; building the executables isn't sufficient.
     foreach ($case in @(
-        @{ src = 'tests/json_paths.test.wang'; stem = 'json_paths_test' }
-        @{ src = 'tests/replace_unicode.test.wang'; stem = 'replace_unicode_test' }
-        @{ src = 'tests/channel_try.test.wang'; stem = 'channel_try_test' }
-        @{ src = 'tests/bool_slot.test.wang'; stem = 'bool_slot_test' }
-        @{ src = 'tests/string_alias.test.wang'; stem = 'string_alias_test' }
-        @{ src = 'tests/eval_order.test.wang'; stem = 'eval_order_test' }
+        @{ src = 'tests/JsonPaths.test.wang'; stem = 'json_paths_test' }
+        @{ src = 'tests/ReplaceUnicode.test.wang'; stem = 'replace_unicode_test' }
+        @{ src = 'tests/ChannelTry.test.wang'; stem = 'channel_try_test' }
+        @{ src = 'tests/BoolSlot.test.wang'; stem = 'bool_slot_test' }
+        @{ src = 'tests/StringAlias.test.wang'; stem = 'string_alias_test' }
+        @{ src = 'tests/EvalOrder.test.wang'; stem = 'eval_order_test' }
         @{ src = 'selfhost/gates/fixtures/buffers/Main.wang'; stem = 'Main' }
         @{ src = 'selfhost/gates/fixtures/arrays/Main.wang'; stem = 'Main' }
     )) {
@@ -215,7 +215,7 @@ try {
     if ($suites.Count -lt 14) { throw 'Missing standard library test vectors' }
     $suites['bytes'] = "$stdlib/tests/Bytes.test.wang"
     $suites['mock'] = 'examples/Mock.test.wang'
-    $suites['mock-registry'] = 'tests/mock_registry.test.wang'
+    $suites['mock-registry'] = 'tests/MockRegistry.test.wang'
     $suites['global'] = "$stdlib/tests/Global.test.wang"
     $suites['math'] = "$stdlib/tests/Math.test.wang"
     $suites['log'] = "$stdlib/tests/Log.test.wang"
@@ -224,26 +224,26 @@ try {
     $suites['ownership-scope'] = 'tests/SelfhostOwnershipScope.test.wang'
     $suites['ptr'] = "$stdlib/tests/Ptr.test.wang"
     $suites['ptr-call'] = "$stdlib/tests/PtrCall.test.wang"
-    $suites['native-pointer'] = 'tests/native-pointer.test.wang'
+    $suites['native-pointer'] = 'tests/NativePointer.test.wang'
     $suites['pointer-text'] = 'tests/SelfhostPointerText.test.wang'
-    $suites['native-log'] = 'tests/native-log.test.wang'
-    $suites['player-math'] = 'tests/player-math.test.wang'
-    $suites['native-fs'] = 'tests/native-fs.test.wang'
-    if ($remote -or $IsLinux) { $suites['hosted-posix'] = 'tests/hosted-posix.test.wang' }
-    $suites['collections'] = 'tests/collection_parity.test.wang'
-    $suites['eval-order'] = 'tests/eval_order.test.wang'
-    $suites['integers'] = 'tests/integer-boundaries.test.wang'
+    $suites['native-log'] = 'tests/NativeLog.test.wang'
+    $suites['player-math'] = 'tests/PlayerMath.test.wang'
+    $suites['native-fs'] = 'tests/NativeFs.test.wang'
+    if ($remote -or $IsLinux) { $suites['hosted-posix'] = 'tests/HostedPosix.test.wang' }
+    $suites['collections'] = 'tests/CollectionParity.test.wang'
+    $suites['eval-order'] = 'tests/EvalOrder.test.wang'
+    $suites['integers'] = 'tests/IntegerBoundaries.test.wang'
     $suites['selfhost-compile'] = 'tests/SelfhostCompile.test.wang'
     $suites['selfhost-graph'] = 'tests/SelfhostGraph.test.wang'
     $suites['task'] = 'crates/wang-core/stdlib/tests/Task.test.wang'
-    $suites['sync-notify'] = 'tests/sync-notify.test.wang'
-    $suites['channel-try'] = 'tests/channel_try.test.wang'
-    $suites['bool-slot'] = 'tests/bool_slot.test.wang'
-    $suites['string-alias'] = 'tests/string_alias.test.wang'
+    $suites['sync-notify'] = 'tests/SyncNotify.test.wang'
+    $suites['channel-try'] = 'tests/ChannelTry.test.wang'
+    $suites['bool-slot'] = 'tests/BoolSlot.test.wang'
+    $suites['string-alias'] = 'tests/StringAlias.test.wang'
     $suites['net'] = 'crates/wang-core/stdlib/tests/Net.test.wang'
-    $suites['native-network'] = 'tests/native-network.test.wang'
-    $suites['json-paths'] = 'tests/json_paths.test.wang'
-    $suites['replace-unicode'] = 'tests/replace_unicode.test.wang'
+    $suites['native-network'] = 'tests/NativeNetwork.test.wang'
+    $suites['json-paths'] = 'tests/JsonPaths.test.wang'
+    $suites['replace-unicode'] = 'tests/ReplaceUnicode.test.wang'
     if ($Conformance) { Add-ConformanceSuites }
     $samples = 'selfhost/gates/fixtures/contracts/Main.wang','examples/Interface.wang',
         'selfhost/gates/fixtures/state/Main.wang','selfhost/gates/fixtures/structured/Main.wang',

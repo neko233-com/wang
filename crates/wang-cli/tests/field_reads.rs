@@ -46,7 +46,7 @@ fn build(source: &Path, out: &Path, prune: bool) -> Output {
 #[test]
 fn field_reads_preserve_effects_aliases_identity_and_physical_pruning() {
     let scratch = Scratch::new();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/checked-fields.test.wang");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/CheckedFields.test.wang");
     let expected = b"class a\n31\nclass b\n61\nrecord\n-7\n2.5\n7\n90\n14\n30\nclass a\n36\n91\n";
     let vm = wang().arg("run").arg(&source).output().unwrap();
     assert!(vm.status.success(), "{}", String::from_utf8_lossy(&vm.stderr));
@@ -71,11 +71,11 @@ fn field_reads_preserve_effects_aliases_identity_and_physical_pruning() {
 
         let retention = &manifest["retention"];
         let modules = retention["modules"].as_array().unwrap();
-        for file in ["first.wang", "second.wang", "unused.wang"] {
+        for file in ["First.wang", "Second.wang", "Unused.wang"] {
             let entry = modules.iter()
                 .find(|item| item["file"].as_str().is_some_and(|path| path.ends_with(file)))
                 .unwrap_or_else(|| panic!("missing {file}"));
-            assert_eq!(entry["excluded"], prune && file == "unused.wang");
+            assert_eq!(entry["excluded"], prune && file == "Unused.wang");
         }
         let exe = out.join(retention["image"]["file"].as_str().unwrap());
         let bytes = std::fs::read(&exe).unwrap();

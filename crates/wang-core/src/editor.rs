@@ -828,7 +828,7 @@ mod tests {
     #[test]
     fn local_interface_headers_report_exact_utf16_type_occurrences() {
         let text = editor_fixture_buffer(include_str!(
-            "../../../tests/fixtures/editor-interface-local/main.wang"
+            "../../../tests/fixtures/editor-interface-local/Main.wang"
         ));
         crate::driver::build_sources("main.wang", &[("main.wang".into(), text.clone())])
             .expect("the local interface declarations and class satisfy the checker");
@@ -855,12 +855,12 @@ mod tests {
     #[test]
     fn interface_headers_do_not_guess_qualified_types_in_same_named_locals() {
         let text = editor_fixture_buffer(include_str!(
-            "../../../tests/fixtures/editor-interface-qualified/main.wang"
+            "../../../tests/fixtures/editor-interface-qualified/Main.wang"
         ));
-        let external = include_str!("../../../tests/fixtures/editor-interface-qualified/external.wang");
+        let external = include_str!("../../../tests/fixtures/editor-interface-qualified/External.wang");
         crate::driver::build_sources("main.wang", &[
             ("main.wang".into(), text.clone()),
-            ("external.wang".into(), external.into()),
+            ("External.wang".into(), external.into()),
         ]).expect("both qualified references are valid and resolve in the imported module");
         let idx = Index::new(&text).unwrap();
         for name in ["Reader", "Receipt"] {

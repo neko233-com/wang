@@ -50,7 +50,7 @@ fn wide_literals_run_in_vm_and_the_default_cranelift_pe() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/checked-wide-integer-literals.test.wang"),
+        include_str!("../../../tests/CheckedWideIntegerLiterals.test.wang"),
     )
     .unwrap();
     let vm = wang(dir, &["run", "main.wang"]);

@@ -1,5 +1,5 @@
-import "fixtures/checked-lexical-prefix/unused.wang" as unused;
-import "fixtures/checked-lexical-prefix/kept.wang" as kept;
+import "fixtures/checked-lexical-prefix/Unused.wang" as unused;
+import "fixtures/checked-lexical-prefix/Kept.wang" as kept;
 
 let INITIAL: int = kept.Initialize();
 

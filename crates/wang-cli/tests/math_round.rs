@@ -50,7 +50,7 @@ fn round_has_exact_golden_bits_in_source_archive_and_standalone_win64_pe() {
     const EXPECTED: &[u8] = b"0\n9223372036854775808\n9223372036854775808\n4841369599423283201\n";
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/checked-math-round.test.wang"),
+        include_str!("../../../tests/CheckedMathRound.test.wang"),
     )
     .unwrap();
 

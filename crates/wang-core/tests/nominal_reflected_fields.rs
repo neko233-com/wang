@@ -4,7 +4,7 @@ use wang_core::{
     driver::build_sources, wanglib, BufferHost, Build, CheckedProject, Value, Vm,
 };
 
-const VALID: &str = include_str!("../../../tests/fixtures/nominal-reference-field-write/main.wang");
+const VALID: &str = include_str!("../../../tests/fixtures/nominal-reference-field-write/Main.wang");
 
 fn both(source: Arc<CheckedProject>) -> [Arc<CheckedProject>; 2] {
     let bytes = wanglib::encode_for(

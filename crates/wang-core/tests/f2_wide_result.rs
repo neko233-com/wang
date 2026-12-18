@@ -94,11 +94,11 @@ fn source_vm_uses_the_same_checked_plan_to_propagate_into_the_split_carrier() {
         &[
             (
                 "main.wang".into(),
-                include_str!("../../../tests/f2-wide-result.test.wang").into(),
+                include_str!("../../../tests/F2WideResult.test.wang").into(),
             ),
             (
-                "fixtures/f2-wide-result/bridge.wang".into(),
-                include_str!("../../../tests/fixtures/f2-wide-result/bridge.wang").into(),
+                "fixtures/f2-wide-result/Bridge.wang".into(),
+                include_str!("../../../tests/fixtures/f2-wide-result/Bridge.wang").into(),
             ),
         ],
     )

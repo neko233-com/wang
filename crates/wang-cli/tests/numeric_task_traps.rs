@@ -54,7 +54,7 @@ fn run_native(source: &Path, out: &Path) -> Output {
 fn standalone_numeric_task_failures_match_without_killing_the_parent() {
     let scratch = Scratch::new();
     let source = scratch.0.join("main.wang");
-    std::fs::write(&source, include_str!("../../../tests/numeric-task-traps.test.wang")).unwrap();
+    std::fs::write(&source, include_str!("../../../tests/NumericTaskTraps.test.wang")).unwrap();
     let vm = run_vm(&source);
     let native = run_native(&source, &scratch.0.join("out"));
     for (label, output) in [("VM", vm), ("native", native)] {

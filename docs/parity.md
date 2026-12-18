@@ -15,8 +15,8 @@
 开发只跑受影响的路径，例如针对同一个文件执行两次不同后端的测试；入主线前同一干净 SHA 跑一轮 [Windows 稳定门禁](local-ci.md)。不要用成功运行的少量探针替代完整候选证据。
 
 ```powershell
-wang test ./tests/checked-wide-integer-literals.test.wang --strict
-wang test ./tests/checked-wide-integer-literals.test.wang --native --strict
+wang test ./tests/CheckedWideIntegerLiterals.test.wang --strict
+wang test ./tests/CheckedWideIntegerLiterals.test.wang --native --strict
 ```
 
 对照记录须写明提交、目标、配置、输入、出口与证据路径。确定性案例比对输出原始字节及必要的状态；并发案例核对每个任务的事件顺序、全部事件和终态，不要求独立任务线性排列相同；时间戳或随机值只在规范定义允许时按归一化方式比较。对负例，区分预期诊断、未支持、未运行和不一致，不能把几种状态合计成「通过」。

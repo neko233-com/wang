@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn declared_places_stay_distinct_across_branches_and_range() {
         let build = in_memory_build(include_str!(
-            "../../../tests/f2-local-strong-replacement.test.wang"
+            "../../../tests/F2LocalStrongReplacement.test.wang"
         ));
         let branch = plan(&build, "m0::branch").unwrap();
         assert_eq!(branch.bindings.len(), 2);

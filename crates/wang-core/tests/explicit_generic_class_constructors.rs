@@ -6,15 +6,15 @@ use wang_core::ir::{executable_body, Body, ConstructorPlan, Statement};
 use wang_core::types::IntTy;
 use wang_core::{CheckedProject, Diagnostic, Type};
 
-const MAIN: &str = include_str!("../../../tests/fixtures/explicit-generic-class-constructors/main.wang");
-const WEST: &str = include_str!("../../../tests/fixtures/explicit-generic-class-constructors/west.wang");
-const EAST: &str = include_str!("../../../tests/fixtures/explicit-generic-class-constructors/east.wang");
+const MAIN: &str = include_str!("../../../tests/fixtures/explicit-generic-class-constructors/Main.wang");
+const WEST: &str = include_str!("../../../tests/fixtures/explicit-generic-class-constructors/West.wang");
+const EAST: &str = include_str!("../../../tests/fixtures/explicit-generic-class-constructors/East.wang");
 
 fn check(main: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources("main.wang", &[
         ("main.wang".into(), main.into()),
-        ("west.wang".into(), WEST.into()),
-        ("east.wang".into(), EAST.into()),
+        ("West.wang".into(), WEST.into()),
+        ("East.wang".into(), EAST.into()),
     ])
 }
 
@@ -88,7 +88,7 @@ fn explicit_and_inferred_generic_constructors_share_nominal_instances() {
 #[test]
 fn explicit_generic_constructor_integer_literals_fit_without_type_erasure_or_escape() {
     let source = |body: &str| format!(
-        "import \"west.wang\" as west; class Plain {{ coordinate:int32; }} fn main() {{ {body} }}"
+        "import \"West.wang\" as west; class Plain {{ coordinate:int32; }} fn main() {{ {body} }}"
     );
     let default_integer = check(&source("let ok = new west.Cell<int32,bool> {coordinate:7, occupied:true};")).unwrap();
     assert!(default_integer.structs.values().any(|d| d.generic_instance.as_ref().is_some_and(|g|

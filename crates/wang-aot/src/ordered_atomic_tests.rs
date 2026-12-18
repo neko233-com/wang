@@ -3,7 +3,7 @@ fn checked_atomic_publication_reaches_ordered_windows_bridge() {
     use crate::{tests::in_memory_build, AotCompiler};
     use cranelift_object::object::{self, Object, ObjectSection, ObjectSymbol, RelocationTarget};
 
-    let build = in_memory_build(include_str!("../../../tests/fixtures/checked-atomic-cas-publication.wang"));
+    let build = in_memory_build(include_str!("../../../tests/fixtures/CheckedAtomicCasPublication.wang"));
     let compiler = AotCompiler::new(
         &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
     ).unwrap();

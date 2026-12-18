@@ -42,16 +42,16 @@ fn native_fixture_is_also_executable_in_the_source_vm() {
         &[
             (
                 "main.wang".into(),
-                include_str!("../../../tests/f2-imported-window.test.wang").into(),
+                include_str!("../../../tests/F2ImportedWindow.test.wang").into(),
             ),
             (
-                "fixtures/f2-imported-window/weighted/reader.wang".into(),
-                include_str!("../../../tests/fixtures/f2-imported-window/weighted/reader.wang")
+                "fixtures/f2-imported-window/weighted/Reader.wang".into(),
+                include_str!("../../../tests/fixtures/f2-imported-window/weighted/Reader.wang")
                     .into(),
             ),
             (
-                "fixtures/f2-imported-window/head/reader.wang".into(),
-                include_str!("../../../tests/fixtures/f2-imported-window/head/reader.wang").into(),
+                "fixtures/f2-imported-window/head/Reader.wang".into(),
+                include_str!("../../../tests/fixtures/f2-imported-window/head/Reader.wang").into(),
             ),
         ],
     )

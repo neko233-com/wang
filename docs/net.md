@@ -170,8 +170,8 @@ cargo test -p wang-core --lib net::
 在仓库根目录以 pwsh 执行：
 
 ```powershell
-.\target\debug\wang.exe test tests/native-network.test.wang --strict
-.\target\debug\wang.exe test tests/native-network.test.wang --strict --native
+.\target\debug\wang.exe test tests/NativeNetwork.test.wang --strict
+.\target\debug\wang.exe test tests/NativeNetwork.test.wang --strict --native
 pwsh -NoProfile -File scripts/verify-hosted-linux.ps1
 ```
 

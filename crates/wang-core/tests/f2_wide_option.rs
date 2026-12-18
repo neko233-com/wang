@@ -70,11 +70,11 @@ fn source_vm_executes_the_cross_module_split_option() {
         &[
             (
                 "main.wang".into(),
-                include_str!("../../../tests/f2-wide-option.test.wang").into(),
+                include_str!("../../../tests/F2WideOption.test.wang").into(),
             ),
             (
-                "fixtures/f2-wide-option/bridge.wang".into(),
-                include_str!("../../../tests/fixtures/f2-wide-option/bridge.wang").into(),
+                "fixtures/f2-wide-option/Bridge.wang".into(),
+                include_str!("../../../tests/fixtures/f2-wide-option/Bridge.wang").into(),
             ),
         ],
     )

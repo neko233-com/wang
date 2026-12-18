@@ -17,4 +17,4 @@
 
 一次调用先验整个该字节窗口的 UTF-8，再把成功结果交给 CSV。所以同一块里，UTF-8 错误优先于潜在的 CSV 错误，不保证混合错误按字节出现顺序报告。已经交付给调用者的旧批次不会回滚；需要整文件原子提交时由业务保存或延迟应用行。`batch.ok` 仅报告 CSV 自己的状态，不能替代外层 `chunk.ok`。
 
-[本地目录导入测试](../tests/fixtures/csvbytes-catalog-import.wang)拆开 BOM、多字节字符、CRLF 和转义双引号，再将带前导零的编号与本地化文本写入有序目录。
+[本地目录导入测试](../tests/fixtures/CsvbytesCatalogImport.wang)拆开 BOM、多字节字符、CRLF 和转义双引号，再将带前导零的编号与本地化文本写入有序目录。

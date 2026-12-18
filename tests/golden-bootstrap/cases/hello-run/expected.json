@@ -1,6 +1,6 @@
 {
   "description": "A minimal program prints one stable line.",
-  "input": "input.wang",
+  "input": "Input.wang",
   "invocations": [
     {
       "name": "run",

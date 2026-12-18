@@ -93,11 +93,11 @@ fn class_metadata_exact_and_prefixed_targets_do_not_fall_through() {
 #[test]
 fn class_metadata_dynamic_empty_rows_retain_only_participating_classes() {
     let p = build_sources("main.wang", &[
-        ("main.wang".into(), include_str!("../../../../../tests/fixtures/class-metadata.wang").into()),
-        ("reflect-distinct-classes/left.wang".into(),
-            include_str!("../../../../../tests/fixtures/reflect-distinct-classes/left.wang").into()),
-        ("reflect-distinct-classes/right.wang".into(),
-            include_str!("../../../../../tests/fixtures/reflect-distinct-classes/right.wang").into()),
+        ("main.wang".into(), include_str!("../../../../../tests/fixtures/ClassMetadata.wang").into()),
+        ("reflect-distinct-classes/Left.wang".into(),
+            include_str!("../../../../../tests/fixtures/reflect-distinct-classes/Left.wang").into()),
+        ("reflect-distinct-classes/Right.wang".into(),
+            include_str!("../../../../../tests/fixtures/reflect-distinct-classes/Right.wang").into()),
     ]).unwrap();
     let meta = &p.reflection;
     assert_eq!(meta.annotation_names("type:Report"), vec!["entity", "entity"]);

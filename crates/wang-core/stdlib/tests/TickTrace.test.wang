@@ -1,7 +1,7 @@
 import ticktrace;
 
 // Small direct control for the same outcomes asserted by
-// tests/fixtures/tile-arena-input-replay.wang. No replay/IO dependency.
+// tests/fixtures/TileArenaInputReplay.wang. No replay/IO dependency.
 @Test
 fn ticktrace_catalog_first_difference_and_bounded_prefix() {
     let head: List<int64> = List.New();

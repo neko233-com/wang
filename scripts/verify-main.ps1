@@ -183,9 +183,9 @@ function Suite([switch]$Native, [switch]$Serial) {
         }
         $allowed = @(
             'examples/Tests.test.wang::test_skipped'
-            'tests/hosted-posix.test.wang::exec_preserves_argv_and_reads_both_streams'
-            'tests/hosted-posix.test.wang::symlink_ancestor_cannot_redirect_reads'
-            'tests/native-log.test.wang::utf8_log_path_rotates_by_bytes_without_splitting_records'
+            'tests/HostedPosix.test.wang::exec_preserves_argv_and_reads_both_streams'
+            'tests/HostedPosix.test.wang::symlink_ancestor_cannot_redirect_reads'
+            'tests/NativeLog.test.wang::utf8_log_path_rotates_by_bytes_without_splitting_records'
         )
         $skipped = @($output -cmatch '^test .* \.\.\. skipped$' -creplace '^test | \.\.\. skipped$', '')
         if ($skipped.Count -ne [int]$fields[2].Value -or (Compare-Object $allowed $skipped -CaseSensitive)) {

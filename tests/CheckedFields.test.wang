@@ -1,6 +1,6 @@
-import "fixtures/checked-field-reads/first.wang" as a;
-import "fixtures/checked-field-reads/second.wang" as b;
-import "fixtures/checked-field-reads/unused.wang" as unused;
+import "fixtures/checked-field-reads/First.wang" as a;
+import "fixtures/checked-field-reads/Second.wang" as b;
+import "fixtures/checked-field-reads/Unused.wang" as unused;
 
 var receiver_count: int = 0;
 

@@ -18,13 +18,13 @@ function Sample {
         inputs=[ordered]@{
             'crates/wang-embed/tests/d07_client_archive.rs'=(Pin '2')
             'crates/wang-aot/src/lib.rs'=(Pin '3')
-            'tests/fixtures/d07-client/main.wang'=(Pin '4')
+            'tests/fixtures/d07-client/Main.wang'=(Pin '4')
         }
         roles=[ordered]@{
             wang_aot=[ordered]@{selectors=@('tests::one');direct_dependencies=@('crates/wang-aot/src/lib.rs')}
             d07_client_archive=[ordered]@{
                 selectors=@('authored_app_archive_hot_replaces_one_module_without_losing_client_state')
-                direct_dependencies=@('crates/wang-embed/tests/d07_client_archive.rs','tests/fixtures/d07-client/main.wang')
+                direct_dependencies=@('crates/wang-embed/tests/d07_client_archive.rs','tests/fixtures/d07-client/Main.wang')
             }
             wang_core=[ordered]@{selectors=@('project_shards::tests::one');direct_dependencies=@('crates/wang-core/src/lib.rs')}
         }
@@ -60,7 +60,7 @@ function Observed($Plan) {
             "100644 blob $('1'*40)$([char]9)crates/wang-core/src/lib.rs",
             "100644 blob $('2'*40)$([char]9)crates/wang-embed/tests/d07_client_archive.rs",
             "100644 blob $('3'*40)$([char]9)crates/wang-aot/src/lib.rs",
-            "100644 blob $('4'*40)$([char]9)tests/fixtures/d07-client/main.wang"
+            "100644 blob $('4'*40)$([char]9)tests/fixtures/d07-client/Main.wang"
         )
     }
 }

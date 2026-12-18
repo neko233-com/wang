@@ -1,6 +1,6 @@
 {
   "description": "A type mismatch is reported by the checker with a stable diagnostic.",
-  "input": "input.wang",
+  "input": "Input.wang",
   "invocations": [
     {
       "name": "check",

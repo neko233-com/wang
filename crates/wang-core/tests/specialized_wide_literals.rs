@@ -7,7 +7,7 @@ use wang_core::{
     BufferHost, Span, Type, Vm,
 };
 
-const SOURCE: &str = include_str!("../../../tests/b04-specialized-wide-literals.test.wang");
+const SOURCE: &str = include_str!("../../../tests/B04SpecializedWideLiterals.test.wang");
 const U64: Type = Type::UInt(UIntTy::U64);
 
 #[test]
@@ -17,12 +17,12 @@ fn checked_wide_operands_keep_their_bits_order_and_qualified_instance() {
         &[
             ("main.wang".into(), SOURCE.into()),
             (
-                "fixtures/b04-generics/left.wang".into(),
-                include_str!("../../../tests/fixtures/b04-generics/left.wang").into(),
+                "fixtures/b04-generics/Left.wang".into(),
+                include_str!("../../../tests/fixtures/b04-generics/Left.wang").into(),
             ),
             (
-                "fixtures/b04-generics/right.wang".into(),
-                include_str!("../../../tests/fixtures/b04-generics/right.wang").into(),
+                "fixtures/b04-generics/Right.wang".into(),
+                include_str!("../../../tests/fixtures/b04-generics/Right.wang").into(),
             ),
         ],
     )

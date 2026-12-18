@@ -1,4 +1,4 @@
-import "fixtures/f2-wide-result/bridge.wang" as bridge;
+import "fixtures/f2-wide-result/Bridge.wang" as bridge;
 
 var trace: int32 = 0;
 
