@@ -607,6 +607,8 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 ### G. 工具与实际应用
 - [ ] **G01** CLI 脚手架/脚本/任务/钩子、工程诊断、增量、可复现构建、清单、依赖图和版本。
   - [x] **G01 局部：按声明依赖检查受影响入口。** Foshan / Windows x64 在 `44371409` 的[定向集成](crates/wang-cli/tests/internal_package_workspace.rs)通过 1 项测试、7 次真实 CLI。`wang check . --affected --changed shared/src/lib.wang` 按依赖顺序检查并区分通过、失败、未选中和未尝试成员。工作区声明变更选中全部声明入口；未消费或已删除的源码、锁文件变更及冲突参数明确拒绝。仅为开发诊断，不替代发布全量验收，不证明模块级代码生成或缓存复用。
+  - [x] **G01 局部：声明为 `bool` 的普通入口退出码一致。** Foshan / Windows x64 在 `00e5b9183eb7f3574ca4614f439e0a7f8f4618e6` 的[定向集成](crates/wang-cli/tests/internal_package_workspace.rs)通过 1/1、6 个真实进程（含构建）。普通源码 VM 与禁插件 PE 对 `false`、`true` 分别退出 `0`、`1`；VM 中声明返回 `any` 而实际返回 `true` 仍退出 `0`。不外推到捆绑、归档或宿主入口。
+  - [x] **G01 局部：受影响检查经受控句柄读取已选源码。** Foshan / Windows x64 在 `47e6618c15c67df2081b7b9c59150713050bf758` 的[定向集成](crates/wang-cli/tests/internal_package_workspace.rs)通过 1/1、4 次真实 CLI。支持精确指定带空格的源码路径；同一路径原子替换成不兼容源码时报告消费者错误，再替换成兼容源码后通过；实际导入的依赖仍有可写句柄时以 `E_WORKSPACE_AFFECTED_SOURCE` 拒绝。只保护声明范围内的源码读入与复核；常规元数据检查保留，不是工作区监听、全路径无召回或完整 G01 验收。
 - [ ] **G02** 单一格式化标准、跨工作区 LSP、补全/重构/调试/测试/覆盖/分析；同步 Rider/IntelliJ、VS Code、OpenIDEA、TS API。
   - [x] **G02 局部：只读多文件重命名补丁。** Windows 1 项定向集成测试运行 8 次真实 CLI：默认单文件行为保持，显式多文件补丁按路径稳定输出 617 字节；第二文件不符合条件时 stdout 为空。源码不改写，不算跨包重构、应用补丁或完整 G02 签收。
   - [x] **Agent CLI 先验语义重命名。** Foshan / Windows x64 的[真实 CLI 小样](crates/wang-cli/tests/refactor_rename.rs)验收了 `wang refactor rename <project> --file path.wang --at-byte N --to NAME` 的只读 `wang-refactor-rename/1` JSON 预览。只在一个普通本地包的文件导入闭包内解析已检查的自由函数和直接调用；覆盖跨文件别名、不同绑定的同名符号、UTF-8/CRLF 字节区间、旧文本与哈希，拒绝冲突、不完整引用、越界和过期快照。对内存叠加复检，始终不写文件；未验收跨包重命名、方法、泛型、函数值、反射、公开 API 迁移或应用编辑。
