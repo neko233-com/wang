@@ -435,7 +435,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 | [x] | P0 modules | [Windows 默认模块基础契约](openspec/changes/reconcile-durable-transitive-pins/verification.md)：身份绑定来源和锁定版本；同图可见性、传递依赖和能力隔离，离线路径/Git 锁恢复与按检查身份保留/裁切已验。不代表非 Windows、并发缓存/回滚或任意传输入口签收。 |
 | [x] | P0 strings | Windows 公开受检字符串路径已验：不可变 UTF-8；区分字节、Unicode 标量、字素与索引单位；[非法编码、NUL、组合字符及边界](openspec/changes/check-string-scalar-contract/verification.md)逐项核对，路径、文本解码和已承诺动态入口见 §0。分词、字素切分和正规化属 E02；任意擦除值、FFI 指针和其他系统不在此验收。 |
 | [ ] | P0 containers | 固定数组、具体值的连续容器、内联与显式装箱；百万 float32 有效数据 4,000,000 字节，分配、容量和头部独立测。 |
-| [ ] | P0 simd | SIMD128 实际向量，通道/对齐/未对齐语义和尾部边界明确；核对逐路 NaN/舍入和归约，数据路径不悄悄装箱。 |
+| [x] | P0 simd | [Windows x64 默认普通 SIMD128 已验](openspec/changes/verify-ordinary-win64-simd/verification.md)：同步 `int32x4`／`float32x4` 保持真实向量槽，源码 VM、ABI2 冷包与禁插件 Win64 PE 核对通道、逻辑对齐和未对齐访问、尾部、逐路 NaN／舍入、归约及拒绝边；定向原生内核不装箱。其他平台、扩展向量、FFI／任务、改动浮点环境和整程序零分配均不在范围内。 |
 | [ ] | P0 views | Span/Slice/Buffer View 带拥有者、范围、读写与生命周期。重分配、别名写、跨 await 或逃逸不可静默通过。 |
 | [ ] | P0 determinism | 默认/确定性两种模式；固定随机种子/算法、注入时钟、稳定遍历、数学/归约、调度与 I/O 隔离；同输入 10,000 帧逐帧定位首次差异。 |
 | [ ] | P0 tasks | wang func/Task/Channel/Cancellation/async 统一生命周期；父子树取消、失败、释放及终态一致，等待不占 worker，不用每次等待一个线程；按 [Task 生命周期迁移](openspec/changes/design-task-observer-retention/tasks.md) 验证观察者／调度引用分离和安全回收。另按 [启动参数所有权交接](openspec/changes/design-owned-task-invocation-handoff/tasks.md) 验证提交成功及拒绝时的清理；目前未实现这些回收；普通任务的双端失败差异按 [先清理后发布 Failed](openspec/changes/plan-checked-task-terminal-failure/verification.md) 收敛，并未完成。 |
