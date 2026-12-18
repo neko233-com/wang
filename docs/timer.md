@@ -1,6 +1,6 @@
 # timer：用业务时钟推进的定时器
 
-用于游戏帧循环、可重放的房间逻辑或服务超时表。直接 `import timer;`；[实现](../crates/wang-core/stdlib/timer.wang) 只依赖 [heap](heap.md)。日历规则用 [cron](cron.md)。这里不提供异步运行时、后台线程或自动执行的回调。
+用于游戏帧循环、可重放的房间逻辑或服务超时表。直接 `import timer;`；[实现](../crates/wang-core/stdlib/Timer.wang) 只依赖 [heap](heap.md)。日历规则用 [cron](cron.md)。这里不提供异步运行时、后台线程或自动执行的回调。
 
 ```wang
 import timer;
@@ -56,4 +56,4 @@ fn main() {
 
 ## 消费和验收
 
-[房间示例](../examples/room_timers/README.md) 处理重连与分帧清理。[回归用例](../crates/wang-core/stdlib/tests/timer.test.wang) 覆盖预算、时钟、改期、容量、溢出和周期合并。无系统权限、初始化副作用或反射保留项；归档只需 timer 和 heap，拒绝 heap 将导致传递导入失败。未使用时两包均可不导入。解释器、native、归档、最终产物裁剪和六个发布目标待集中验收；Wasm 为实验目标。
+[房间示例](../examples/room_timers/README.md) 处理重连与分帧清理。[回归用例](../crates/wang-core/stdlib/tests/Timer.test.wang) 覆盖预算、时钟、改期、容量、溢出和周期合并。无系统权限、初始化副作用或反射保留项；归档只需 timer 和 heap，拒绝 heap 将导致传递导入失败。未使用时两包均可不导入。解释器、native、归档、最终产物裁剪和六个发布目标待集中验收；Wasm 为实验目标。

@@ -3,7 +3,7 @@
 ## Purpose
 
 > 范围：内置包 `fs` / `os` 的签名、沙箱语义、能力令牌、错误分类与平台边界。
-> 实现：`crates/wang-core/src/builtins.rs`（`sys.*` 原语）、`crates/wang-core/src/builtin_packages.rs`（注册）、`crates/wang-core/stdlib/fs.wang`、`crates/wang-core/stdlib/os.wang`；测试 `stdlib/tests/fs.test.wang`、`os.test.wang`。
+> 实现：`crates/wang-core/src/builtins.rs`（`sys.*` 原语）、`crates/wang-core/src/builtin_packages.rs`（注册）、`crates/wang-core/stdlib/Fs.wang`、`crates/wang-core/stdlib/Os.wang`；测试 `stdlib/tests/Fs.test.wang`、`os.test.wang`。
 
 ## 总览
 

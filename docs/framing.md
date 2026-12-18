@@ -88,4 +88,4 @@ fn main() {
 
 算法单次扫描，保存至多十个头字节和一条未完成载荷。仅收齐头不会分配整个载荷；首个载荷字节到达后，若还需下一块，按已验证的声明长度分配。完整载荷在一块中时直接复制切片。输入可复用，已交付的结果不会被后续读写覆盖。分块拷贝也不会返回输入缓冲的视图。
 
-[实现](../crates/wang-core/stdlib/framing.wang) 和 [回归用例](../crates/wang-core/stdlib/tests/framing.test.wang)。不需要 wang.toml 依赖、文件或网络权限；受限项目须允许 framing、binary 及两包和调用方使用的原语。未导入时不应进入应用模块图。完整后端矩阵和实际裁剪待集中验收，Wasm 为实验项。
+[实现](../crates/wang-core/stdlib/Framing.wang) 和 [回归用例](../crates/wang-core/stdlib/tests/Framing.test.wang)。不需要 wang.toml 依赖、文件或网络权限；受限项目须允许 framing、binary 及两包和调用方使用的原语。未导入时不应进入应用模块图。完整后端矩阵和实际裁剪待集中验收，Wasm 为实验项。

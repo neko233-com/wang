@@ -161,7 +161,7 @@ fn main() {
 ## 回归
 
 ```powershell
-.\target\debug\wang.exe test crates\wang-core\stdlib\tests\net.test.wang -j 4
+.\target\debug\wang.exe test crates\wang-core\stdlib\tests\Net.test.wang -j 4
 cargo test -p wang-core --lib net::
 ```
 

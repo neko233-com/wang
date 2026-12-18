@@ -77,7 +77,7 @@ fn main() {
 ## 测试
 
 ```powershell
-.\target\debug\wang.exe test crates\wang-core\stdlib\tests\cli.test.wang --strict -j 2
+.\target\debug\wang.exe test crates\wang-core\stdlib\tests\Cli.test.wang --strict -j 2
 .\target\debug\wang.exe run examples\stdlib_cli.wang
 ```
 

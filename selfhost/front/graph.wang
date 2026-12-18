@@ -32,9 +32,11 @@ class Project {
 
     fn locate(file: string, name: string) -> string {
         if (self.stdlib == "" && (name == "fs" || name == "os")) { return ""; }
-        let standard = builtin_package(name);
+        let physical = builtin_source_file(name);
+        let standard = physical != "";
         if (standard && self.stdlib != "") {
-            let source = fs.join(self.stdlib, name + ".wang");
+            var source = fs.join(self.stdlib, physical);
+            if (!fs.exists(source)) { source = fs.join(self.stdlib, name + ".wang"); }
             self.register(source, "");
             return source;
         }
@@ -60,9 +62,22 @@ class Project {
     }
 }
 
+fn builtin_source_file(name: string) -> string {
+    if (name == "fs") { return "Fs.wang"; }
+    if (name == "os") { return "Os.wang"; }
+    if (name == "binary") { return "Binary.wang"; }
+    if (name == "stopwatch") { return "Stopwatch.wang"; }
+    if (name == "cli") { return "Cli.wang"; }
+    if (name == "cron") { return "Cron.wang"; }
+    if (name == "datetime") { return "DateTime.wang"; }
+    if (name == "io") { return "Io.wang"; }
+    if (name == "sync") { return "Sync.wang"; }
+    if (name == "server") { return "Server.wang"; }
+    return "";
+}
+
 fn builtin_package(name: string) -> bool {
-    return name == "fs" || name == "os" || name == "binary" || name == "stopwatch" || name == "cli" || name == "cron" ||
-    name == "datetime" || name == "io" || name == "sync" || name == "server";
+    return builtin_source_file(name) != "";
 }
 
 class Visit {

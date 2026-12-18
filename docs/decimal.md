@@ -1,6 +1,6 @@
 # decimal — 精确十进制
 
-**已写待验**。[decimal.wang](../crates/wang-core/stdlib/decimal.wang) 用 Wang 编写，以 [bigint](bigint.md) 的整数算法计算，不引入浮点运算或新的 Rust 数值库。目标用途包括金额、精确计量和按规则取整。
+**已写待验**。[decimal.wang](../crates/wang-core/stdlib/Decimal.wang) 用 Wang 编写，以 [bigint](bigint.md) 的整数算法计算，不引入浮点运算或新的 Rust 数值库。目标用途包括金额、精确计量和按规则取整。
 
 ```wang
 import decimal;
@@ -38,4 +38,4 @@ fn main() {
 
 不需要外部依赖声明。受限 profile 须同时允许 `decimal`、`bigint` 和两包使用的原语。只有 bigint 的工程不应引入 decimal；同时导入两包时 bigint 在模块图与归档中应只有一份。无文件、网络或时钟依赖。
 
-集中验收依据：[小数用例](../crates/wang-core/stdlib/tests/decimal.test.wang)、[真实传递依赖、错误路径、归档重载](../crates/wang-core/tests/stdlib_policy.rs)、[综合入口](../examples/tests.test.wang)。解释器、native、归档及各系统分别记录结果。
+集中验收依据：[小数用例](../crates/wang-core/stdlib/tests/Decimal.test.wang)、[真实传递依赖、错误路径、归档重载](../crates/wang-core/tests/stdlib_policy.rs)、[综合入口](../examples/tests.test.wang)。解释器、native、归档及各系统分别记录结果。

@@ -160,7 +160,7 @@ fn main() {
 }
 ```
 
-有模块白名单时，在原有 `soa` 及其依赖之外，需允许 `soa_float` 和 `Math`。启用别名不改变授权；若禁止 `Math`，只导入 `soa` 继续使用原始位接口。数值读写保留正零和负零的区别；读取 NaN 不会改写原始行，但把该数值再写到另一行时得到规范 NaN。保存文件中的原始 NaN 负载请复制位型，不要绕经数值。示例和权限见[小列测试](../crates/wang-core/stdlib/tests/soa_float.test.wang)与[隔离策略](../tests/fixtures/soa-float-policy/wang.toml.in)。
+有模块白名单时，在原有 `soa` 及其依赖之外，需允许 `soa_float` 和 `Math`。启用别名不改变授权；若禁止 `Math`，只导入 `soa` 继续使用原始位接口。数值读写保留正零和负零的区别；读取 NaN 不会改写原始行，但把该数值再写到另一行时得到规范 NaN。保存文件中的原始 NaN 负载请复制位型，不要绕经数值。示例和权限见[小列测试](../crates/wang-core/stdlib/tests/SoaFloat.test.wang)与[隔离策略](../tests/fixtures/soa-float-policy/wang.toml.in)。
 
 ### 计算两段行的点积
 

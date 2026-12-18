@@ -189,11 +189,22 @@ try {
     $links = @('--package','unused','absent.wang')
     $stdLinks = @('--stdlib',$stdlib)
     $suites = [ordered]@{}
+    $catalog = Get-Content -LiteralPath (Join-Path $root 'libraries/libraries.json') -Raw | ConvertFrom-Json
+    $bootstrapMap = [IO.File]::ReadAllLines((Join-Path $root 'selfhost/front/graph.wang'))
     foreach ($pkg in 'binary','stopwatch','cli','cron','datetime','server','sync','fs','os','io') {
-        $path = "crates/wang-core/stdlib/$pkg.wang"
+        $rows = @($catalog.builtin_packages | Where-Object name -CEQ $pkg)
+        if ($rows.Count -ne 1 -or $rows[0].source -cnotmatch '^crates/wang-core/stdlib/[A-Z][A-Za-z0-9]*\.wang$' -or
+            $rows[0].tests -cnotmatch '^crates/wang-core/stdlib/tests/[A-Z][A-Za-z0-9]*\.test\.wang$') {
+            throw "Invalid standard library catalogue paths: $pkg"
+        }
+        $path = $rows[0].source
+        $expected = '    if (name == "{0}") {{ return "{1}"; }}' -f $pkg,[IO.Path]::GetFileName($path)
+        if (@($bootstrapMap -ceq $expected).Count -ne 1) {
+            throw "Bootstrap standard library filename does not match the catalogue: $pkg"
+        }
         $packages += $path
         if ($pkg -notin 'fs','os') { $links += @('--package',$pkg,$path) }
-        $suites[$pkg] = "crates/wang-core/stdlib/tests/$pkg.test.wang"
+        $suites[$pkg] = $rows[0].tests
         $folder = "crates/wang-core/stdlib/tests/$pkg"
         if (Test-Path -LiteralPath $folder) {
             foreach ($file in (Get-ChildItem -LiteralPath $folder -File -Filter '*.test.wang' | Sort-Object Name)) {
@@ -202,17 +213,17 @@ try {
         }
     }
     if ($suites.Count -lt 14) { throw 'Missing standard library test vectors' }
-    $suites['bytes'] = "$stdlib/tests/bytes.test.wang"
+    $suites['bytes'] = "$stdlib/tests/Bytes.test.wang"
     $suites['mock'] = 'examples/mock.test.wang'
     $suites['mock-registry'] = 'tests/mock_registry.test.wang'
-    $suites['global'] = "$stdlib/tests/global.test.wang"
-    $suites['math'] = "$stdlib/tests/math.test.wang"
-    $suites['log'] = "$stdlib/tests/log.test.wang"
-    $suites['ownership'] = "$stdlib/tests/ownership.test.wang"
-    $suites['ownership-arc'] = "$stdlib/tests/ownership_arc.test.wang"
+    $suites['global'] = "$stdlib/tests/Global.test.wang"
+    $suites['math'] = "$stdlib/tests/Math.test.wang"
+    $suites['log'] = "$stdlib/tests/Log.test.wang"
+    $suites['ownership'] = "$stdlib/tests/Ownership.test.wang"
+    $suites['ownership-arc'] = "$stdlib/tests/OwnershipArc.test.wang"
     $suites['ownership-scope'] = 'tests/selfhost_ownership_scope.test.wang'
-    $suites['ptr'] = "$stdlib/tests/ptr.test.wang"
-    $suites['ptr-call'] = "$stdlib/tests/ptr_call.test.wang"
+    $suites['ptr'] = "$stdlib/tests/Ptr.test.wang"
+    $suites['ptr-call'] = "$stdlib/tests/PtrCall.test.wang"
     $suites['native-pointer'] = 'tests/native-pointer.test.wang'
     $suites['pointer-text'] = 'tests/selfhost_pointer_text.test.wang'
     $suites['native-log'] = 'tests/native-log.test.wang'
@@ -224,12 +235,12 @@ try {
     $suites['integers'] = 'tests/integer-boundaries.test.wang'
     $suites['selfhost-compile'] = 'tests/selfhost_compile.test.wang'
     $suites['selfhost-graph'] = 'tests/selfhost_graph.test.wang'
-    $suites['task'] = 'crates/wang-core/stdlib/tests/task.test.wang'
+    $suites['task'] = 'crates/wang-core/stdlib/tests/Task.test.wang'
     $suites['sync-notify'] = 'tests/sync-notify.test.wang'
     $suites['channel-try'] = 'tests/channel_try.test.wang'
     $suites['bool-slot'] = 'tests/bool_slot.test.wang'
     $suites['string-alias'] = 'tests/string_alias.test.wang'
-    $suites['net'] = 'crates/wang-core/stdlib/tests/net.test.wang'
+    $suites['net'] = 'crates/wang-core/stdlib/tests/Net.test.wang'
     $suites['native-network'] = 'tests/native-network.test.wang'
     $suites['json-paths'] = 'tests/json_paths.test.wang'
     $suites['replace-unicode'] = 'tests/replace_unicode.test.wang'
@@ -240,7 +251,7 @@ try {
         'selfhost/gates/fixtures/parallel/main.wang','selfhost/gates/fixtures/json/main.wang','selfhost/gates/fixtures/domain/main.wang',
         'examples/hello.wang','selfhost/gates/fixtures/compiler/main.wang','selfhost/gates/fixtures/objects/main.wang',
         'selfhost/gates/fixtures/buffers/main.wang','selfhost/gates/fixtures/sourceprune/main.wang',
-        'selfhost/gates/fixtures/arrays/main.wang','crates/wang-core/stdlib/tests/binary.test.wang'
+        'selfhost/gates/fixtures/arrays/main.wang','crates/wang-core/stdlib/tests/Binary.test.wang'
     $arguments = 'first', 'two words', '', '末尾'
     foreach ($entry in $samples) {
         $sampleLinks = if ($entry -match '/(host|sourceprune)/') { $stdLinks } else { $links }

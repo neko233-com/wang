@@ -82,8 +82,8 @@ fn main() {
 ## 回归
 
 ```powershell
-.\target\debug\wang.exe test crates\wang-core\stdlib\tests\stopwatch.test.wang --strict -j 2
-.\target\debug\wang.exe test crates\wang-core\stdlib\tests\stopwatch.test.wang --strict --native -j 2
+.\target\debug\wang.exe test crates\wang-core\stdlib\tests\Stopwatch.test.wang --strict -j 2
+.\target\debug\wang.exe test crates\wang-core\stdlib\tests\Stopwatch.test.wang --strict --native -j 2
 ```
 
 [Windows 局部验证及原始失败对照](../openspec/changes/freeze-active-stopwatch-laps/verification.md)

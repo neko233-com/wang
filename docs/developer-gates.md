@@ -23,8 +23,8 @@
 ## 官方库与独立仓库
 
 - 官方能力分两条通道：**Wang 编写的内置标准库**与**Wang 编写的独立官方二方库**。MySQL、Redis、Kafka 等服务适配属于后者。
-- `datetime`、`cron` 等每个项目都需要的官方能力是**内置包**：源码在 `crates/wang-core/stdlib/<name>.wang`，注册在 `crates/wang-core/src/builtin_packages.rs`，经 `include_str!` 编译进二进制。`import <name>;` 不写 `wang.toml` 依赖，解释器 / native AOT / Wasm / `.wanglib` 必须同行为。
-- 新增内置包必须同步：`builtin_packages.rs`、`crates/wang-core/stdlib/tests/<name>.test.wang`、`docs/stdlib.md`、`docs/<name>.md`、`examples/tests.test.wang` 至少一个用例，并跑解释器 + AOT 冒烟（wasm 冒烟自 2026-12-07 起为可选项，见下）。
+- `datetime`、`cron` 等每个项目都需要的官方能力是**内置包**：源码在 `crates/wang-core/stdlib/`，注册在 `crates/wang-core/src/builtin_packages.rs`，经 `include_str!` 编译进二进制。`import <name>;` 不写 `wang.toml` 依赖，解释器 / native AOT / Wasm / `.wanglib` 必须同行为。
+- 新增内置包必须同步：`builtin_packages.rs`、`libraries/libraries.json 中登记的大小写精确测试路径`、`docs/stdlib.md`、`docs/<name>.md`、`examples/tests.test.wang` 至少一个用例，并跑解释器 + AOT 冒烟（wasm 冒烟自 2026-12-07 起为可选项，见下）。
 - `libraries/` 下每个**外部库**是独立 Git 仓库，不是 submodule，也不是主仓库源码；`libraries/wang-datetime` 与 `libraries/wang-cron` 是冻结历史镜像，不再开发。
 - 主仓库只跟踪 `libraries/README.md`、`libraries/libraries.json` 与 `scripts/sync-libraries.*`；`.gitignore` 用 `/libraries/*` 排除库内容。
 - 每个外部库必须有自己的 `wang.toml`（`entry = "src/lib.wang"`）、`tests/`、README 与 `vMAJOR.MINOR.PATCH` tag。
@@ -89,7 +89,7 @@ cargo test
 
 - **版本与兼容策略（1.0.0 起）**：不做历史兼容层。字段分隔符只认 `;`；类型名只认 Go 风格全称（`int` / `int64` / `float64` / `byte` / `string` / `bool`），`i32` / `i64` / `f64` 等短名一律报错；未来破坏性改动走主版本号跃迁，禁止偷偷加回兼容分支或双读逻辑。
 
-- **`std.fs` / `std.os` 内置包**：`crates/wang-core/stdlib/fs.wang` / `os.wang`，底层原语在 `builtins.rs` 的 `sys.*`，注册在 `builtin_packages.rs`。所有路径先规范化再做沙箱 containment（剥 `\\?\`、防 `..` 逃逸、`lstat` 二次校验），capability token 分读/写/删除/遍历四权；越界返回 `SandboxViolation`，未授权返回 `PermissionDenied`。原子写必须同目录 temp + rename。`[partial]`：跨进程文件锁（当前仅进程内咨询锁）、locale（仅读环境变量）；`[planned]`：宿主 VFS（Web/Unity）。能力矩阵见 `docs/fs.md`。
+- **`std.fs` / `std.os` 内置包**：`crates/wang-core/stdlib/Fs.wang` / `os.wang`，底层原语在 `builtins.rs` 的 `sys.*`，注册在 `builtin_packages.rs`。所有路径先规范化再做沙箱 containment（剥 `\\?\`、防 `..` 逃逸、`lstat` 二次校验），capability token 分读/写/删除/遍历四权；越界返回 `SandboxViolation`，未授权返回 `PermissionDenied`。原子写必须同目录 temp + rename。`[partial]`：跨进程文件锁（当前仅进程内咨询锁）、locale（仅读环境变量）；`[planned]`：宿主 VFS（Web/Unity）。能力矩阵见 `docs/fs.md`。
 
 - **`wang.project.toml [modules]`**：`allow` / `deny`（deny 优先）/ `profiles.<name>`，`--profile` 透传到 check/build/test/run/build-bin。被禁用模块的 `import`、builtin 调用、反射入口在 `check` 阶段以 `E_MODULE_DENIED`（带 code + span）拒绝，`--error-format json` 可机器读取；VM 装载再回查一次（`Vm::set_allowed_modules`）。AOT 侧代码剔除：`Build::prune_modules(&HashSet<String>)` 已接入 `build-bin --backend native`（含 `--prune=a,b` CLI 列表与 manifest `[modules].deny`，二者 union）；被裁模块的可达函数/初始化/全局数据不进产物，引用被裁符号在编译期硬失败。`[partial]`：运行时导入按调用绑定与[保留证据](native-retention.md)已写待验，不等同于最终链接器已剔除未用运行时节；按 module 增量 AST 替换仍为 `[planned]`。
 

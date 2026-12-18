@@ -65,7 +65,7 @@ fn main() {
 
 `Json.Order.New/Parse/Set/Get/Has/Keys/Remove/Stringify` 使用字面量键（点号不表示路径），重复键保留首位置、末值。读取标量用 `AsI64/AsF64/AsBool/AsString`。解析拒绝非法转义、孤立代理项与超过 128 层的值；支持代理对和超过 255 字节的字符串。
 
-原生使用带标签的整数槽（解析范围 −2⁶¹ 到 2⁶¹−1），小数尾数和指数有界；不承诺任意双精度数字最短往返、异常类型转换和循环对象序列化。对照用例：`crates/wang-core/stdlib/tests/json_order.test.wang`。
+原生使用带标签的整数槽（解析范围 −2⁶¹ 到 2⁶¹−1），小数尾数和指数有界；不承诺任意双精度数字最短往返、异常类型转换和循环对象序列化。对照用例：`crates/wang-core/stdlib/tests/JsonOrder.test.wang`。
 
 ### 原生保序值：仅限局部闭合用法
 

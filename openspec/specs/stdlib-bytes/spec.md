@@ -3,7 +3,7 @@
 ## Purpose
 
 > 范围：二进制字节序列的运行时表示、字面量、索引/切片语义、拷贝边界、越界行为、与 `string` / `crypto` / `io` / `fs` / `net` 的接驳点，以及解释器与 native AOT 的表示对齐。
-> 实现：`crates/wang-core/src/value.rs`（`Value::Bytes` / `Value::MemView`）、`types.rs`（`Type::Bytes` / `Type::MemView`）、`lexer.rs` / `parser.rs` / `ast.rs`（`b"..."` 字面量）、`checker.rs`、`interp.rs`、`builtins.rs`；测试 `crates/wang-core/stdlib/tests/bytes.test.wang`。
+> 实现：`crates/wang-core/src/value.rs`（`Value::Bytes` / `Value::MemView`）、`types.rs`（`Type::Bytes` / `Type::MemView`）、`lexer.rs` / `parser.rs` / `ast.rs`（`b"..."` 字面量）、`checker.rs`、`interp.rs`、`builtins.rs`；测试 `crates/wang-core/stdlib/tests/Bytes.test.wang`。
 
 ## 总览
 

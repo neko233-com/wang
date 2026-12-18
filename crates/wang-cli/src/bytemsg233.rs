@@ -19,7 +19,7 @@ const MAX_LIST_LEAF_FIELDS: usize = 4;
 const MAX_CHILD_BYTES: usize = MAX_FIELDS * 15;
 const MAX_TOTAL_FIELDS: usize = 128;
 const MAX_TAG: u64 = (1 << 29) - 1;
-const RUNTIME: &str = include_str!("../../wang-core/stdlib/bytemsg233.wang");
+const RUNTIME: &str = include_str!("../../wang-core/stdlib/ByteMsg233.wang");
 
 enum Json {
     Number(u64),

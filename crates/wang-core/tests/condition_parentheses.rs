@@ -218,7 +218,7 @@ fn shipped_sources_have_no_stranded_bare_conditions() {
         None => [
             "benchmarks/projects/m1/main.wang",
             "crates/wang-cli/templates/extension/lib.wang.in",
-            "crates/wang-core/stdlib/bigint.wang",
+            "crates/wang-core/stdlib/BigInt.wang",
             "crates/wang-core/tests/support/checked_arena_aliases.wang.txt",
             "ergonomics/newcomer/gizmo_drag.wang",
             "examples/async.wang",

@@ -92,6 +92,6 @@ fn main() {
 
 ## 依赖和资源边界
 
-同一份 [Wang 源码](../crates/wang-core/stdlib/csvstream.wang) 使用列表、字符串和 Panic，没有其他包依赖、全局初始化副作用、反射根、文件或网络权限。未导入不进入应用模块图；这不代表 VM 宿主或原生链接符号已裁净。整体验收与其他平台验证另计。
+同一份 [Wang 源码](../crates/wang-core/stdlib/CsvStream.wang) 使用列表、字符串和 Panic，没有其他包依赖、全局初始化副作用、反射根、文件或网络权限。未导入不进入应用模块图；这不代表 VM 宿主或原生链接符号已裁净。整体验收与其他平台验证另计。
 
-读取器每个字符处理一次，以列表拼接字段；通过单块预算检查后会将该块拆为字符列表，因此峰值还取决于块大小和本次交付的行。请限制单块文本大小。整段 `parse` 会保留整个输入的拆分和结果，不等于恒定内存的文件读取。见[订单报表](../examples/order_report/README.md)和[边界用例](../crates/wang-core/stdlib/tests/csvstream.test.wang)。
+读取器每个字符处理一次，以列表拼接字段；通过单块预算检查后会将该块拆为字符列表，因此峰值还取决于块大小和本次交付的行。请限制单块文本大小。整段 `parse` 会保留整个输入的拆分和结果，不等于恒定内存的文件读取。见[订单报表](../examples/order_report/README.md)和[边界用例](../crates/wang-core/stdlib/tests/CsvStream.test.wang)。

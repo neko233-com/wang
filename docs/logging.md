@@ -119,7 +119,7 @@ $wang = (Resolve-Path target/debug/wang.exe).Path
 $fixture = 'tests/native-log.test.wang'
 & $wang test $fixture
 & $wang test $fixture --native
-& $wang test crates/wang-core/stdlib/tests/log.test.wang --native
+& $wang test crates/wang-core/stdlib/tests/Log.test.wang --native
 & $wang run $fixture
 & $wang build-bin $fixture --backend native --no-plugins -o build/native-log
 & ./build/native-log/native-log_test.exe

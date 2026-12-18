@@ -57,9 +57,9 @@ fn main() {
 
 ## 依赖、裁剪与验收
 
-- [源码](../crates/wang-core/stdlib/baseenc.wang) 全部为 Wang；使用 `Bytes`、整数运算及整块编码的 `Panic`，无其他包、文件、网络、动态库、全局初始化或反射根。模块策略必须允许原始包名，不因别名绕过授权。未导入时不加载此模块；单独导入的归档仅需 baseenc。二进制裁剪与实际体积另行验收。
+- [源码](../crates/wang-core/stdlib/BaseEnc.wang) 全部为 Wang；使用 `Bytes`、整数运算及整块编码的 `Panic`，无其他包、文件、网络、动态库、全局初始化或反射根。模块策略必须允许原始包名，不因别名绕过授权。未导入时不加载此模块；单独导入的归档仅需 baseenc。二进制裁剪与实际体积另行验收。
 - 时间复杂度与输入长度成正比。单组编码和流式解码最多持有 40 位累积值；长度计算用 int64 再检查 int32。解码使用固定 256 字节反查表；单窗口解码不复制原窗口，流式解码会在预算内取得当次窗口快照。流式编码不保留输入窗口。任何入口均不支持 MIME 宽松解码。
-- [Wang 用例](../crates/wang-core/stdlib/tests/baseenc.test.wang) 覆盖已知向量、全部字节、空值、非法拼写、长度上界及窗口；[策略用例](../crates/wang-core/tests/stdlib_policy.rs) 覆盖拒绝、别名和归档。集中验收时对照解释器、Cranelift 及归档，Windows/MSVC、Linux 静态 musl 和 macOS/Darwin 依主线矩阵核验；Wasm 为实验目标。
+- [Wang 用例](../crates/wang-core/stdlib/tests/BaseEnc.test.wang) 覆盖已知向量、全部字节、空值、非法拼写、长度上界及窗口；[策略用例](../crates/wang-core/tests/stdlib_policy.rs) 覆盖拒绝、别名和归档。集中验收时对照解释器、Cranelift 及归档，Windows/MSVC、Linux 静态 musl 和 macOS/Darwin 依主线矩阵核验；Wasm 为实验目标。
 
 ## 十六进制字节窗口（Base16，已写待验）
 
@@ -80,4 +80,4 @@ fn main() {
 }
 ```
 
-集中验收用例：`crates/wang-core/stdlib/tests/baseenc.test.wang` 中的 `hex_window_octets` 和 `hex_window_refusals`。
+集中验收用例：`crates/wang-core/stdlib/tests/BaseEnc.test.wang` 中的 `hex_window_octets` 和 `hex_window_refusals`。

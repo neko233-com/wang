@@ -35,7 +35,7 @@ fn main() {
 
 偏移、长度与码点都使用 int32。示例 [utf8_packet.wang](../examples/utf8_packet.wang) 在两个非文本边界字节之间写入三个标量，并把最后一个标量拆成两段校验。
 
-[实现](../crates/wang-core/stdlib/utf8.wang) · [边界与分块用例](../crates/wang-core/stdlib/tests/utf8.test.wang)。只用 Wang 及 Bytes 原语，不依赖 uri、文件、网络、反射或全局初始化。按需导入，未引用时不应进入应用模块图；宿主体积另验。生产签收按 PLAN.md 的五类平台分别验证，Wasm 不纳入。
+[实现](../crates/wang-core/stdlib/Utf8.wang) · [边界与分块用例](../crates/wang-core/stdlib/tests/Utf8.test.wang)。只用 Wang 及 Bytes 原语，不依赖 uri、文件、网络、反射或全局初始化。按需导入，未引用时不应进入应用模块图；宿主体积另验。生产签收按 PLAN.md 的五类平台分别验证，Wasm 不纳入。
 
 ## UTF-8 与 UTF-16 字段互转
 
@@ -106,6 +106,6 @@ fn main() {
 
 数据为 bytes，其余输入为 int32；窗口从 offset 起计 length 个字节。预算只限制本次新字节，0 仅接受合法空窗。流内最多保留 3 个未完成字节，不持有原缓冲，调用返回后可复用。完成跨块字符时，本次输出的 UTF-8 字节数最多比 length 多 3。按单一所有者使用，调用期间保持输入不变。处理时间与本块长度线性相关，可分配临时对象、切片和文本；预算不是总内存上限，不保证零分配。
 
-只适用于**未转换**的字节，不能恢复已经逐块转成字符串时丢失的信息，也不改变 `io.read` 语义。[逐字节 CSV 联测](../crates/wang-core/stdlib/tests/utf8_stream.test.wang) · [Windows 局部验证](../openspec/changes/decode-strict-utf8-windows/verification.md)。
+只适用于**未转换**的字节，不能恢复已经逐块转成字符串时丢失的信息，也不改变 `io.read` 语义。[逐字节 CSV 联测](../crates/wang-core/stdlib/tests/Utf8Stream.test.wang) · [Windows 局部验证](../openspec/changes/decode-strict-utf8-windows/verification.md)。
 
 连续的已验证字节由 `Bytes.SnapshotUtf8Window(data, start, end)` 直接复制成独立的不可变 UTF-8 文本，不先生成一段新的 `bytes`。它沿用 Bytes 权限，接收具体 `bytes` 与有符号的半开边界，选中长度不得超过 int32 上限，可在末尾选空段。先检查窗口，再校验 UTF-8；错误位置从窗口起点计，原样保留窗口里的 BOM 和 NUL。既不产生可保存的视图，也不改变 `Decoder` 的拒绝、重试和剩余字节行为；跨块标量仍可能需要短暂的字节缓冲和拼接。

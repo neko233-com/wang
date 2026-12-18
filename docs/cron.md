@@ -14,7 +14,7 @@ fn main() {
 }
 ```
 
-The source is embedded in the compiler and VM (`crates/wang-core/stdlib/cron.wang`).
+The source is embedded in the compiler and VM (`crates/wang-core/stdlib/Cron.wang`).
 The implementation is pure Wang, so the interpreter, native AOT, Wasm, and
 `.wanglib` share it.
 
@@ -93,6 +93,6 @@ database, `datetime` conversion or public signature changes.
 
 ```powershell
 wang run examples\stdlib_datetime_cron.wang
-wang test crates/wang-core/stdlib/tests/cron.test.wang --strict -j 1
-wang test crates/wang-core/stdlib/tests/cron.test.wang --strict --native -j 1
+wang test crates/wang-core/stdlib/tests/Cron.test.wang --strict -j 1
+wang test crates/wang-core/stdlib/tests/Cron.test.wang --strict --native -j 1
 ```

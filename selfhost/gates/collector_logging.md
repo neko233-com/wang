@@ -61,15 +61,15 @@ rg -n "Rc<RefCell<Vec<Value>>>|Weak" crates\wang-core\src\value.rs
 
 Sources: `openspec/specs/logging/spec.md`, `docs/logging.md`,
 `crates/wang-core/src/logging.rs`, `crates/wang-aot/src/log_runtime.c`,
-`scripts/log-parity.ps1`, `crates/wang-core/stdlib/tests/log.test.wang`.
+`scripts/log-parity.ps1`, `crates/wang-core/stdlib/tests/Log.test.wang`.
 
 Reproducible and observed 2026-12-11:
 
 ```powershell
 $w = ".\target\debug\wang.exe"
-& $w test crates\wang-core\stdlib\tests\log.test.wang -j 1
+& $w test crates\wang-core\stdlib\tests\Log.test.wang -j 1
 # result: 5 passed, 0 skipped, 0 failed, 5 total
-& $w test crates\wang-core\stdlib\tests\log.test.wang -j 1 --native
+& $w test crates\wang-core\stdlib\tests\Log.test.wang -j 1 --native
 # native: 5 passed, 0 failed, 0 unsupported, 1 file(s)
 ```
 

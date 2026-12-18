@@ -32,6 +32,6 @@ fn main() {
 
 ## 代价与依赖
 
-纯 Wang [源码](../crates/wang-core/stdlib/checksum.wang)。增量写入按字节线性扫描，工作状态不随总长度增长。CRC 在创建时生成 256 个余数和小型异或表；合并通过多项式平方处理后缀长度，计算次数随长度对数增长。Adler-32 不创建 CRC 表，合并为常数次模运算。校验内部只对非负的 32 位余数做无符号除模；每轮用 16×16 表分别处理同一字节的高低四位。没有使用 CPU 专用加速指令，也没有构造 256×256 大表。
+纯 Wang [源码](../crates/wang-core/stdlib/Checksum.wang)。增量写入按字节线性扫描，工作状态不随总长度增长。CRC 在创建时生成 256 个余数和小型异或表；合并通过多项式平方处理后缀长度，计算次数随长度对数增长。Adler-32 不创建 CRC 表，合并为常数次模运算。校验内部只对非负的 32 位余数做无符号除模；每轮用 16×16 表分别处理同一字节的高低四位。没有使用 CPU 专用加速指令，也没有构造 256×256 大表。
 
-只用 Bytes、List 和语言算术，不依赖 binary、Crypto、Net、Sys 或文件权限。无全局初始化或反射根，未导入不应进入应用模块图。Foshan 上对两种 CRC 和 PNG 消费者的有限 Windows 对照见[局部证据](../openspec/changes/accelerate-checksum-windows/verification.md)。这不是跨平台、裁剪或发布验收；Wasm 为实验项。见[测试向量和切分用例](../crates/wang-core/stdlib/tests/checksum.test.wang)。
+只用 Bytes、List 和语言算术，不依赖 binary、Crypto、Net、Sys 或文件权限。无全局初始化或反射根，未导入不应进入应用模块图。Foshan 上对两种 CRC 和 PNG 消费者的有限 Windows 对照见[局部证据](../openspec/changes/accelerate-checksum-windows/verification.md)。这不是跨平台、裁剪或发布验收；Wasm 为实验项。见[测试向量和切分用例](../crates/wang-core/stdlib/tests/Checksum.test.wang)。

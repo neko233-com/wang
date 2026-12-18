@@ -108,7 +108,7 @@ fn main() {
 
 ## 内置包 bigint（已写待验）
 
-`import bigint;`，算法全部在 [bigint.wang](../crates/wang-core/stdlib/bigint.wang)，不新增宿主原语。详见 [大整数契约](bigint.md)。
+`import bigint;`，算法全部在 [bigint.wang](../crates/wang-core/stdlib/BigInt.wang)，不新增宿主原语。详见 [大整数契约](bigint.md)。
 
 - `is_valid(s: string) -> bool`；`normalize(s)`、`abs(s)`、`neg(s)` 返回规范十进制字符串；`sign(s)`、`compare(a,b)` 返回 int32。
 - `add(a,b)`、`sub(a,b)`、`mul(a,b)`、`div(a,b)`、`rem(a,b)`、`modulo(a,b)`、`gcd(a,b)`、`lcm(a,b)` 以两个十进制字符串为参数并返回字符串。`div_rem(a,b)` 返回 `Division`（quotient、remainder 两个字符串），除法向零截断，modulo 非负。

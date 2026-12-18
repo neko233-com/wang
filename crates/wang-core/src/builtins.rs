@@ -5190,7 +5190,7 @@ fn sync_lookup(id: i64) -> Option<SyncObj> {
 // ============================================================================
 // `sys.*` — sandboxed filesystem / OS primitives backing the `fs` and `os`
 // official packages. These are the low-level Rust hooks; the Wang-facing
-// API lives in `stdlib/fs.wang` and `stdlib/os.wang`.
+// API lives in `stdlib/Fs.wang` and `stdlib/Os.wang`.
 //
 // Every call returns a JSON envelope:
 //   { "ok": bool, "kind": string, "message": string, "path": string, "value": json }

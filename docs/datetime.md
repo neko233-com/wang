@@ -12,7 +12,7 @@ fn main() {
 }
 ```
 
-The source is embedded in the compiler and VM (`crates/wang-core/stdlib/datetime.wang`),
+The source is embedded in the compiler and VM (`crates/wang-core/stdlib/DateTime.wang`),
 so `wang run`, native AOT, Wasm bundles, and `.wanglib` archives all use the same
 implementation.
 
@@ -159,6 +159,6 @@ Field getters, `day_of_week` (1=Monday .. 7=Sunday), `day_of_year`,
 
 ```pwsh
 wang run examples/stdlib_datetime_cron.wang
-wang test crates/wang-core/stdlib/tests/datetime.test.wang --strict -j 1
-wang test crates/wang-core/stdlib/tests/datetime.test.wang --native --strict -j 1
+wang test crates/wang-core/stdlib/tests/DateTime.test.wang --strict -j 1
+wang test crates/wang-core/stdlib/tests/DateTime.test.wang --native --strict -j 1
 ```

@@ -29,7 +29,7 @@ Report ($LASTEXITCODE -eq 0 -and ($gc -join " ") -match 'reachable children=1') 
 
 # Logging: interpreter and native both run the stdlib suite.
 foreach ($mode in @(@(), @("--native"))) {
-    $out = & $WangBin test crates\wang-core\stdlib\tests\log.test.wang -j 1 @mode 2>&1
+    $out = & $WangBin test crates\wang-core\stdlib\tests\Log.test.wang -j 1 @mode 2>&1
     $tag = if ($mode.Length -eq 0) { "interp" } else { "native" }
     Report ($LASTEXITCODE -eq 0) "log.test.wang $tag [$($out -join ' | ')]"
 }

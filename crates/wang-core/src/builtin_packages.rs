@@ -12,179 +12,57 @@ pub struct BuiltinPackage {
     pub name: &'static str,
     pub version: &'static str,
     pub source: &'static str,
+    #[cfg(test)]
+    physical_file: &'static str,
+}
+
+macro_rules! builtin {
+    ($name:literal, $file:literal) => {
+        BuiltinPackage {
+            name: $name,
+            version: env!("CARGO_PKG_VERSION"),
+            source: include_str!(concat!("../stdlib/", $file)),
+            #[cfg(test)]
+            physical_file: $file,
+        }
+    };
 }
 
 const PACKAGES: &[BuiltinPackage] = &[
-    BuiltinPackage {
-        name: "baseenc",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/baseenc.wang"),
-    },
-    BuiltinPackage {
-        name: "utf8",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/utf8.wang"),
-    },
-    BuiltinPackage {
-        name: "uri",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/uri.wang"),
-    },
-    BuiltinPackage {
-        name: "jsonwire",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/jsonwire.wang"),
-    },
-    BuiltinPackage {
-        name: "bigint",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/bigint.wang"),
-    },
-    BuiltinPackage {
-        name: "soa",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/soa.wang"),
-    },
-    BuiltinPackage {
-        name: "soa_float",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/soa_float.wang"),
-    },
-    BuiltinPackage {
-        name: "binary",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/binary.wang"),
-    },
-    BuiltinPackage {
-        name: "binary_float",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/binary_float.wang"),
-    },
-    BuiltinPackage {
-        name: "framing",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/framing.wang"),
-    },
-    BuiltinPackage {
-        name: "checksum",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/checksum.wang"),
-    },
-    BuiltinPackage {
-        name: "zlib",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/zlib.wang"),
-    },
-    BuiltinPackage {
-        name: "csvbytes",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/csvbytes.wang"),
-    },
-    BuiltinPackage {
-        name: "csvstream",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/csvstream.wang"),
-    },
-    BuiltinPackage {
-        name: "decimal",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/decimal.wang"),
-    },
-    BuiltinPackage {
-        name: "datetime",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/datetime.wang"),
-    },
-    BuiltinPackage {
-        name: "cron",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/cron.wang"),
-    },
-    BuiltinPackage {
-        name: "cli",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/cli.wang"),
-    },
-    BuiltinPackage {
-        name: "stopwatch",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/stopwatch.wang"),
-    },
-    BuiltinPackage {
-        name: "heap",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/heap.wang"),
-    },
-    BuiltinPackage {
-        name: "timer",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/timer.wang"),
-    },
-    BuiltinPackage {
-        name: "flags",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/flags.wang"),
-    },
-    BuiltinPackage {
-        name: "fs",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/fs.wang"),
-    },
-    BuiltinPackage {
-        name: "io",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/io.wang"),
-    },
-    BuiltinPackage {
-        name: "os",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/os.wang"),
-    },
-    BuiltinPackage {
-        name: "sync",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/sync.wang"),
-    },
-    BuiltinPackage {
-        name: "server",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/server.wang"),
-    },
-    BuiltinPackage {
-        name: "yamlconfig",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/yamlconfig.wang"),
-    },
-    BuiltinPackage {
-        name: "png",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/png.wang"),
-    },
-    BuiltinPackage {
-        name: "png_compressed",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/png_compressed.wang"),
-    },
-    BuiltinPackage {
-        name: "ticktrace",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/ticktrace.wang"),
-    },
-    BuiltinPackage {
-        name: "minstd",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/minstd.wang"),
-    },
-    BuiltinPackage {
-        name: "hit2d",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/hit2d.wang"),
-    },
-    BuiltinPackage {
-        name: "wav",
-        version: env!("CARGO_PKG_VERSION"),
-        source: include_str!("../stdlib/wav.wang"),
-    },
+    builtin!("baseenc", "BaseEnc.wang"),
+    builtin!("utf8", "Utf8.wang"),
+    builtin!("uri", "Uri.wang"),
+    builtin!("jsonwire", "JsonWire.wang"),
+    builtin!("bigint", "BigInt.wang"),
+    builtin!("soa", "Soa.wang"),
+    builtin!("soa_float", "SoaFloat.wang"),
+    builtin!("binary", "Binary.wang"),
+    builtin!("binary_float", "BinaryFloat.wang"),
+    builtin!("framing", "Framing.wang"),
+    builtin!("checksum", "Checksum.wang"),
+    builtin!("zlib", "Zlib.wang"),
+    builtin!("csvbytes", "CsvBytes.wang"),
+    builtin!("csvstream", "CsvStream.wang"),
+    builtin!("decimal", "Decimal.wang"),
+    builtin!("datetime", "DateTime.wang"),
+    builtin!("cron", "Cron.wang"),
+    builtin!("cli", "Cli.wang"),
+    builtin!("stopwatch", "Stopwatch.wang"),
+    builtin!("heap", "Heap.wang"),
+    builtin!("timer", "Timer.wang"),
+    builtin!("flags", "Flags.wang"),
+    builtin!("fs", "Fs.wang"),
+    builtin!("io", "Io.wang"),
+    builtin!("os", "Os.wang"),
+    builtin!("sync", "Sync.wang"),
+    builtin!("server", "Server.wang"),
+    builtin!("yamlconfig", "YamlConfig.wang"),
+    builtin!("png", "Png.wang"),
+    builtin!("png_compressed", "PngCompressed.wang"),
+    builtin!("ticktrace", "TickTrace.wang"),
+    builtin!("minstd", "MinStd.wang"),
+    builtin!("hit2d", "Hit2D.wang"),
+    builtin!("wav", "Wav.wang"),
 ];
 
 pub fn lookup(name: &str) -> Option<&'static BuiltinPackage> {
@@ -210,16 +88,19 @@ mod tests {
         let catalog: serde_json::Value =
             serde_json::from_str(include_str!("../../../libraries/libraries.json")).unwrap();
         let mut registered = BTreeSet::new();
+        let mut files = BTreeSet::new();
         for item in catalog["builtin_packages"].as_array().unwrap() {
             let name = item["name"].as_str().unwrap();
             assert!(registered.insert(name), "duplicate catalog entry: {name}");
             let package = lookup(name).unwrap_or_else(|| panic!("unregistered package: {name}"));
             assert_eq!(package.version, env!("CARGO_PKG_VERSION"));
+            assert!(files.insert(package.physical_file.to_owned()), "{name}");
             assert_eq!(
                 item["source"],
-                format!("crates/wang-core/stdlib/{name}.wang")
+                format!("crates/wang-core/stdlib/{}", package.physical_file)
             );
-            let tests = format!("crates/wang-core/stdlib/tests/{name}.test.wang");
+            let file_stem = package.physical_file.strip_suffix(".wang").unwrap();
+            let tests = format!("crates/wang-core/stdlib/tests/{file_stem}.test.wang");
             assert_eq!(item["tests"], tests);
             let source = fs::read_to_string(root.join(tests)).unwrap();
             assert!(
@@ -234,16 +115,12 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().path())
             .filter(|p| p.extension().is_some_and(|ext| ext == "wang"))
-            .map(|p| p.file_stem().unwrap().to_str().unwrap().to_owned())
+            .map(|p| p.file_name().unwrap().to_str().unwrap().to_owned())
             .collect();
         assert_eq!(registered.len(), PACKAGES.len());
-        assert_eq!(
-            registered
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<BTreeSet<_>>(),
-            sources
-        );
+        // Embedded by wang-cli's generator, not a registered importable package.
+        assert!(files.insert("ByteMsg233.wang".to_owned()));
+        assert_eq!(files, sources);
     }
 
     #[test]

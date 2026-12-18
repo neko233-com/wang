@@ -11,8 +11,8 @@
 | 层 | 位置 | 职责 |
 |---|---|---|
 | 低层原语 | `sys.fs_*`（`crates/wang-core/src/builtins.rs`） | 路径规范化、containment 校验、能力令牌、句柄表、实际 syscall；返回 JSON 错误信封 |
-| 沙箱文件系统包 | `fs`（`crates/wang-core/stdlib/fs.wang`，文档 [`fs.md`](./fs.md)） | 目录/元数据/遍历/原子写/能力令牌的 Wang 层封装 |
-| 流门面包 | `io`（本包，`crates/wang-core/stdlib/io.wang`） | 句柄 open/read/write/seek/close、整文件读写、gather/scatter、watch 快照 |
+| 沙箱文件系统包 | `fs`（`crates/wang-core/stdlib/Fs.wang`，文档 [`fs.md`](./fs.md)） | 目录/元数据/遍历/原子写/能力令牌的 Wang 层封装 |
+| 流门面包 | `io`（本包，`crates/wang-core/stdlib/Io.wang`） | 句柄 open/read/write/seek/close、整文件读写、gather/scatter、watch 快照 |
 
 - `io` 不做第二套沙箱：每个调用仍走 `sys.*` 信封，继承 `fs` 的 `SandboxViolation` / `PermissionDenied` / `NotFound` 分类。
 - 需要目录遍历、元数据、原子写、能力令牌时用 `fs`；需要持有句柄做流式读写/随机定位时用 `io`。
@@ -169,5 +169,5 @@ fn main() {
 ## 回归
 
 ```powershell
-.\target\debug\wang.exe test crates\wang-core\stdlib\tests\io.test.wang -j 4
+.\target\debug\wang.exe test crates\wang-core\stdlib\tests\Io.test.wang -j 4
 ```

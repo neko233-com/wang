@@ -90,20 +90,20 @@ capability 之间不重叠；一条需求只归属一个 capability，跨领域�
 | 37 | `parity` | 解释器与严格 Cranelift 一致性；归档消费、显式 VM 包和实验 Wasm 分别记录 | `docs/parity.md` |
 | 38 | `stdlib-bytes` | 字节数组与零拷贝视图 | `value.rs` `builtins.rs` |
 | 39 | `stdlib-crypto-parity` | Go 密码库互操作约束 | `builtins.rs` |
-| 40 | `stdlib-fs` | 文件系统沙箱与 OS | `stdlib/fs.wang` `stdlib/os.wang` |
-| 41 | `stdlib-io` | 句柄、流与轮询 | `stdlib/io.wang` |
-| 42 | `stdlib-server` | TCP 服务与帧 RPC | `server.rs` `stdlib/server.wang` |
-| 43 | `stdlib-sync` | 并发同步原语 | `stdlib/sync.wang` |
-| 44 | `stdlib-bigint` | 任意精度整数、商余与进制 | `stdlib/bigint.wang` |
-| 45 | `stdlib-decimal` | 精确十进制数和显式舍入 | `stdlib/decimal.wang` |
-| 46 | `stdlib-flags` | 参数解析 | `stdlib/flags.wang` |
-| 47 | `stdlib-heap` | 稳定优先队列 | `stdlib/heap.wang` |
-| 48 | `stdlib-timer` | 显式推进的定时调度 | `stdlib/timer.wang` |
-| 49 | `stdlib-csvstream` | 分块分隔文本 | `stdlib/csvstream.wang` |
-| 50 | `stdlib-utf8` | 标量与增量校验 | `stdlib/utf8.wang` |
-| 51 | `stdlib-uri` | 引用与表单 | `stdlib/uri.wang` |
-| 52 | `stdlib-framing` | 长度前缀与分块解帧 | `stdlib/framing.wang` |
-| 53 | `stdlib-checksum` | 增量校验与分块合并 | `stdlib/checksum.wang` |
+| 40 | `stdlib-fs` | 文件系统沙箱与 OS | `stdlib/Fs.wang` `stdlib/Os.wang` |
+| 41 | `stdlib-io` | 句柄、流与轮询 | `stdlib/Io.wang` |
+| 42 | `stdlib-server` | TCP 服务与帧 RPC | `server.rs` `stdlib/Server.wang` |
+| 43 | `stdlib-sync` | 并发同步原语 | `stdlib/Sync.wang` |
+| 44 | `stdlib-bigint` | 任意精度整数、商余与进制 | `stdlib/BigInt.wang` |
+| 45 | `stdlib-decimal` | 精确十进制数和显式舍入 | `stdlib/Decimal.wang` |
+| 46 | `stdlib-flags` | 参数解析 | `stdlib/Flags.wang` |
+| 47 | `stdlib-heap` | 稳定优先队列 | `stdlib/Heap.wang` |
+| 48 | `stdlib-timer` | 显式推进的定时调度 | `stdlib/Timer.wang` |
+| 49 | `stdlib-csvstream` | 分块分隔文本 | `stdlib/CsvStream.wang` |
+| 50 | `stdlib-utf8` | 标量与增量校验 | `stdlib/Utf8.wang` |
+| 51 | `stdlib-uri` | 引用与表单 | `stdlib/Uri.wang` |
+| 52 | `stdlib-framing` | 长度前缀与分块解帧 | `stdlib/Framing.wang` |
+| 53 | `stdlib-checksum` | 增量校验与分块合并 | `stdlib/Checksum.wang` |
 
 索引覆盖以上能力。用 `openspec list --specs` 查清单，用 `openspec show <capability> --type spec` 定位契约。以上各项是规格索引，不代表所有实现均已交付。
 

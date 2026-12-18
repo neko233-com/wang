@@ -116,12 +116,12 @@ function Test-WangRebuild {
     }
     # Alter only a copied package, leaving the caller and compiler untouched.
     # A baked-in package, skipped assertion or unconditional success fails here.
-    $path = "$inputRoot/crates/wang-core/stdlib/binary.wang"
+    $path = "$inputRoot/crates/wang-core/stdlib/Binary.wang"
     $original = [IO.File]::ReadAllText($path)
     $mutated = $original.Replace('return read_field(data, offset, width, true, false);','return 0;')
     if ($mutated -ceq $original) { throw 'Missing package mutation target' }
     [IO.File]::WriteAllText($path, $mutated)
-    if ($remote) { docker --context kiri cp $path "${KiriId}:$prefix/inputs/crates/wang-core/stdlib/binary.wang" }
+    if ($remote) { docker --context kiri cp $path "${KiriId}:$prefix/inputs/crates/wang-core/stdlib/Binary.wang" }
     Capture "$log-mutated-suite.c" (@($previous,$suites.binary,'test-c') + $links) -Isolated
     Link "$log-mutated-suite.c"
     Capture "$log-mutated-output" @("$prefix/app$ext") 'field_vectors' -Isolated

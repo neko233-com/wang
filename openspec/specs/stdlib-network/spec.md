@@ -162,7 +162,7 @@
 回归证据：
 
 - Rust 单测：`net::tests::tcp_byte_into_roundtrip`、`net::tests::tcp_recv_into_partial_window`、`net::tests::udp_byte_into_roundtrip`。
-- Wang 用例：`crates/wang-core/stdlib/tests/net.test.wang`（TCP 回显、偏移窗口部分接收、UDP 回环）。
+- Wang 用例：`crates/wang-core/stdlib/tests/Net.test.wang`（TCP 回显、偏移窗口部分接收、UDP 回环）。
 - 基准：`examples/net_bench_bytes.wang`（吞吐 / 分配代理 / 64B P50/P99，原始数字见 [`../../docs/net.md`](../../../docs/net.md) §实测数据）。
 
 ### Requirement: R8-hosted — Linux musl 原生套接字

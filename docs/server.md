@@ -1,6 +1,6 @@
 # server — 线程化 TCP 服务 + 长度前缀二进制 RPC
 
-`server` 是内置官方包：`import server;` 不需要 `wang.toml` 依赖。底层机器在解释器后端（`crates/wang-core/src/server.rs`），Wang 协议实现在 `crates/wang-core/stdlib/server.wang`。本页同时覆盖服务生命周期、并发模型、超时/取消、优雅关闭与 RPC 线格式（RPC 不再单列 `docs/rpc.md`）。
+`server` 是内置官方包：`import server;` 不需要 `wang.toml` 依赖。底层机器在解释器后端（`crates/wang-core/src/server.rs`），Wang 协议实现在 `crates/wang-core/stdlib/Server.wang`。本页同时覆盖服务生命周期、并发模型、超时/取消、优雅关闭与 RPC 线格式（RPC 不再单列 `docs/rpc.md`）。
 
 **本轮只验证 Windows x64 RPC 局部组，整库和跨平台待验。** 受限工程需要同时允许 `server`、`framing`、`binary` 和所用原语。仅在内存中处理帧时可单独导入 [framing](framing.md)，不必授权 server、Net 或 Sys。本页历史实测描述迁移前的版本。
 
@@ -230,5 +230,5 @@ let sum = server.unpack_i64(reply);   // 42
 ## 回归
 
 ```powershell
-.\target\debug\wang.exe test crates\wang-core\stdlib\tests\server.test.wang -j 4
+.\target\debug\wang.exe test crates\wang-core\stdlib\tests\Server.test.wang -j 4
 ```

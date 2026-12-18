@@ -4,7 +4,7 @@
 
 `fs` 是内置官方包，`import fs;` 不需要 `wang.toml` 依赖。所有路径先规范化，再校验是否落在沙箱根内；越界操作在触碰磁盘前返回错误信封，不改动任何文件。
 
-底层原语是 `sys.*`（`crates/wang-core/src/builtins.rs`），Wang 层 API 在 `crates/wang-core/stdlib/fs.wang`。
+底层原语是 `sys.*`（`crates/wang-core/src/builtins.rs`），Wang 层 API 在 `crates/wang-core/stdlib/Fs.wang`。
 
 ## 沙箱模型
 
@@ -232,7 +232,7 @@ Windows x64 的 [子进程回归](../crates/wang-cli/tests/windows_child_console
 ## 回归
 
 ```powershell
-.\target\debug\wang.exe test crates\wang-core\stdlib\tests\fs.test.wang -j 4
+.\target\debug\wang.exe test crates\wang-core\stdlib\tests\Fs.test.wang -j 4
 .\target\debug\wang.exe test tests\native-fs.test.wang -j 1
 .\target\debug\wang.exe test tests\native-fs.test.wang --native -j 1
 ```

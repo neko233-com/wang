@@ -1,6 +1,6 @@
 # bigint — 有符号任意精度整数
 
-**已写待验**，未宣称任一后端已通过。[源码](../crates/wang-core/stdlib/bigint.wang)只用 Wang 实现，按内置包注册；无需 Git 依赖、宿主大整数命名空间或额外动态库。适合精确计数、进制和大整数计算，不是恒定时间的密码学实现。
+**已写待验**，未宣称任一后端已通过。[源码](../crates/wang-core/stdlib/BigInt.wang)只用 Wang 实现，按内置包注册；无需 Git 依赖、宿主大整数命名空间或额外动态库。适合精确计数、进制和大整数计算，不是恒定时间的密码学实现。
 
 ```wang
 import bigint;
@@ -39,4 +39,4 @@ fn main() {
 
 无模块策略时直接 `import bigint;`。启用 allow 时须允许 `bigint` 及用到的宿主原语（如 `Bytes`、`List`、`ToString`、`Panic`），调用方本身的 `Io` 等另计。无需文件、进程、网络或时钟权限。内置注册不等于把此包加入所有程序：没有导入边的用户模块图和源码归档不应出现该包。VM 宿主仍携带标准库注册表。
 
-集中验收输入：[算术与进制](../crates/wang-core/stdlib/tests/bigint.test.wang)、[导入与归档](../crates/wang-core/tests/package_contracts.rs)、[失败与策略](../crates/wang-core/tests/stdlib_policy.rs)、[综合示例](../examples/tests.test.wang)。需分别核对 VM、native 及归档重载；Wasm 按实验目标单列。
+集中验收输入：[算术与进制](../crates/wang-core/stdlib/tests/BigInt.test.wang)、[导入与归档](../crates/wang-core/tests/package_contracts.rs)、[失败与策略](../crates/wang-core/tests/stdlib_policy.rs)、[综合示例](../examples/tests.test.wang)。需分别核对 VM、native 及归档重载；Wasm 按实验目标单列。

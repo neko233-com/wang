@@ -4,7 +4,7 @@
 
 > 范围：`server` 内置包的生命周期、并发模型、帧 RPC、超时/取消、优雅关闭，以及集群三原语的接口冻结。
 > 不含：集群组网实现（发现 / 心跳 / 成员变更协议）、就绪多路复用、真异步调度器。
-> 实现：`crates/wang-core/src/server.rs`、`crates/wang-core/src/builtins.rs`（`sys.server_*` / `sys.cluster_*` 分派）、`crates/wang-core/stdlib/server.wang`；检查器签名见 `checker.rs`。
+> 实现：`crates/wang-core/src/server.rs`、`crates/wang-core/src/builtins.rs`（`sys.server_*` / `sys.cluster_*` 分派）、`crates/wang-core/stdlib/Server.wang`；检查器签名见 `checker.rs`。
 
 ## 总览
 
@@ -93,7 +93,7 @@
 
 回归证据：
 
-- Wang 用例：`crates/wang-core/stdlib/tests/server.test.wang`（echo 回显、add 参数调用 40+2=42）。
+- Wang 用例：`crates/wang-core/stdlib/tests/Server.test.wang`（echo 回显、add 参数调用 40+2=42）。
 - 示例：`examples/server_echo.wang`、`examples/server_rpc.wang`。
 
 ### Requirement: S4-shutdown — 优雅关闭 [implemented]

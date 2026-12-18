@@ -4,9 +4,9 @@
 
 > 范围：内置包 `std.sync` 的签名、后端分层、内存序口径、超时与死锁边界、按目标区分的可用面。
 > 实现：`crates/wang-core/src/builtins.rs`（解释器 Rust `std::sync`/原子量后端与全局表）、
-> `crates/wang-core/src/builtin_packages.rs`（注册）、`crates/wang-core/stdlib/sync.wang`（门面）；
+> `crates/wang-core/src/builtin_packages.rs`（注册）、`crates/wang-core/stdlib/Sync.wang`（门面）；
 > native：`crates/wang-aot/src/sync_runtime.c`、`crates/wang-aot/src/lib.rs`（opcode 100–133）、
-> `crates/wang-aot/src/runtime_types.c`（信封桥接）。测试：`stdlib/tests/sync.test.wang`。
+> `crates/wang-aot/src/runtime_types.c`（信封桥接）。测试：`stdlib/tests/Sync.test.wang`。
 
 ## 总览
 

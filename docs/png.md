@@ -39,11 +39,11 @@ fn main() {
 
 每行以过滤类型 0 开头。令 `R = (4 × width + 1) × height`，文件字节数为 `63 + R + 5 × ceil(R / 4096)`。单一 IDAT，zlib 使用固定 4096 字节的 DEFLATE 存储块；不压缩像素，不插入时间、色彩或其他附属块。相同尺寸和可见区域的全部 RGBA 字节决定全部输出，源地址、填充与预算余量不影响结果。
 
-[Wang 源码](../crates/wang-core/stdlib/png.wang)复用 [binary](binary.md) 和 [checksum](checksum.md)；需要允许这些包及其 Bytes、List、Panic 等能力。模块本身没有文件、网络、GPU、系统时钟、全局初始化或反射根。显式导入才进入模块图。编码线性扫描，除输出外使用固定大小的校验表和计数器，不分配逐行或整图副本。未做实时吞吐或静态无分配承诺。
+[Wang 源码](../crates/wang-core/stdlib/Png.wang)复用 [binary](binary.md) 和 [checksum](checksum.md)；需要允许这些包及其 Bytes、List、Panic 等能力。模块本身没有文件、网络、GPU、系统时钟、全局初始化或反射根。显式导入才进入模块图。编码线性扫描，除输出外使用固定大小的校验表和计数器，不分配逐行或整图副本。未做实时吞吐或静态无分配承诺。
 
 `png` 是新增内置名，优先于同名清单依赖。原项目如已有名为 png 的外部依赖，需更换依赖键并同步修改 import；本地同名文件用显式路径，如 `import "png.wang" as local_png;`。
 
-[格式依据和设计](../openspec/changes/encode-stored-rgba8-png/design.md) · [Wang 用例](../crates/wang-core/stdlib/tests/png.test.wang) · [Windows 局部验证](../openspec/changes/encode-stored-rgba8-png/verification.md)
+[格式依据和设计](../openspec/changes/encode-stored-rgba8-png/design.md) · [Wang 用例](../crates/wang-core/stdlib/tests/Png.test.wang) · [Windows 局部验证](../openspec/changes/encode-stored-rgba8-png/verification.md)
 
 ## 检查打包后的图集窗口
 

@@ -31,7 +31,7 @@
 
 ### 未落地项（如实标注）
 
-- **Wang B**：`sync` facade 源码已在 stdlib（`crates/wang-core/stdlib/sync.wang`），但本快照两端都未跑通，示例标 `[待实测]`：
+- **Wang B**：`sync` facade 源码已在 stdlib（`crates/wang-core/stdlib/Sync.wang`），但本快照两端都未跑通，示例标 `[待实测]`：
   - 解释器：协程式调度，main 阻塞在 `ch.receive()`，worker 协程得不到调度，挂起（>120 s 无输出）；
   - native AOT：构建成功，运行退出码 1，报 `wang: [IoError] unknown sys operation`（sync sys 尚未接进 native runtime）。
 - **Wang C**：DLL FFI 的 native thunk（`LoadLibraryW` + `GetProcAddress`）尚未接线，状态见 `docs/ffi.md` 的 `[partial]`。块语法已能解析，但未绑定的 extern 调用走宿主拒绝路径。示例为目标语法，标 `[待实测]`，未运行。

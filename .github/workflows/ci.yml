@@ -86,7 +86,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $wang = if ($IsWindows) { './target/release/wang.exe' } else { './target/release/wang' }
-          $suite = 'crates/wang-core/stdlib/tests/soa.test.wang'
+          $suite = 'crates/wang-core/stdlib/tests/Soa.test.wang'
           & $wang test $suite --strict
           & $wang test $suite --native --strict
 

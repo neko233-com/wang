@@ -127,4 +127,4 @@ fn main() {
 
 实现只用 Wang 和 Bytes、Panic 等原语，不依赖套接字或 framing。分块与限额策略见 [framing](framing.md)，实用示例见[库存变动](../examples/stock_delta.wang)。窗口入口的解释器、冷包和 Win64 证据待单次定向验收。
 
-测试入口：`crates/wang-core/stdlib/tests/binary.test.wang`，负例见 `crates/wang-core/tests/language.rs`。
+测试入口：`crates/wang-core/stdlib/tests/Binary.test.wang`，负例见 `crates/wang-core/tests/language.rs`。

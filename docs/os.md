@@ -111,5 +111,5 @@ fn main() {
 ## 回归
 
 ```powershell
-.\target\debug\wang.exe test crates\wang-core\stdlib\tests\os.test.wang -j 4
+.\target\debug\wang.exe test crates\wang-core\stdlib\tests\Os.test.wang -j 4
 ```

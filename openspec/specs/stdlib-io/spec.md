@@ -3,7 +3,7 @@
 ## Purpose
 
 > 范围：内置包 `io` 的签名、与 `fs`/`sys.*` 的分层关系、同步求值边界、watch 轮询限制与平台可用面。
-> 实现：`crates/wang-core/src/builtins.rs`（`Sys.FsSeek` 原语）、`crates/wang-core/src/builtin_packages.rs`（注册）、`crates/wang-core/stdlib/io.wang`；测试 `crates/wang-core/stdlib/tests/io.test.wang`、`examples/tests.test.wang`。
+> 实现：`crates/wang-core/src/builtins.rs`（`Sys.FsSeek` 原语）、`crates/wang-core/src/builtin_packages.rs`（注册）、`crates/wang-core/stdlib/Io.wang`；测试 `crates/wang-core/stdlib/tests/Io.test.wang`、`examples/tests.test.wang`。
 
 ## 总览
 

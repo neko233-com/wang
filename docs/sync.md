@@ -2,10 +2,10 @@
 
 > VM 与 Windows x64 原生程序都检查并应用 `AtomicI64` / `AtomicBool` 的内存序。CAS 的第 4 个实参仍按源码顺序求值一次，并传入原生运行库。
 
-> 内置包（非外挂库）：门面在 `crates/wang-core/stdlib/sync.wang`，宿主原语在
+> 内置包（非外挂库）：门面在 `crates/wang-core/stdlib/Sync.wang`，宿主原语在
 > `crates/wang-core/src/builtins.rs`（解释器 / Rust `std::sync` 后端）与
 > `crates/wang-aot/src/sync_runtime.c`（Cranelift native 后端）。
-> 注册表：`crates/wang-core/src/builtin_packages.rs`；测试：`stdlib/tests/sync.test.wang`。
+> 注册表：`crates/wang-core/src/builtin_packages.rs`；测试：`stdlib/tests/Sync.test.wang`。
 
 ## 1. 定位与边界
 
@@ -249,10 +249,10 @@ while (k < w) { total += ch.receive(); k += 1; }
 
 ## 7. 相关文件
 
-- 门面：`crates/wang-core/stdlib/sync.wang`
+- 门面：`crates/wang-core/stdlib/Sync.wang`
 - 解释器后端：`crates/wang-core/src/builtins.rs`（`sys.sync_*` 分派臂与全局表）
 - native 后端：`crates/wang-aot/src/sync_runtime.c`
 - 分派映射：`crates/wang-aot/src/lib.rs`（opcode 100–133）、
   `crates/wang-aot/src/runtime_types.c`（信封桥接）
-- 测试：`crates/wang-core/stdlib/tests/sync.test.wang`
+- 测试：`crates/wang-core/stdlib/tests/Sync.test.wang`
 - 规格：`openspec/specs/stdlib-sync/spec.md`

@@ -1,6 +1,6 @@
 # heap：按键调整的稳定优先队列
 
-[源码](../crates/wang-core/stdlib/heap.wang) 使用 Wang 编写，直接 `import heap;`，不需要 `wang.toml` 依赖。用于房间匹配、优先任务和[到期时间管理](timer.md)，不是内存堆或 GC 接口。
+[源码](../crates/wang-core/stdlib/Heap.wang) 使用 Wang 编写，直接 `import heap;`，不需要 `wang.toml` 依赖。用于房间匹配、优先任务和[到期时间管理](timer.md)，不是内存堆或 GC 接口。
 
 ```wang
 import heap;
@@ -37,4 +37,4 @@ fn main() {
 
 二叉堆用 List 存节点，Map 按键指向同一节点。移动时只修复下标，节点不反向引用队列。查看首项不遍历；一次调整沿树高移动，最多 O(log n) 次比较。**这不是整个操作的复杂度承诺**：解释器 Map 目前线性查找，含键查找或删除的操作最坏仍为 O(n)。队列占用 O(n) 空间。
 
-单所有者使用，不提供线程同步。仅依赖字符串、整数、List 和 Map。没有平台权限、初始化副作用、反射保留项或其他包依赖。仅导入 heap 时不应装入 timer。见[边界与排列用例](../crates/wang-core/stdlib/tests/heap.test.wang)。[Windows 局部轮询对照](../openspec/changes/avoid-timer-poll-snapshots/verification.md) 不代表跨平台、裁剪或发布验收。
+单所有者使用，不提供线程同步。仅依赖字符串、整数、List 和 Map。没有平台权限、初始化副作用、反射保留项或其他包依赖。仅导入 heap 时不应装入 timer。见[边界与排列用例](../crates/wang-core/stdlib/tests/Heap.test.wang)。[Windows 局部轮询对照](../openspec/changes/avoid-timer-poll-snapshots/verification.md) 不代表跨平台、裁剪或发布验收。

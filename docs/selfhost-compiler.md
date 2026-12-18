@@ -52,11 +52,11 @@ $compiler = (Resolve-Path ./target/bootstrap/compile.exe).Path
 
 ```powershell
 $compiler = (Resolve-Path target/bootstrap/compile.exe).Path
-$links = @('--package', 'binary', 'crates/wang-core/stdlib/binary.wang',
-           '--package', 'stopwatch', 'crates/wang-core/stdlib/stopwatch.wang')
-& $compiler crates/wang-core/stdlib/tests/binary.test.wang c @links > target/bootstrap/binary.c
+$links = @('--package', 'binary', 'crates/wang-core/stdlib/Binary.wang',
+           '--package', 'stopwatch', 'crates/wang-core/stdlib/Stopwatch.wang')
+& $compiler crates/wang-core/stdlib/tests/Binary.test.wang c @links > target/bootstrap/binary.c
 if ($LASTEXITCODE) { throw 'package compilation failed' }
-& $compiler crates/wang-core/stdlib/tests/stopwatch.test.wang test-c @links > target/bootstrap/tests.c
+& $compiler crates/wang-core/stdlib/tests/Stopwatch.test.wang test-c @links > target/bootstrap/tests.c
 if ($LASTEXITCODE) { throw 'test compilation failed' }
 cl /nologo /std:c11 /O2 /TC /Fo:target/bootstrap/tests.obj /Fe:target/bootstrap/tests.exe target/bootstrap/tests.c
 if ($LASTEXITCODE) { throw 'link failed' }
@@ -85,7 +85,7 @@ if ($LASTEXITCODE) { throw 'link failed' }
 - `[T]` 与 `List<T>` 在 IR 中分别记作 `A:T`、`L:T`，共用可变存储，静态类型不能任意互换。`Split` 返回 `[string]`。字面量可以从形参、字段、返回值或标注接收类型，如 `let rows: [[int64]] = [[], [1, 2]];`。无上下文的空数组报错。非空字面量以首元素为基础推断，不承诺完整宿主的数值混合规则。
 - 数组元素依源码顺序只求值一次；传参和赋值保留别名。支持下标、Len、Get、Set、Push、Pop、Insert、Remove、Clear，标量 Contains 及字符串 Join。下标保留 64 位宽度，访问长度为 1 的数组时 `4294967296` 不会绕回 0。数组相等比较未支持。
 - 字段和方法分别建表，`schedule.expression` 与 `schedule.expression()` 按语法区分。支持严格十进制 `ParseI64`。自举 C 的 ToUpper / ToLower 仅接受 ASCII，非 ASCII 大小写映射明确报错；普通字符串、分割和拼接仍支持 UTF-8。词法器在编译自身时实际使用字符数组。
-- `cli` 是终端渲染包（颜色、表格、进度条），并非 Rust 编写的 Wang 命令行工具。测试包命令示例：`& $compiler crates/wang-core/stdlib/tests/cron.test.wang test-c --package cron crates/wang-core/stdlib/cron.wang > target/bootstrap/cron.c`。用前文的 C 编译步骤链接它后再运行。
+- `cli` 是终端渲染包（颜色、表格、进度条），并非 Rust 编写的 Wang 命令行工具。测试包命令示例：`& $compiler crates/wang-core/stdlib/tests/Cron.test.wang test-c --package cron crates/wang-core/stdlib/Cron.wang > target/bootstrap/cron.c`。用前文的 C 编译步骤链接它后再运行。
 
 ### JSON、队列、数学与编码
 

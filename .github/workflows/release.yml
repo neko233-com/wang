@@ -55,9 +55,9 @@ jobs:
         run: ./target/release/wang test examples/tests.test.wang -j 8
       - name: Built-in package tests
         run: |
-          ./target/release/wang test crates/wang-core/stdlib/tests/datetime.test.wang -j 4
-          ./target/release/wang test crates/wang-core/stdlib/tests/cron.test.wang -j 4
-          ./target/release/wang test crates/wang-core/stdlib/tests/cli.test.wang -j 4
+          ./target/release/wang test crates/wang-core/stdlib/tests/DateTime.test.wang -j 4
+          ./target/release/wang test crates/wang-core/stdlib/tests/Cron.test.wang -j 4
+          ./target/release/wang test crates/wang-core/stdlib/tests/Cli.test.wang -j 4
       - name: AOT consistency across seven samples
         run: bash scripts/verify-aot.sh ./target/release/wang
       - name: Wasm bundle smoke
