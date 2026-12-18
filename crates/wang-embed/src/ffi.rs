@@ -938,15 +938,12 @@ pub extern "C" fn wang_embed_value_set_key(
         Ok(key) => key,
         Err(status) => return status.as_i32(),
     };
-    let item = match unsafe { resolve_arg(engine, handle, &*item) } {
+    let arg = unsafe { &*item };
+    let item = match unsafe { resolve_arg(engine, handle, arg) } {
         Ok(item) => item,
         Err(status) => return status.as_i32(),
     };
-    let target = match engine.value_get_mut(handle) {
-        Ok(target) => target,
-        Err(status) => return status.as_i32(),
-    };
-    crate::values_abi::value_set_key(target, key, item)
+    engine.value_set_key(handle, key, arg, item)
         .map_or_else(|s| s.as_i32(), |_| WangStatus::Ok.as_i32())
 }
 

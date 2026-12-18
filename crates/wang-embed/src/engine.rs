@@ -554,6 +554,66 @@ impl WangEngine {
         Ok(())
     }
 
+    pub(crate) fn value_set_key(
+        &mut self,
+        handle: WangValueHandle,
+        key: &str,
+        arg: &WangValue,
+        mut value: Value,
+    ) -> Result<(), WangStatus> {
+        if self.set_current_class_scalar(handle, key, arg, &mut value)? {
+            return Ok(());
+        }
+        crate::values_abi::value_set_key(self.value_get_mut(handle)?, key, value)
+    }
+
+    // A live token is also usable for host-created and historical values;
+    // only a concrete class in the currently installed checked generation
+    // has this scalar field contract.
+    fn set_current_class_scalar(
+        &self,
+        token: WangValueHandle,
+        key: &str,
+        arg: &WangValue,
+        value: &mut Value,
+    ) -> Result<bool, WangStatus> {
+        use wang_core::reflection::{FieldWrite, FieldWriteSlot};
+        use wang_core::types::Type;
+
+        let Some(project) = self.vm.project() else { return Ok(false); };
+        let origin = ValueOrigin::from_project(Some(project));
+        if !self.values.origin(token)?.same_as(&origin) {
+            return Ok(false);
+        }
+        let Value::Obj(handle) = self.values.get_from(token, &origin)? else {
+            return Ok(false);
+        };
+        let mut object = handle.try_borrow_mut().map_err(|_| WangStatus::Invalid)?;
+        let Some(class) = project.structs.get(&object.key).filter(|def|
+            !object.is_runtime_resource() && !def.is_value
+                && def.type_params.is_empty() && def.generic_instance.is_none())
+        else { return Ok(false); };
+        let Some(ty) = class.field_type(key) else { return Ok(false); };
+        if !matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str) {
+            // Non-scalar and unknown/dynamic field policy is unchanged here.
+            return Ok(false);
+        }
+
+        let field = FieldWrite::resolve(class, key).ok_or(WangStatus::Invalid)?;
+        let FieldWriteSlot::Writable { index, name, ty } = field.slot else {
+            return Err(WangStatus::Invalid);
+        };
+        let Some((actual, slot)) = object.fields.get_mut(index) else {
+            return Err(WangStatus::Invalid);
+        };
+        if actual.as_str() != name {
+            return Err(WangStatus::Invalid);
+        }
+        check_call_argument(ty, arg, value).map_err(|_| WangStatus::Invalid)?;
+        *slot = std::mem::replace(value, Value::Void);
+        Ok(true)
+    }
+
     pub fn value_len(&self, handle: WangValueHandle) -> Result<usize, WangStatus> {
         self.values.len(handle)
     }

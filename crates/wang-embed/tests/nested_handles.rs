@@ -99,15 +99,16 @@ fn integer(i: i64) -> WangValue {
 fn nested_wang_inventory_shares_cells_not_slots() {
     let e = Engine::new();
     e.eval(r#"
-        class Hero { bag: List<int>; }
+        class Hero { bag: List<int>; hp: int8; readonly badge: int32; }
         fn party() -> List<Hero> {
             let items: List<int> = List.New();
             items.Push(21);
             let heroes: List<Hero> = List.New();
-            heroes.Push(new Hero { bag: items });
+            heroes.Push(new Hero { bag: items, hp: 21, badge: 7 });
             return heroes;
         }
         fn equipped(hero: Hero) -> int { return hero.bag.Get(0); }
+        fn score(hero: Hero) -> int8 { return hero.hp; }
         fn item(items: List<int>) -> int { return items.Get(0); }
     "#);
     assert_eq!(e.call("party", &[]).kind, WangValueKind::Array as i32);
@@ -132,7 +133,30 @@ fn nested_wang_inventory_shares_cells_not_slots() {
     assert_eq!(e.live(), 4);
     assert_eq!(wang_embed_result_handle(e.0), party);
 
+    let set = |name: &str, item: &WangValue| {
+        wang_embed_value_set_key(e.0, hero, name.as_ptr().cast(), name.len(), item)
+    };
+    let read = |name: &str, expected| {
+        let mut field = integer(-91);
+        assert_eq!(wang_embed_value_get_key(
+            e.0, hero, name.as_ptr().cast(), name.len(), &mut field,
+        ), 0);
+        assert_eq!((field.kind, field.i), (WangValueKind::Int as i32, expected));
+    };
+    read("hp", 21);
+    assert_eq!(set("hp", &integer(42)), 0);
+    read("hp", 42);
+    let flag = WangValue { kind: WangValueKind::Bool as i32, i: 1, ..Default::default() };
+    for (name, item) in [("hp", flag), ("hp", integer(128)), ("badge", integer(23))] {
+        assert_eq!(set(name, &item), WangStatus::Invalid.as_i32(), "{name}");
+        read("hp", 42);
+        read("badge", 7);
+        assert_eq!(e.live(), 4);
+        assert_eq!(wang_embed_result_handle(e.0), party);
+    }
+
     e.release(party);
+    assert_eq!(e.call("score", &[handle(hero)]).i, 42);
     assert_eq!(wang_embed_value_set_index(e.0, bag, 0, &integer(37)), 0);
     assert_eq!(e.first(alias), 37);
     assert_eq!(e.call("equipped", &[handle(hero)]).i, 37);
