@@ -18,7 +18,7 @@
 | 函数 / 方法 / 字段 / 局部变量 | `snake_case` | `heal`、`player_name`、`current_hp` |
 | 全局常量 | `UPPER_SNAKE_CASE` | `MAX_LEVEL`、`DEFAULT_SPEED` |
 | 注解名 | `PascalCase`；点分名称的每段同样命名 | `@Test`、`@Equals`、自定义 `@App.JsonName` |
-| 新业务源码文件 | 推荐 `PascalCase` 文件名，保留工具规定的后缀 | `DemoController.wang`、`DemoController.test.wang` |
+| 一方 Wang 源码文件 | 本仓库统一采用 `PascalCase`；策略或变体可用下划线分隔 `PascalCase` 段 | `DemoController.wang`、`ConditionHandler_Distance.wang`、`DemoController.test.wang` |
 | 导入别名 | `snake_case`，不必与文件名相同 | `import "DemoController.wang" as demo_controller;` |
 
 补充：
@@ -26,7 +26,8 @@
 - 布尔变量 / 字段用 `is_` / `has_` / `can_` 前缀：`is_alive`、`has_armor`。
 - 集合命名用复数：`tags`、`skills`；队列 / 列表保持类型语义一致。
 - 注解按精确大小写引用，不做大小写折叠。参数键仍用 `snake_case`，既定选项值不改（如 `type = json`）。这是命名约定；内建行为以各实际入口为准。
-- 保留工具固定名称（如 `wang.toml`、`wang.project.toml`、`wang.lock`）及清单、锁或工具已指定的入口路径。不批量改名，也不做仅大小写变更。
+- 这是本仓库的命名约定，不是语言限制；`condition_handler_distance.wang` 仍合法。清单显式声明入口；入口和路径导入按实际文件名拼写，包括大小写。工具不自动将旧文件名改写为新名称。
+- 保留工具固定名称（如 `wang.toml`、`wang.project.toml`、`wang.lock`）和约定后缀（如 `.test.wang`、`.script.wang`）。
 
 ## 3. 统一用 `class`
 
