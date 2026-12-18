@@ -1939,24 +1939,31 @@ fn cmd_build_bin(
     // A requested profile is an admission boundary. An unknown one must
     // not open the incremental cache or run this package's lifecycle hooks.
     validate_profile(&project, module_profile)?;
-    let cache = if incremental { wang_aot::NativeObjectCache::open_current() } else { None };
-    with_lifecycle(&project, module_profile, || {
-        cmd_build_bin_inner(
-            path,
-            out,
-            &mode,
-            runtime,
-            use_bundle,
-            plugins,
-            target,
-            fast_compile,
-            prune,
-            module_profile,
-            incremental,
-            cache.as_ref(),
-            None,
-        )
-    })
+    let build = || {
+        let cache = if incremental { wang_aot::NativeObjectCache::open_current() } else { None };
+        with_lifecycle(&project, module_profile, || {
+            cmd_build_bin_inner(
+                path,
+                out,
+                &mode,
+                runtime,
+                use_bundle,
+                plugins,
+                target,
+                fast_compile,
+                prune,
+                module_profile,
+                incremental,
+                cache.as_ref(),
+                None,
+            )
+        })
+    };
+    if incremental {
+        native_build_session::with_incremental_report_slot(&project.root, out, build)
+    } else {
+        build()
+    }
 }
 
 fn cmd_build_bin_inner(
@@ -2053,20 +2060,11 @@ fn cmd_build_bin_inner(
         };
         let dir = out.map(Path::to_path_buf).unwrap_or_else(|| build.root.join("build"));
         let pack = dir.join("wang.pack.json");
-        if freestanding.is_some() && !build.program.uses_typed_tasks() {
-            // The ordinary local Win64 linker writes its .obj and PE before
-            // the report. Refuse a pack slot we already know is invalid
-            // before either binary changes. This is not a commit protocol.
-            match native_build_session::plain_metadata(&pack) {
-                Ok(None) => {}
-                Ok(Some(meta)) if meta.is_file() => {}
-                Ok(Some(_)) => return Err(format!(
-                    "E_NATIVE_OUTPUT_SLOT: pack report is not a regular file: {}", pack.display(),
-                )),
-                Err(error) => return Err(format!(
-                    "E_NATIVE_OUTPUT_SLOT: cannot inspect pack report {}: {error}", pack.display(),
-                )),
-            }
+        if incremental_requested || (freestanding.is_some() && !build.program.uses_typed_tasks()) {
+            // Check the actual linker output even if cache opening missed or
+            // the output changed after the early incremental preflight.
+            // This is not an output commit protocol.
+            native_build_session::require_pack_report_slot(&pack)?;
         }
         let product = wang_aot::build_bin_selected(
             input, out, target, fast_compile, subsystem, &packages,

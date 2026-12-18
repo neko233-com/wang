@@ -92,6 +92,31 @@ pub(super) fn plain_metadata(path: &Path) -> io::Result<Option<Metadata>> {
     Ok(Some(metadata))
 }
 
+pub(super) fn require_pack_report_slot(pack: &Path) -> Result<(), String> {
+    match plain_metadata(pack) {
+        Ok(None) => Ok(()),
+        Ok(Some(meta)) if meta.is_file() => Ok(()),
+        Ok(Some(_)) => Err(format!(
+            "E_NATIVE_OUTPUT_SLOT: pack report is not a regular file: {}", pack.display(),
+        )),
+        Err(error) => Err(format!(
+            "E_NATIVE_OUTPUT_SLOT: cannot inspect pack report {}: {error}", pack.display(),
+        )),
+    }
+}
+
+// Check placement before invoking the closure that opens the real cache
+// and enters the build lifecycle. A valid slot is not an output reservation.
+pub(super) fn with_incremental_report_slot(
+    project_root: &Path,
+    out: Option<&Path>,
+    start: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let dir = out.map(Path::to_path_buf).unwrap_or_else(|| project_root.join("build"));
+    require_pack_report_slot(&dir.join(PACK))?;
+    start()
+}
+
 pub(super) fn ordinary_stem(name: &str) -> bool {
     if name.is_empty() || name.len() > 64
         || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))

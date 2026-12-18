@@ -37,6 +37,13 @@ impl Drop for Tree {
             let _ = fs::remove_file(self.0.join(path));
         }
         let _ = fs::remove_dir(self.0.join("product"));
+        for leaf in ["incremental-explicit", "build"] {
+            let dir = self.0.join(leaf);
+            let _ = fs::remove_file(dir.join("sentinel.exe"));
+            let _ = fs::remove_file(dir.join("sentinel.obj"));
+            let _ = fs::remove_dir(dir.join(PACK));
+            let _ = fs::remove_dir(dir);
+        }
         let _ = fs::remove_dir(&self.0);
     }
 }
@@ -97,6 +104,44 @@ impl Write for Editor<'_> {
             4 => fs::write(self.root.join("main.wang"), FIRST),
             _ => Ok(()),
         }
+    }
+}
+
+#[test]
+fn incremental_pack_slot_refuses_before_opening_cache_or_entering_lifecycle() {
+    let tree = Tree::new();
+    let explicit = tree.0.join("incremental-explicit");
+    let default = tree.0.join("build");
+    fs::create_dir(&explicit).unwrap();
+    fs::create_dir(&default).unwrap();
+    let mut starts = 0;
+    for (requested, occupied, other) in [
+        (Some(explicit.as_path()), explicit.as_path(), default.as_path()),
+        (None, default.as_path(), explicit.as_path()),
+    ] {
+        fs::create_dir(occupied.join(PACK)).unwrap();
+        fs::write(occupied.join("sentinel.exe"), b"peer executable").unwrap();
+        fs::write(occupied.join("sentinel.obj"), b"peer object").unwrap();
+        let error = with_incremental_report_slot(&tree.0, requested, || {
+            starts += 1;
+            Err("test opener called".into())
+        }).unwrap_err();
+        assert!(error.starts_with("E_NATIVE_OUTPUT_SLOT: pack report is not a regular file:"), "{error}");
+        assert_eq!(starts, 0);
+        assert_eq!(fs::read(occupied.join("sentinel.exe")).unwrap(), b"peer executable");
+        assert_eq!(fs::read(occupied.join("sentinel.obj")).unwrap(), b"peer object");
+        assert!(occupied.join(PACK).is_dir());
+        // An explicit valid slot ignores the occupied default slot, and
+        // vice versa. The injected continuation can never open DPAPI.
+        let alternate = if requested.is_some() { None } else { Some(other) };
+        assert_eq!(with_incremental_report_slot(&tree.0, alternate, || {
+            starts += 1;
+            Ok(())
+        }), Ok(()));
+        assert_eq!(starts, 1);
+        starts = 0;
+        assert!(!other.join(PACK).exists());
+        fs::remove_dir(occupied.join(PACK)).unwrap();
     }
 }
 
