@@ -164,6 +164,93 @@ fn finite_release_producer_and_explicit_consumer_agree() {
 }
 
 #[test]
+fn finite_encrypted_prior_image_reissue_keeps_live_state() {
+    use std::num::NonZeroU64;
+    use wang_core::{
+        interp::trusted_activation::{
+            prepare_finite_app_release, FiniteProtectedSession, FiniteReleaseProtection,
+        },
+        wanglib::publisher::encrypted::EncryptedPublisherPolicy,
+    };
+
+    const A: &str = "hot var score: int32 = 40; fn main() -> int32 { score += 2; return score; }";
+    const B: &str = "hot var score: int32 = 900; fn main() -> int32 { score += 5; return score; }";
+    let archive = |source: &str| {
+        let program = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        encode_for(&Build::from_checked(program, ".".into(), "test-game", "1"), "app").unwrap()
+    };
+    let a = archive(A);
+    let b = archive(B);
+    let hash = |bytes: &[u8]| -> [u8; 32] { Sha256::digest(bytes).into() };
+    let a_inner = hash(&a);
+    let b_inner = hash(&b);
+    assert_ne!(a_inner, b_inner);
+
+    let key = Ed25519KeyPair::from_seed_unchecked(&[91; 32]).unwrap();
+    let public = key.public_key().as_ref().try_into().unwrap();
+    let policy = PublisherPolicy::new(public, "test-game", "stable", ArchiveTarget::App).unwrap();
+    let secret = [92; 32];
+    let recipient = [93; 16];
+    let encryption = || EncryptedPublisherPolicy::new(&policy, &secret, recipient, 3).unwrap();
+    let protect = encryption();
+    let wire = |payload: &[u8], sequence: u64| {
+        prepare_finite_app_release(payload, NonZeroU64::new(sequence).unwrap(),
+            FiniteReleaseProtection::Encrypted(&protect),
+            |message| Some(key.sign(message).as_ref().try_into().unwrap())).unwrap()
+    };
+    let a41 = wire(&a, 41);
+    let b42 = wire(&b, 42);
+    // Re-sign the same exact inner archive as A41; never replay its old envelope.
+    let a43 = wire(&a, 43);
+    assert!(a41.len() + b42.len() + a43.len() <= 8 * 1024);
+    let wires = [hash(&a41), hash(&b42), hash(&a43)];
+    assert!(wires[0] != wires[1] && wires[0] != wires[2] && wires[1] != wires[2]);
+
+    let config = || Config {
+        profile: [94; 32],
+        verifier: Verifier::Encrypted { policy: encryption(), credential_id: [95; 32] },
+        max_capabilities: BTreeSet::new(),
+    };
+    let mut service = Provider {
+        binding: config().deployment_binding().unwrap(),
+        slot: AuthoritativeSlot::Fresh { bootstrap_wire_sha256: wires[0] },
+        objects: BTreeMap::new(), compares: 0, lost_ack: false,
+        unobservable_after_compare: false, unavailable: false,
+    };
+    {
+        let mut app = FiniteProtectedSession::open(config(), &mut service, Some(&a41)).unwrap();
+        let stamp = app.committed_stamp().unwrap();
+        assert_eq!((stamp.sequence.get(), stamp.inner_sha256), (41, a_inner));
+        assert_eq!(app.run_committed().unwrap(), 42);
+
+        assert_eq!(app.activate_idle(&b42).unwrap(), Activation::Reloaded);
+        let stamp = app.committed_stamp().unwrap();
+        assert_eq!((stamp.sequence.get(), stamp.inner_sha256), (42, b_inner));
+        assert_eq!(app.run_committed().unwrap(), 47);
+
+        assert_eq!(app.activate_idle(&a43).unwrap(), Activation::Reloaded);
+        let stamp = app.committed_stamp().unwrap();
+        assert_eq!((stamp.sequence.get(), stamp.inner_sha256), (43, a_inner));
+        assert_eq!(app.run_committed().unwrap(), 49);
+    }
+
+    // The in-memory provider published exactly three compare-and-swaps.
+    // Its retention proves byte identity, not durable storage or code reclamation.
+    assert_eq!(service.compares, 3);
+    let AuthoritativeSlot::Enrolled(record) = &service.slot else { panic!("expected enrolled slot"); };
+    let bytes = record.bytes();
+    assert_eq!(bytes.len(), 112);
+    assert_eq!(&bytes[..8], b"WANGACT\x01");
+    assert_eq!(&bytes[40..48], &43u64.to_le_bytes());
+    assert_eq!(&bytes[48..80], a_inner.as_slice());
+    assert_eq!(&bytes[80..112], wires[2].as_slice());
+    assert_eq!(service.objects.len(), 3);
+    for (digest, exact) in wires.iter().zip([&a41, &b42, &a43]) {
+        assert_eq!(service.objects.get(digest), Some(exact));
+    }
+}
+
+#[test]
 fn sdk_retains_external_borrowed_fence_and_reports_unobservable_commit() {
     let key = Ed25519KeyPair::from_seed_unchecked(&[59; 32]).unwrap();
     let public = key.public_key().as_ref().try_into().unwrap();
