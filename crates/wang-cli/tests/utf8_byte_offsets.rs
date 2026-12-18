@@ -20,7 +20,7 @@ use std::{
 use windows_job::{Capture, Image};
 
 const CLI: &str = env!("CARGO_BIN_EXE_wang");
-const PROGRAM: &str = include_str!("support/utf8_string_units.wang");
+const PROGRAM: &str = include_str!("support/Utf8StringUnits.wang");
 const GOOD: &str = concat!(
     "scalars=5 zero=2 x=4 bytes=9\n",
     "b\"cc8100f09f9880\"\nb\"00\"\nb\"65cc8100f09f988078\"\nb\"cc8100f09f9880\"\n",

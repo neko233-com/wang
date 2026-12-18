@@ -47,8 +47,8 @@ Scripts curtos dispensam a função `main`. O valor da última expressão aparec
 & $wang script -e 'let who = args[0]; "Hello, {who}!"' -- Wang
 '{"id":42}' | & $wang script --input -e 'Json.Order.Get(Json.Order.Parse(input), "id")'
 ' A ', ' B ' | & $wang script --each -e '"{lineNo}: {line.Trim()}"'
-& $wang script --check scripts/wang-source-report.script.wang
-& $wang script scripts/wang-source-report.script.wang -- crates/wang-core/stdlib
+& $wang script --check scripts/WangSourceReport.script.wang
+& $wang script scripts/WangSourceReport.script.wang -- crates/wang-core/stdlib
 ```
 
 `--input` lê toda a entrada de uma vez; `--each` processa uma linha por vez. Envie dados externos pela entrada padrão ou depois de `--`, sem inseri-los no código. `--check` verifica o programa sem executá-lo, mas não cria um ambiente isolado.

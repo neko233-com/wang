@@ -47,8 +47,8 @@ fn main() {
 & $wang script -e 'let who = args[0]; "Hello, {who}!"' -- Wang
 '{"id":42}' | & $wang script --input -e 'Json.Order.Get(Json.Order.Parse(input), "id")'
 ' A ', ' B ' | & $wang script --each -e '"{lineNo}: {line.Trim()}"'
-& $wang script --check scripts/wang-source-report.script.wang
-& $wang script scripts/wang-source-report.script.wang -- crates/wang-core/stdlib
+& $wang script --check scripts/WangSourceReport.script.wang
+& $wang script scripts/WangSourceReport.script.wang -- crates/wang-core/stdlib
 ```
 
 `--input`은 전체 입력을 한 번에 읽고 `--each`는 한 줄씩 처리합니다. 외부 데이터는 코드에 삽입하지 말고 표준 입력이나 `--` 뒤의 인수로 전달하세요. `--check`는 실행 전 검사이며 샌드박스가 아닙니다.

@@ -69,7 +69,7 @@ Run an expression, a UTF-8 file or a stream without creating a project or writin
 wang script -e '6 * 7'
 '{"id":42}' | wang script --input -e 'Json.Order.Get(Json.Order.Parse(input), "id")'
 wang script -e 'let who = args[0]; "Hello, {who}!"' -- Wang
-wang script scripts/wang-source-report.script.wang -- crates/wang-core/stdlib
+wang script scripts/WangSourceReport.script.wang -- crates/wang-core/stdlib
 ' one ', ' two ' | wang script --each -e '"{lineNo}: {line.Trim()}"'
 ```
 

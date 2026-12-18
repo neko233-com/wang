@@ -31,7 +31,7 @@ fn import_qualifier_is_a_static_store_destination() {
 
 #[test]
 fn operation_failure_stops_before_the_second_locator() {
-    let source = include_str!("fixtures/compound-div-zero.wang");
+    let source = include_str!("fixtures/CompoundDivZero.wang");
     let checked = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(checked, false).unwrap();

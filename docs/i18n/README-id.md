@@ -47,8 +47,8 @@ Skrip singkat tidak memerlukan fungsi `main`. Nilai ekspresi terakhir ditampilka
 & $wang script -e 'let who = args[0]; "Hello, {who}!"' -- Wang
 '{"id":42}' | & $wang script --input -e 'Json.Order.Get(Json.Order.Parse(input), "id")'
 ' A ', ' B ' | & $wang script --each -e '"{lineNo}: {line.Trim()}"'
-& $wang script --check scripts/wang-source-report.script.wang
-& $wang script scripts/wang-source-report.script.wang -- crates/wang-core/stdlib
+& $wang script --check scripts/WangSourceReport.script.wang
+& $wang script scripts/WangSourceReport.script.wang -- crates/wang-core/stdlib
 ```
 
 `--input` membaca seluruh masukan, sedangkan `--each` memproses satu baris per langkah. Kirim data eksternal melalui masukan standar atau setelah `--`, jangan sisipkan ke kode. `--check` memeriksa program tanpa menjalankannya, tetapi tidak mengisolasi proses.

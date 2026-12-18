@@ -45,7 +45,7 @@ if (!$NoDocker) {
             Expect (docker @opts run examples/Hello.wang) 'hello wang, total = 10'
             Expect (docker @opts script -e '6 * 7') '42'
             Expect (' 你好 ' | docker @opts script --input -e 'input.Trim()') '你好'
-            Expect ('{"k":42}' | docker @opts script --each scripts/json-field.script.wang -- k) '42'
+            Expect ('{"k":42}' | docker @opts script --each scripts/JsonField.script.wang -- k) '42'
             docker @opts format . --check
             docker @opts test . --strict -q -j 8
         } finally {

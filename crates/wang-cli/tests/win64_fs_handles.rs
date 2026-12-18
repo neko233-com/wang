@@ -109,7 +109,7 @@ fn sequential_handles_are_typed_and_retired_before_slot_reuse() {
     let source = workspace(&scratch.0, "source");
     fs::write(
         source.join("main.wang"),
-        include_str!("support/win64_fs_handles.wang"),
+        include_str!("support/Win64FsHandles.wang"),
     )
     .unwrap();
     check_streams(&source, Path::new(CLI), "run main.wang");

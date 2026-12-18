@@ -1,6 +1,6 @@
 // Use with --each. Emit a field as JSON, retaining types and literal dotted keys.
 if (args.Len() != 1) {
-    Io.Eprintln("usage: wang script --each scripts/json-field.script.wang -- <field>")
+    Io.Eprintln("usage: wang script --each scripts/JsonField.script.wang -- <field>")
     return 2
 }
 if (line.Trim().Len() == 0) {

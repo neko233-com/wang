@@ -90,8 +90,8 @@ try {
         first=@('restart-a.wanglib',4096,'ordinary-app-restart-a','')
         second=@('restart-b.wanglib',4096,'ordinary-app-restart-b','')
         c_source=@('ordinary_app_restart.c',8192,'authored-c-restart-consumer',"$fixture/ordinary_app_restart.c")
-        a_source=@('ordinary_app_restart_a.wang',1024,'authored-app-restart-a',"$fixture/ordinary_app_restart_a.wang")
-        b_source=@('ordinary_app_restart_b.wang',1024,'authored-app-restart-b',"$fixture/ordinary_app_restart_b.wang")
+        a_source=@('OrdinaryAppRestartA.wang',1024,'authored-app-restart-a',"$fixture/OrdinaryAppRestartA.wang")
+        b_source=@('OrdinaryAppRestartB.wang',1024,'authored-app-restart-b',"$fixture/OrdinaryAppRestartB.wang")
     }
     ExactKeys $spec.inputs @($roles.Keys) 'restart input roster'
     ExactKeys $binding.roles @($roles.Keys) 'same-source producer role roster'

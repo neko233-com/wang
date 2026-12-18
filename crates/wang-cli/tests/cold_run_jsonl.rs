@@ -18,7 +18,7 @@ use std::{env, fs};
 use windows_job::{Capture, Image};
 
 const CLI: &str = env!("CARGO_BIN_EXE_wang");
-const SOURCE: &str = include_str!("support/cold_run_jsonl.wang");
+const SOURCE: &str = include_str!("support/ColdRunJsonl.wang");
 const PASSED: &[u8] = b"values and owners intact\n";
 
 struct Scratch(PathBuf);

@@ -20,7 +20,7 @@
 
 ### 2.1 `wang check` — gizmo
 
-命令：`wang check ergonomics/newcomer/gizmo_drag.wang`
+命令：`wang check ergonomics/newcomer/GizmoDrag.wang`
 
 ```text
 ok: 1 module(s), 3 function(s), 1 struct(s)
@@ -29,7 +29,7 @@ EXIT=0
 
 ### 2.2 `wang check` — ping
 
-命令：`wang check ergonomics/newcomer/ping_handler.wang`
+命令：`wang check ergonomics/newcomer/PingHandler.wang`
 
 ```text
 ok: 1 module(s), 2 function(s), 0 struct(s)

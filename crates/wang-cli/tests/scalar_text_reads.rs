@@ -140,7 +140,7 @@ fn fresh_scalar_text_inputs_balance_without_retiring_aliases() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("support/scalar_text_reads.wang"),
+        include_str!("support/ScalarTextReads.wang"),
     )
     .unwrap();
     let exe = build(dir);
@@ -162,7 +162,7 @@ fn win64_eprintln_writes_only_the_checked_line_to_stderr() {
     fs::create_dir(&cold).unwrap();
     fs::write(
         dir.join("main.wang"),
-        include_str!("support/win64_text_stderr.wang"),
+        include_str!("support/Win64TextStderr.wang"),
     )
     .unwrap();
 

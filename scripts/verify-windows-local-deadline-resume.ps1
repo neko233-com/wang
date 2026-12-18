@@ -8,7 +8,7 @@ if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchite
 }
 $compiler = (Resolve-Path -LiteralPath $Wang).Path
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
-$src = "$root/crates/wang-cli/tests/support/resumable_local_deadline_workers.wang"
+$src = "$root/crates/wang-cli/tests/support/ResumableLocalDeadlineWorkers.wang"
 $work = [IO.Directory]::CreateDirectory("$root/build/local-deadline-verify/$([guid]::NewGuid().ToString('N'))").FullName
 
 function Read-Marker($Process) {
@@ -36,7 +36,7 @@ try {
     & $compiler build $src -o "$work/pe" --no-plugins | Out-Host
     $pack = Get-Content -Raw -LiteralPath "$work/pe/wang.pack.json" | ConvertFrom-Json
     if ($pack.target -ne 'bin-aot' -or !$pack.retention.pe_runtime) { throw 'Not an in-tree self-linked PE' }
-    $info = [Diagnostics.ProcessStartInfo]::new("$work/pe/resumable_local_deadline_workers.exe")
+    $info = [Diagnostics.ProcessStartInfo]::new("$work/pe/ResumableLocalDeadlineWorkers.exe")
     $info.WorkingDirectory = $work
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true

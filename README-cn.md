@@ -69,7 +69,7 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 wang script -e '6 * 7'
 '{"id":42}' | wang script --input -e 'Json.Order.Get(Json.Order.Parse(input), "id")'
 wang script -e 'let who = args[0]; "Hello, {who}!"' -- Wang
-wang script scripts/wang-source-report.script.wang -- crates/wang-core/stdlib
+wang script scripts/WangSourceReport.script.wang -- crates/wang-core/stdlib
 ' one ', ' two ' | wang script --each -e '"{lineNo}: {line.Trim()}"'
 ```
 

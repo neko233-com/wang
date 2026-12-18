@@ -8641,7 +8641,7 @@ mod tests {
         assert!(!imports_stderr(unused, false).unwrap());
         let denied = imports_stderr(line, true).unwrap_err();
         assert!(denied.contains("module `io` is pruned"), "{denied}");
-        let source = include_str!("../tests/fixtures/ordinary_scalar_stderr.wang");
+        let source = include_str!("../tests/fixtures/OrdinaryScalarStderr.wang");
         assert!(imports_stderr(source, false).unwrap());
         let rejected = imports_stderr("fn main() { Io.Eprintln(0.5); }", false).unwrap_err();
         assert!(rejected.contains("requires text or a checked standalone Win64 integer or bool"), "{rejected}");
@@ -9725,7 +9725,7 @@ mod tests {
     #[test]
     fn float64_extrema_lower_without_hosted_runtime_wrappers() {
         use cranelift_object::object::{self, Object, ObjectSymbol};
-        let source = include_str!("../tests/fixtures/ordinary_float64_extrema.wang");
+        let source = include_str!("../tests/fixtures/OrdinaryFloat64Extrema.wang");
         let build = in_memory_build(source);
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,

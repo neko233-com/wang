@@ -31,7 +31,7 @@ fn divrem_guards_zero_and_repairs_only_signed_carriers() {
 
 #[test]
 fn vm_observes_both_operands_before_the_unordered_error() {
-    let source = include_str!("fixtures/ordered-nan.wang");
+    let source = include_str!("fixtures/OrderedNan.wang");
     let checked = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(checked, false).unwrap();

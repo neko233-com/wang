@@ -78,7 +78,7 @@ try {
         consumer=@('hosted-idle-c.exe',1048576); host=@('wang_host.dll',64MB);
         first=@('hosted_idle_a.wanglib',4096); second=@('hosted_idle_b.wanglib',4096);
         c_source=@('hosted_idle_c_smoke.c',8192);
-        first_source=@('hosted_idle_a.wang',512); second_source=@('hosted_idle_b.wang',512)
+        first_source=@('HostedIdleA.wang',512); second_source=@('HostedIdleB.wang',512)
     }
     $root=[IO.Path]::GetDirectoryName($PSScriptRoot)
     $fixture=Join-Path $root 'crates/wang-host/tests/fixtures'

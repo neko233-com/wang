@@ -40,8 +40,8 @@ $paths += @('Cargo.toml','Cargo.lock','.cargo/config.toml','libraries/libraries.
     'examples/order_report/orders.yaml','examples/order_report/orders.csv',
     'scripts/mac-platform.ps1','scripts/script-smoke.ps1','scripts/verify-conformance.ps1',
     'scripts/generate-builtin-tests.ps1',
-    'scripts/generate-conformance.ps1','scripts/verify-aot.ps1','scripts/json-field.script.wang',
-    'scripts/wang-source-report.script.wang','benchmarks/script/run.ps1',
+    'scripts/generate-conformance.ps1','scripts/verify-aot.ps1','scripts/JsonField.script.wang',
+    'scripts/WangSourceReport.script.wang','benchmarks/script/run.ps1',
     'benchmarks/script/chart.ps1','benchmarks/script/task.ts','benchmarks/script/task.go',
     'benchmarks/script/task.rs',$bin)
 foreach ($p in $paths) {

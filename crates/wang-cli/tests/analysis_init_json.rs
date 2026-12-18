@@ -16,8 +16,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const REJECT: &str = include_str!("support/analysis_init_reject.wang");
-const ACCEPT: &str = include_str!("support/analysis_init_accept.wang");
+const REJECT: &str = include_str!("support/AnalysisInitReject.wang");
+const ACCEPT: &str = include_str!("support/AnalysisInitAccept.wang");
 const FAIL: &str = r#"Panic("analysis initializer refused");"#;
 const CLI: &str = env!("CARGO_BIN_EXE_wang");
 

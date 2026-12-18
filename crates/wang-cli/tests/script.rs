@@ -365,7 +365,7 @@ fn pipeline_extracts_typed_json_and_reports_missing_fields() {
     let s = Sandbox::new();
     s.put(
         "field.script.wang",
-        include_str!("../../../scripts/json-field.script.wang"),
+        include_str!("../../../scripts/JsonField.script.wang"),
     );
     let (stdout, stderr) = s.script(
         &["--each", "field.script.wang", "--", "a.b"],
@@ -381,7 +381,7 @@ fn source_report_checks_input_and_counts_file_types() {
     let s = Sandbox::new();
     s.put(
         "report.script.wang",
-        include_str!("../../../scripts/wang-source-report.script.wang"),
+        include_str!("../../../scripts/WangSourceReport.script.wang"),
     );
     s.put("src/a.wang", "fn a() {}");
     s.put("src/tests/a.test.wang", "@Test fn t() {}");

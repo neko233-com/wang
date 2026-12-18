@@ -93,7 +93,7 @@ fn checked_ordinary_task_invocation_keeps_source_order_and_one_arc_claim() {
     use wang_core::ir::{executable_body, Call, CallTarget, Statement};
     use wang_core::types::{IntTy, Type};
 
-    let source = include_str!("support/ordinary_task_invocation.wang");
+    let source = include_str!("support/OrdinaryTaskInvocation.wang");
     let project = build_sources("entry.wang", &[("entry.wang".into(), source.into())]).unwrap();
     let main = &project.functions[&format!("m{}::main", project.entry)];
     let body = executable_body(&project, main).unwrap().unwrap();
@@ -151,7 +151,7 @@ fn checked_ordinary_task_invocation_keeps_source_order_and_one_arc_claim() {
 #[test]
 fn checked_ordinary_task_capture_plan_preserves_existing_native_edges() {
     verify_case(
-        include_str!("support/ordinary_task_capture_plan.wang"),
+        include_str!("support/OrdinaryTaskCapturePlan.wang"),
         b"1\n3\nworker=1,3,70\n4\n5\n6\nworker=4,6,84\nscalar slots checked\n",
         b"",
     );
@@ -187,7 +187,7 @@ fn checked_ordinary_task_nonexact_width_preserves_existing_arc_borrow() {
 #[test]
 fn windows_checked_ordinary_leaf_publishes_failure_without_linking() {
     verify_case(
-        include_str!("support/checked_ordinary_task_leaf.wang"),
+        include_str!("support/CheckedOrdinaryTaskLeaf.wang"),
         b"parent saw unlinked failure\ncaller saw assertion failure\nordinary leaf returned\nordinary leaves checked\n",
         b"wang: task panic: ordinary leaf panic\nwang: task panic: assertion failed\n",
     );
@@ -295,7 +295,7 @@ fn windows_checked_ordinary_leaf_does_not_change_alias_or_direct_call() {
 #[test]
 fn windows_checked_scoped_leaf_preserves_membership_and_failure_precedence() {
     verify_case(
-        include_str!("support/checked_scoped_task_leaf.wang"),
+        include_str!("support/CheckedScopedTaskLeaf.wang"),
         b"sibling survived failure\nparent recorded failure\nsibling inherited cancellation\nparent recorded failure\nscoped checked leaf returned\nordinary site stayed unlinked\n",
         b"wang: task panic: scoped checked leaf failed\nwang: task panic: scoped checked leaf failed\nwang: task panic: scoped checked leaf failed\n",
     );
@@ -353,7 +353,7 @@ fn windows_checked_scoped_leaf_preserves_unproved_launch_and_target_guards() {
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 #[test]
 fn local_deadline_prologue_and_ready_result_agree_on_source_archive_and_pe() {
-    let source = include_str!("support/resumable_local_deadline.wang");
+    let source = include_str!("support/ResumableLocalDeadline.wang");
     let out = b"wave prologue\nframe activated\nwave prologue\ncooldown expired\nwave prologue\ninvalid cooldown stayed failed\n";
     verify_case(source, out, b"");
 
@@ -423,7 +423,7 @@ fn local_deadline_proof_refuses_escape_blocking_entry_and_hosted_override() {
 #[test]
 fn dormant_task_receives_exact_terminal_result_and_releases_captures() {
     verify_case(
-        include_str!("support/resumable_task_join.wang"),
+        include_str!("support/ResumableTaskJoin.wang"),
         b"42\n5\n5\n3\n7\n13\nresumed-and-clean\n",
         b"wang: task panic: resumable-target-failure\nwang: task panic: division by zero\n",
     );
@@ -432,7 +432,7 @@ fn dormant_task_receives_exact_terminal_result_and_releases_captures() {
 #[test]
 fn racing_readiness_and_cancellation_have_at_most_one_delivery() {
     verify_case(
-        include_str!("support/resumable_task_race.wang"),
+        include_str!("support/ResumableTaskRace.wang"),
         b"100 single deliveries\n",
         b"",
     );
@@ -441,12 +441,12 @@ fn racing_readiness_and_cancellation_have_at_most_one_delivery() {
 #[test]
 fn second_pc_parks_owns_its_spills_and_releases_the_same_ticket() {
     verify_case(
-        include_str!("support/resumable_task_two_joins.wang"),
+        include_str!("support/ResumableTaskTwoJoins.wang"),
         b"21\n41\n21\n-41\n-21\n-1\n21\n41\ntwo-joins-clean\nmain-return\nsecond-drained\n",
         b"wang: task panic: division by zero\nwang: task panic: division by zero\n",
     );
     verify_case(
-        include_str!("support/resumable_task_two_race.wang"),
+        include_str!("support/ResumableTaskTwoRace.wang"),
         b"100 second deliveries\n",
         b"",
     );
@@ -455,12 +455,12 @@ fn second_pc_parks_owns_its_spills_and_releases_the_same_ticket() {
 #[test]
 fn checked_if_chooses_one_await_and_converges_without_leaking_or_replaying() {
     verify_case(
-        include_str!("support/resumable_task_branch.wang"),
+        include_str!("support/ResumableTaskBranch.wang"),
         b"choice evaluated once\ntrue arm\nconverged once\nchoice evaluated once\nfalse arm\nconverged once\nchoice evaluated once\nchoice evaluated once\nbranch ownership clean\n",
         b"wang: task panic: arm fault\nwang: task panic: condition fault\n",
     );
     verify_case(
-        include_str!("support/resumable_task_branch_scope_race.wang"),
+        include_str!("support/ResumableTaskBranchScopeRace.wang"),
         b"100 conditional scope races\n",
         b"",
     );
@@ -469,7 +469,7 @@ fn checked_if_chooses_one_await_and_converges_without_leaking_or_replaying() {
 #[test]
 fn independently_selected_branch_groups_share_an_eight_pc_graph() {
     verify_case(
-        include_str!("support/resumable_task_graph.wang"),
+        include_str!("support/ResumableTaskGraph.wang"),
         b"10\n11\n20\n22\n82\n10\n12\n20\n21\n128\n10\n11\n20\nmulti-branch graph clean\n",
         b"wang: task panic: second predicate fault\n",
     );
@@ -614,7 +614,7 @@ fn alternating_task_registration_refuses_aliasing_actual_handles() {
 #[test]
 fn checked_resume_accumulator_keeps_ordered_typed_stores() {
     verify_case(
-        include_str!("support/resumable_task_accumulator.wang"),
+        include_str!("support/ResumableTaskAccumulator.wang"),
         b"0\n4\n1\n10\n0\n4\n1\n14\n2\n24\n3\n34\n34\n0\n4\naccumulator clean\n",
         b"wang: task panic: division by zero\n",
     );
@@ -683,7 +683,7 @@ fn checked_resume_accumulator_rejects_unproved_destinations_and_types() {
 #[test]
 fn checked_guarded_break_converges_without_repeating_or_leaking() {
     verify_case(
-        include_str!("support/resumable_task_guarded_break.wang"),
+        include_str!("support/ResumableTaskGuardedBreak.wang"),
         b"0\n100\n1\n101\n2\n902\n0\n100\n1\n101\n2\n102\n3\n103\n908\n0\n906\n0\n100\n1\nguarded break clean\n",
         b"wang: task panic: break guard fault\n",
     );
@@ -743,7 +743,7 @@ fn checked_guarded_break_rejects_other_iteration_transfers() {
 #[test]
 fn checked_counted_resume_repeats_without_replaying_or_leaking() {
     verify_case(
-        include_str!("support/resumable_task_counted_loop.wang"),
+        include_str!("support/ResumableTaskCountedLoop.wang"),
         b"enter counted range\n0\n1\n2\n3\n4\n5\n6\n7\n41\nenter counted range\n0\n1\n2\ncounted graph clean\n",
         b"wang: task panic: counted iteration fault\n",
     );
@@ -786,7 +786,7 @@ fn checked_counted_resume_rejects_unbounded_or_lexically_unproved_loops() {
 #[test]
 fn checked_nested_arms_restore_and_retire_lexical_slots() {
     verify_case(
-        include_str!("support/resumable_task_nested_graph.wang"),
+        include_str!("support/ResumableTaskNestedGraph.wang"),
         b"10\n20\n1105\n5\n105\n5\n10\n20\n2107\n7\n107\n7\n10\n14\n11\n10\n20\n10\n20\nnested lexical graph clean\n",
         b"wang: task panic: nested condition fault\nwang: task panic: nested arm fault\n",
     );
@@ -889,7 +889,7 @@ fn unsafe_conditional_continuation_shapes_fail_during_check() {
 #[test]
 fn over_capacity_fails_without_losing_a_ticket_and_unjoined_tasks_drain() {
     verify_case(
-        include_str!("support/resumable_task_limit_drain.wang"),
+        include_str!("support/ResumableTaskLimitDrain.wang"),
         b"main-return\n42\n",
         b"",
     );
@@ -1038,12 +1038,12 @@ fn second_pc_rejects_unproven_spill_and_control_flow_at_check_time() {
 #[test]
 fn sequential_joins_at_three_distinct_targets_and_eight_pcs() {
     verify_case(
-        include_str!("support/resumable_task_chain.wang"),
+        include_str!("support/ResumableTaskChain.wang"),
         b"three resumed once\nall spill epochs clean\n",
         b"wang: task panic: division by zero\nwang: task panic: division by zero\n",
     );
     verify_case(
-        include_str!("support/resumable_task_sequence_limit.wang"),
+        include_str!("support/ResumableTaskSequenceLimit.wang"),
         b"0\n1\n2\n3\n4\n5\n6\n39\n",
         b"",
     );
@@ -1092,12 +1092,12 @@ fn ninth_site_and_thirteenth_spill_are_rejected_without_blocking_fallback() {
 #[test]
 fn scoped_continuations_wait_and_propagate_terminal_events_without_waking_siblings() {
     verify_case(
-        include_str!("support/resumable_task_scope.wang"),
+        include_str!("support/ResumableTaskScope.wang"),
         b"parent drained child\nparent woke dormant child\ntoken woke dormant child\nfailure propagated without cancelling sibling\nancestor join delivered false\nmain-return before scope\nscope drained nested frame\n",
         b"wang: task panic: nested-resumable-fault\n",
     );
     verify_case(
-        include_str!("support/resumable_task_scope_race.wang"),
+        include_str!("support/ResumableTaskScopeRace.wang"),
         b"100 scoped cancellation races\n",
         b"",
     );
@@ -1108,7 +1108,7 @@ fn unsupported_runtime_targets_are_explicit_errors() {
     let dir = Scratch::new();
     fs::write(
         dir.0.join("entry.wang"),
-        include_str!("support/resumable_task_join.wang"),
+        include_str!("support/ResumableTaskJoin.wang"),
     )
     .unwrap();
     for (args, reason) in [
@@ -1146,12 +1146,12 @@ fn unsupported_runtime_targets_are_explicit_errors() {
 #[test]
 fn after_ms_ordinary_wang_can_join_resume_cancel_inherit_and_drain() {
     verify_case(
-        include_str!("support/task_after_ms.wang"),
+        include_str!("support/TaskAfterMs.wang"),
         b"zero ready\ndeadline ready\ndeadline cancelled\nscope drained\nmain released final handle\ndeadline ready\n",
         b"",
     );
     verify_case(
-        include_str!("support/task_after_ms_capacity.wang"),
+        include_str!("support/TaskAfterMsCapacity.wang"),
         b"bounded deadline capacity and restart\n",
         b"",
     );
@@ -1163,7 +1163,7 @@ fn after_ms_only_root_drains_even_when_the_handle_is_dropped() {
     let dir = Scratch::new();
     fs::write(
         dir.0.join("entry.wang"),
-        include_str!("support/task_after_ms_root_drain.wang"),
+        include_str!("support/TaskAfterMsRootDrain.wang"),
     )
     .unwrap();
 
@@ -1213,7 +1213,7 @@ fn after_ms_only_root_drains_even_when_the_handle_is_dropped() {
 #[test]
 fn after_ms_runtime_i32_has_explicit_bounds_failure_without_unstructured_trap() {
     verify_case(
-        include_str!("support/task_after_ms_dynamic.wang"),
+        include_str!("support/TaskAfterMsDynamic.wang"),
         b"40\n0\n-1\nresumable received range rejection\n60001\nordinary worker continued\n-2147483648\n60000\ndynamic deadlines drained\n",
         b"",
     );
@@ -1357,7 +1357,7 @@ fn after_ms_unsupported_routes_reject_before_native_object_or_wasm_emission() {
 #[test]
 fn channel_select_pair_observes_both_channels_and_cancels_without_publishing_index() {
     verify_case(
-        include_str!("support/channel_select_pair.wang"),
+        include_str!("support/ChannelSelectPair.wang"),
         b"-1\n10\n11\n1\n9\n0\n0\n0\n3\n0\n7\nselection scopes drained\n",
         b"",
     );

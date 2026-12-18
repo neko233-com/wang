@@ -1785,7 +1785,7 @@ mod resume_tests {
         });
         vm.attach_scheduler(scheduler.clone());
         let name = "ordinary_task_lifecycle.wang";
-        let source = include_str!("../tests/fixtures/ordinary_task_lifecycle.wang");
+        let source = include_str!("../tests/fixtures/OrdinaryTaskLifecycle.wang");
         let project = build_sources(name, &[(name.into(), source.into())]).unwrap();
         vm.load(project, false).unwrap();
         assert_eq!(vm.run().unwrap(), 0);
@@ -1807,7 +1807,7 @@ mod resume_tests {
         });
         vm.attach_scheduler(scoped.clone());
         let name = "ordinary_task_scope_edges.wang";
-        let source = include_str!("../tests/fixtures/ordinary_task_scope_edges.wang");
+        let source = include_str!("../tests/fixtures/OrdinaryTaskScopeEdges.wang");
         let project = build_sources(name, &[(name.into(), source.into())]).unwrap();
         vm.load(project, false).unwrap();
         assert_eq!(vm.run().unwrap(), 0);

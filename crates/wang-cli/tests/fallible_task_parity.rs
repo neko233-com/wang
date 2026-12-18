@@ -46,7 +46,7 @@ fn checked_task_failure_has_exact_termination_and_diagnostic() {
     let dir = Scratch::new();
     fs::write(
         dir.0.join("entry.wang"),
-        include_str!("support/fallible_panic.wang"),
+        include_str!("support/FalliblePanic.wang"),
     )
     .unwrap();
     let vm = wang(&dir.0, &["run", "entry.wang"]);
@@ -85,17 +85,17 @@ fn checked_calls_propagate_cancellation_before_consuming_their_result() {
     let cases = [
         (
             "take",
-            include_str!("support/take_call_cancel.wang"),
+            include_str!("support/TakeCallCancel.wang"),
             expected_cancelled,
         ),
         (
             "plain",
-            include_str!("support/plain_call_cancel.wang"),
+            include_str!("support/PlainCallCancel.wang"),
             expected_cancelled,
         ),
         (
             "live_waiter",
-            include_str!("support/task_call_target_false.wang"),
+            include_str!("support/TaskCallTargetFalse.wang"),
             &b"37\n"[..],
         ),
     ];
@@ -199,7 +199,7 @@ fn cancelled_await_never_delivers_a_join_result_to_later_operands() {
     let dir = Scratch::new();
     fs::write(
         dir.0.join("entry.wang"),
-        include_str!("support/task_join_boundary.wang"),
+        include_str!("support/TaskJoinBoundary.wang"),
     )
     .unwrap();
     let vm = wang(&dir.0, &["run", "entry.wang"]);

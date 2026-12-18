@@ -14,7 +14,7 @@ const MAIN: &str = include_str!("../../../tests/fixtures/d07-client/main.wang");
 const LOGIC: [(&str, &str); 3] = [
     ("app_a.wanglib", include_str!("../../../tests/fixtures/d07-client/logic-a.wang")),
     ("app_b.wanglib", include_str!("../../../tests/fixtures/d07-client/logic-b.wang")),
-    ("app_rejected.wanglib", include_str!("fixtures/ordinary_app_rollback_logic.wang")),
+    ("app_rejected.wanglib", include_str!("fixtures/OrdinaryAppRollbackLogic.wang")),
 ];
 const SOURCE_LIMIT: usize = 1024;
 const ARCHIVE_LIMIT: usize = 4096;

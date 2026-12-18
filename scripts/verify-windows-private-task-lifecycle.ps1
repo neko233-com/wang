@@ -63,16 +63,17 @@ try {
     $target = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $root 'target' }
     $wang = Join-Path $target 'debug/wang.exe'
     $nl = [string][char]10
-    $source = Join-Path $root 'crates/wang-core/tests/fixtures/ordinary_task_lifecycle.wang'
+    # Both inputs use the private linker's established lowercase scratch source and object names.
+    $source = Join-Path $base 'ordinary_task_lifecycle.wang'
+    $sourceFixture = Join-Path $root 'crates/wang-core/tests/fixtures/OrdinaryTaskLifecycle.wang'
     $expected = "task-lifecycle-held${nl}task-lifecycle-return${nl}"
     $diagnostic = ''
     if ($ScopeEdges) {
-        # Keep the ordinary generated object's name stable for the private linker.
-        $source = Join-Path $base 'ordinary_task_lifecycle.wang'
-        Copy-Item -LiteralPath (Join-Path $root 'crates/wang-core/tests/fixtures/ordinary_task_scope_edges.wang') -Destination $source
+        $sourceFixture = Join-Path $root 'crates/wang-core/tests/fixtures/OrdinaryTaskScopeEdges.wang'
         $expected = "task-scope-held${nl}task-scope-leaf-finished${nl}task-scope-return${nl}"
         $diagnostic = "wang: task panic: task-scope-edge-failure${nl}"
     }
+    [IO.File]::Copy($sourceFixture, $source, $false)
     $vm = Invoke-ProbeProcess $wang @('run', $source) 15
     if ($vm.Out -cne $expected -or $vm.Err -cne $diagnostic) {
         throw "Invalid ordinary source VM output: $($vm.Out)$($vm.Err)"

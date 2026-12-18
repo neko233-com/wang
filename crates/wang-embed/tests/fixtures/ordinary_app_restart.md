@@ -43,8 +43,8 @@ automatic VM recovery, transactionality across files, or power-loss proof.
    directory. Supply WANG_D07_RESTART_SOURCE and WANG_D07_RESTART_TREE
    (exact lowercase Git IDs), WANG_D07_RESTART_OUTPUT, and
    WANG_D07_RESTART_INPUT_SHA256 (independently measured exact raw uppercase
-   SHA-256 values joined A:B for ordinary_app_restart_a.wang and
-   ordinary_app_restart_b.wang). The producer opens both exact App images
+   SHA-256 values joined A:B for OrdinaryAppRestartA.wang and
+   OrdinaryAppRestartB.wang). The producer opens both exact App images
    before writing; each output is capped at 4 KiB. No loose source shall be
    in the consumer's execution directory.
 2. Compile ordinary_app_restart.c as C11 using /utf-8 /W4 /WX /MT,

@@ -20,7 +20,7 @@ use std::{
 use windows_job::{Capture, Image};
 
 const CLI: &str = env!("CARGO_BIN_EXE_wang");
-const PROGRAM: &str = include_str!("support/compound_numbers.wang");
+const PROGRAM: &str = include_str!("support/CompoundNumbers.wang");
 // Independent expected words, not VM-derived output or formatted floats.
 const GOLD: &[u8] = concat!(
     "1080033280\n1056964608\n",       // 3.5f, 0.5f

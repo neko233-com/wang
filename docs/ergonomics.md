@@ -40,17 +40,17 @@
 ## 2. 场景 A：3D 变换
 
 源码：
-- Wang：`ergonomics/wang/a_transform.wang`
+- Wang：`ergonomics/wang/ATransform.wang`
 - C++：`ergonomics/cpp/a_transform.cpp`
 - Rust：`ergonomics/rust/a_transform.rs`
 
 ### 2.1 Wang（解释器 + native AOT 各一次）
 
 ```
-$ wang run ergonomics/wang/a_transform.wang
+$ wang run ergonomics/wang/ATransform.wang
 result=4.0,4.0,2.0000000000000004
 
-$ wang build-bin ergonomics/wang/a_transform.wang --backend native -o build/ergo-a
+$ wang build-bin ergonomics/wang/ATransform.wang --backend native -o build/ergo-a
 $ build/ergo-a/a_transform.exe
 result=4.0,4.0,2.0000000000000004
 ```
@@ -78,7 +78,7 @@ result=4,4,2.0000000000000004
 ## 3. 场景 B：mutex 保护计数器
 
 源码：
-- Wang：`ergonomics/wang/b_mutex.wang`（`[待实测]`）
+- Wang：`ergonomics/wang/BMutex.wang`（`[待实测]`）
 - C++：`ergonomics/cpp/b_mutex.cpp`
 - Rust：`ergonomics/rust/b_mutex.rs`
 
@@ -132,7 +132,7 @@ fn main() {
 ## 4. 场景 C：FFI 创建设备（D3D12）
 
 源码：
-- Wang：`ergonomics/wang/c_ffi_d3d12.wang`（`[待实测]`）
+- Wang：`ergonomics/wang/CFfiD3d12.wang`（`[待实测]`）
 - C++：`ergonomics/cpp/c_ffi_d3d12.cpp`
 - Rust：`ergonomics/rust/c_ffi_d3d12.rs`
 
@@ -261,8 +261,8 @@ Rust C 的 14 行样板：`#[repr(C)]` ×1、`Guid` 头 + 4 字段 ×5、`#[link
 
 ```powershell
 # Wang
-.\target\debug\wang.exe run ergonomics\wang\a_transform.wang
-.\target\debug\wang.exe build-bin ergonomics\wang\a_transform.wang --backend native -o build\ergo-a
+.\target\debug\wang.exe run ergonomics\wang\ATransform.wang
+.\target\debug\wang.exe build-bin ergonomics\wang\ATransform.wang --backend native -o build\ergo-a
 
 # C++（先经 vcvars64.bat）
 cl /std:c++17 /EHsc /O2 ergonomics\cpp\a_transform.cpp

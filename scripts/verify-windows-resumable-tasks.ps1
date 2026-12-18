@@ -368,7 +368,9 @@ try {
     foreach ($mode in $Modes) {
         $env:WANG_AOT_CC = if ($mode -eq 'Hosted') { '1' } else { $null }
         foreach ($spec in $selected) {
-            $stem = "resumable_task_$spec"
+            # Keep the selector and receipt id; bare-file build outputs use the physical source stem.
+            $caseName = ($spec.Split('_') | ForEach-Object { $_.Substring(0,1).ToUpperInvariant() + $_.Substring(1) }) -join ''
+            $stem = "ResumableTask$caseName"
             $source = "$sourceRoot/$stem.wang"
             $app = $exe
             $arguments = @('run', $source)

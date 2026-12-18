@@ -3,7 +3,7 @@
 import fs
 
 if (args.Len() != 1) {
-    Io.Eprintln("usage: wang script scripts/wang-source-report.script.wang -- <directory>")
+    Io.Eprintln("usage: wang script scripts/WangSourceReport.script.wang -- <directory>")
     return 2
 }
 let root = args[0]

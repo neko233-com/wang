@@ -20,7 +20,7 @@ use std::{
 use windows_job::{Capture, Image};
 
 const CLI: &str = env!("CARGO_BIN_EXE_wang");
-const PROGRAM: &str = include_str!("support/scalar_float_order.wang");
+const PROGRAM: &str = include_str!("support/ScalarFloatOrder.wang");
 
 // Inspect exact words; +0 and -0 compare equal, and formatted floats may hide ULPs.
 // Match the source order independently at both widths, then one integer control.

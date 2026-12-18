@@ -8,6 +8,11 @@ foreach ($m in [regex]::Matches($doc, '(?m)^\| [A-F] \| `([a-z_]+)` \| `([^`]+)`
     $ledger.Add($m.Groups[1].Value, "$($m.Groups[2].Value) $($m.Groups[3].Value)")
 }
 if ($ledger.Count -ne 29) { throw 'Expected 29 continuation rows in the migration ledger' }
+$fixtureFor = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+foreach ($id in $ledger.Keys) {
+    $leaf = ($id.Split('_') | ForEach-Object { $_.Substring(0,1).ToUpperInvariant() + $_.Substring(1) }) -join ''
+    $fixtureFor.Add("crates/wang-cli/tests/support/$leaf.wang", $id)
+}
 
 # This scanner is intentionally limited to the checked-in one-line launch
 # shapes. Review new syntax (especially interpolation) before changing counts.
@@ -31,8 +36,8 @@ try {
             $sync.Remove($file)
             continue
         }
-        $stem = [IO.Path]::GetFileNameWithoutExtension($file)
-        if ($file -ne "crates/wang-cli/tests/support/$stem.wang" -or !$ledger.ContainsKey($stem)) {
+        $stem = ''
+        if (!$fixtureFor.TryGetValue($file, [ref]$stem) -or !$ledger.ContainsKey($stem)) {
             throw "Unlisted async caller: $file"
         }
         $caller = ''

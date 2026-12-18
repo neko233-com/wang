@@ -80,10 +80,10 @@ wang format report.script.wang --check
 ## 仓库内可直接使用的工具
 
 ```powershell
-wang script scripts/wang-source-report.script.wang -- crates/wang-core/stdlib
-'{"user.id":42}', '{"user.id":77}' | wang script --each scripts/json-field.script.wang -- user.id
+wang script scripts/WangSourceReport.script.wang -- crates/wang-core/stdlib
+'{"user.id":42}', '{"user.id":77}' | wang script --each scripts/JsonField.script.wang -- user.id
 ```
 
-[源码分类](../scripts/wang-source-report.script.wang)统计目录中的模块、脚本和测试路径，不代表 GitHub 使用量。[JSON 字段提取](../scripts/json-field.script.wang)按字面键提取 JSON Lines 中的值，空行跳过，缺字段报告记录号并返回 1。
+[源码分类](../scripts/WangSourceReport.script.wang)统计目录中的模块、脚本和测试路径，不代表 GitHub 使用量。[JSON 字段提取](../scripts/JsonField.script.wang)按字面键提取 JSON Lines 中的值，空行跳过，缺字段报告记录号并返回 1。
 
 运行 [CLI 集成测试](../crates/wang-cli/tests/script.rs)：`cargo test -p wang-cli --test script --locked`。10,000 行流式校验是**一条**稳定性用例，不计作 10,000 个独立测试。

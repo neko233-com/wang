@@ -9,13 +9,13 @@ if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchite
 $cli = (Resolve-Path -LiteralPath $Wang).Path
 $repo = (Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
 $case = [IO.Directory]::CreateDirectory((Join-Path $repo ('build/channel-pair-proof/physical-' + [guid]::NewGuid().ToString('N')))).FullName
-$src = Join-Path $repo 'crates/wang-cli/tests/support/channel_select_pair_workers.wang'
+$src = Join-Path $repo 'crates/wang-cli/tests/support/ChannelSelectPairWorkers.wang'
 $previous = $env:WANG_AOT_CC
 try {
     $env:WANG_AOT_CC = $null
     & $cli build $src -o $case --no-plugins
 } finally { $env:WANG_AOT_CC = $previous }
-$si=[Diagnostics.ProcessStartInfo]::new((Join-Path $case 'channel_select_pair_workers.exe'))
+$si=[Diagnostics.ProcessStartInfo]::new((Join-Path $case 'ChannelSelectPairWorkers.exe'))
 $si.UseShellExecute=$false; $si.CreateNoWindow=$true; $si.WorkingDirectory=$case
 $si.RedirectStandardOutput=$true; $si.RedirectStandardError=$true
 $p=[Diagnostics.Process]::Start($si)

@@ -44,7 +44,7 @@ fn concrete_list_recovers_identity_without_copying_existing_array_alias() {
 
 #[test]
 fn window_read_fails_after_only_one_receiver_and_one_index() {
-    let source = include_str!("fixtures/checked-index-window.wang");
+    let source = include_str!("fixtures/CheckedIndexWindow.wang");
     let checked = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(checked, false).unwrap();

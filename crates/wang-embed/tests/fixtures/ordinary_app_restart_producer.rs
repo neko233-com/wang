@@ -3,8 +3,8 @@
 use super::*;
 
 const PROGRAMS: [(&str, &str, &str); 2] = [
-    ("restart-a.wanglib", "1.0.0", include_str!("ordinary_app_restart_a.wang")),
-    ("restart-b.wanglib", "2.0.0", include_str!("ordinary_app_restart_b.wang")),
+    ("restart-a.wanglib", "1.0.0", include_str!("OrdinaryAppRestartA.wang")),
+    ("restart-b.wanglib", "2.0.0", include_str!("OrdinaryAppRestartB.wang")),
 ];
 
 #[test]

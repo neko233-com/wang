@@ -118,7 +118,7 @@ fn sys_exec_console_child_is_not_visible_in_vm_or_native_pe() {
 
     let driver = format!(
         "{}\nfn main() {{\n    run_child({}, {});\n}}\n",
-        include_str!("support/windows_child_console.wang"),
+        include_str!("support/WindowsChildConsole.wang"),
         wang_path(&probe),
         wang_path(&cwd),
     );

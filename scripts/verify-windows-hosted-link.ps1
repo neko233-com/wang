@@ -57,7 +57,7 @@ function Check([hashtable]$Got, [hashtable]$Want, [string]$Label) {
 $previous = $env:WANG_AOT_CC
 try {
     $hello = "$base/examples/Hello.wang"
-    $panic = "$base/crates/wang-cli/tests/support/fallible_panic.wang"
+    $panic = "$base/crates/wang-cli/tests/support/FalliblePanic.wang"
     $wantHello = Run $wangExe @('run', $hello)
     $wantPanic = Run $wangExe @('run', $panic)
     if ($wantPanic.err -cne ("wang: task panic: scoped-ä-失败" + [char]10)) { throw 'Unexpected panic specimen diagnostic.' }
@@ -78,7 +78,7 @@ try {
 
     $hostPanic = "$work/hosted-panic"
     Build $panic $hostPanic $false
-    Check (Run "$hostPanic/fallible_panic.exe") $wantPanic 'hosted fallible task'
+    Check (Run "$hostPanic/FalliblePanic.exe") $wantPanic 'hosted fallible task'
 
     $env:WANG_AOT_CC = $null
     $selfHello = "$work/self-linked-hello"
@@ -87,7 +87,7 @@ try {
     Check (Run "$selfHello/Hello.exe") $wantHello 'default self-linked hello'
     $selfPanic = "$work/self-linked-panic"
     Build $panic $selfPanic $true
-    Check (Run "$selfPanic/fallible_panic.exe") $wantPanic 'default self-linked fallible task'
+    Check (Run "$selfPanic/FalliblePanic.exe") $wantPanic 'default self-linked fallible task'
     'Explicit Win64 hosted link: cold/warm hello, cache reuse and fallible task passed; default self-link unchanged.'
 } finally {
     $env:WANG_AOT_CC = $previous

@@ -21,17 +21,17 @@ function Lines($File) {
 }
 $scoped = @{
     'scoped-fallible' = @{
-        file = 'crates/wang-cli/tests/support/fallible_panic.wang'
+        file = 'crates/wang-cli/tests/support/FalliblePanic.wang'
         stdout = 'before-panic','false','true','false','true','main-survived'
         stderr = 'wang: task panic: scoped-ä-失败'
     }
     'scoped-call-cancel' = @{
-        file = 'crates/wang-cli/tests/support/take_call_cancel.wang'
+        file = 'crates/wang-cli/tests/support/TakeCallCancel.wang'
         stdout = 'true','false','false','true','true','main-survived'
         stderr = @()
     }
     'scoped-join-boundary' = @{
-        file = 'crates/wang-cli/tests/support/task_join_boundary.wang'
+        file = 'crates/wang-cli/tests/support/TaskJoinBoundary.wang'
         stdout = 'false','true','false','true'
         stderr = @()
     }
