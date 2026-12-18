@@ -440,6 +440,26 @@ impl WangEngine {
         if matches!(&function.ret, wang_core::types::Type::MemView) {
             return WangStatus::UnsupportedValue;
         }
+        // A current-generation token proves custody, not the concrete class.
+        // Keep existing lookup, handle, arity, scalar, and output-slot errors
+        // ahead of this independent nominal argument check.
+        for (index, (_, ty)) in function.params.iter().enumerate() {
+            let wang_core::types::Type::Struct(key) = ty else { continue; };
+            let Some(class) = project.structs.get(key) else { continue; };
+            if class.is_value || !class.type_params.is_empty() || class.generic_instance.is_some() {
+                continue;
+            }
+            let exact_class = args[index].kind == crate::abi::WangValueKind::Handle as i32
+                && matches!(&values[index], Value::Obj(object)
+                    if object.try_borrow().is_ok_and(|object|
+                        object.key.as_str() == key.as_str() && !object.is_runtime_resource()));
+            if !exact_class {
+                self.report(WangStatus::Invalid, module.unwrap_or(""), "", format!(
+                    "function {func} argument {} needs the exact declared class", index + 1
+                ));
+                return WangStatus::Invalid;
+            }
+        }
         match self.vm.run_function(module_id, func, values) {
             Ok(value) => self.write_out(out, &value),
             Err(diags) => {

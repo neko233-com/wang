@@ -138,6 +138,36 @@ fn arity_and_scalar_kinds_are_checked_before_effects_without_retiring_results() 
 }
 
 #[test]
+fn concrete_class_arguments_require_current_nominal_identity_before_effects() {
+    let engine = Engine::load(r#"
+        class Actor { hp: int64; }
+        class DisplayModel { hp: int64; }
+        var writes: int64 = 0;
+        fn actor() -> Actor { return new Actor { hp: 42 }; }
+        fn display() -> DisplayModel { return new DisplayModel { hp: 9 }; }
+        fn step(input: Actor) -> int64 { writes += 1; return input.hp; }
+        fn seen() -> int64 { return writes; }
+    "#);
+    assert_eq!(engine.call("actor", &[], WangStatus::Ok).kind, WangValueKind::Obj as i32);
+    let actor = wang_embed_result_handle(engine.0);
+    assert_eq!(engine.call("display", &[], WangStatus::Ok).kind, WangValueKind::Obj as i32);
+    let display = wang_embed_result_handle(engine.0);
+    assert!(actor != 0 && display != 0 && actor != display);
+    let handle = |u| WangValue { kind: WangValueKind::Handle as i32, u, ..Default::default() };
+    for wrong in [handle(display), signed(42)] {
+        // Engine::call checks that the failure leaves the output sentinel intact.
+        engine.call("step", &[wrong], WangStatus::Invalid);
+        assert_eq!(wang_embed_result_handle(engine.0), display);
+    }
+    assert_eq!(engine.call("seen", &[], WangStatus::Ok).i, 0);
+    assert_eq!(engine.call("step", &[handle(actor)], WangStatus::Ok).i, 42);
+    assert_eq!(engine.call("seen", &[], WangStatus::Ok).i, 1);
+    for owned in [actor, display] {
+        assert_eq!(wang_embed_value_release(engine.0, owned), WangStatus::Ok.as_i32());
+    }
+}
+
+#[test]
 fn integer_channels_accept_declared_boundaries_and_refuse_overflow() {
     let mut source = String::new();
     for ty in [
