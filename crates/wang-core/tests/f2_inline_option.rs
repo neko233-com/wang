@@ -79,7 +79,7 @@ fn unsupported_option_shapes_are_rejected_before_either_backend() {
         "var x: Option<bool>;",
         "hot var x: Option<bool> = Option.None();",
         "let x = Option.Some(false);",
-        "class C { field: Option<bool>; }",
+        "class C { field: Option<uint16>; }",
         "extern fn f(x: Option<bool>);",
         "async fn f(x: Option<bool>) {}",
         "fn id<T>(value: T) -> T { return value; } fn f() { let a = id(Option.None()); }",

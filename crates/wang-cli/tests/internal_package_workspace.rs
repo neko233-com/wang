@@ -309,6 +309,92 @@ fn stock_two_input_payload_families_keep_nominal_owners() {
 }
 
 #[test]
+fn stock_explicit_packed_bool_and_uint32_option_fields_match_native() {
+    const SOURCE: &str = r#"
+class Rule {
+    toggle: Option<bool>;
+    target: Option<uint32>;
+}
+
+fn Toggle(rule: Rule) -> int32 {
+    return match (rule.toggle) {
+        Option.None() => 0,
+        Option.Some(value) if (value) => 2,
+        Option.Some(_) => 1,
+    };
+}
+
+fn Target(rule: Rule) -> uint32 {
+    return match (rule.target) {
+        Option.Some(value) => value,
+        Option.None() => 19 as uint32,
+    };
+}
+
+fn main() {
+    let rule = new Rule { toggle: Option.None(), target: Option.Some(4294967295) };
+    let alias = rule;
+    Io.Println(Toggle(rule));
+    Io.Println(Target(rule));
+    alias.toggle = Option.Some(false);
+    Io.Println(Toggle(rule));
+    alias.toggle = Option.Some(true);
+    Io.Println(Toggle(rule));
+    alias.target = Option.None();
+    Io.Println(Target(rule));
+    alias.target = Option.Some(0);
+    Io.Println(Target(rule));
+    alias.target = Option.Some(4294967295);
+    Io.Println(Target(rule));
+}
+"#;
+    const FILES: &[(&str, &str)] = &[
+        ("wang.toml", "[package]\nname='demo'\nentry='demo.wang'\n[modules]\nallow=['Io']\n"),
+        ("demo.wang", SOURCE),
+    ];
+    const BUILD: &str = "build-bin demo.wang --no-plugins -o native";
+    let fixture = Scratch::from_files(FILES);
+    let interpreted = fixture.cli(".", "run demo.wang", 0);
+    assert_eq!(interpreted.stdout, b"0\n4294967295\n1\n2\n19\n0\n4294967295\n");
+    assert!(interpreted.stderr.is_empty());
+
+    let built = fixture.cli(".", BUILD, 0);
+    assert!(built.stderr.is_empty());
+    let image = fixture.path("native/demo.exe");
+    let paths = [image.clone(), fixture.path("native/demo.obj"), fixture.path("native/wang.pack.json")];
+    let artifacts = paths.each_ref().map(|path| {
+        let size = fs::metadata(path).unwrap().len();
+        assert!((1..=2 * 1024 * 1024).contains(&size), "unexpected fixture artifact size: {size}");
+        fs::read(path).unwrap()
+    });
+    assert!(artifacts[0].starts_with(b"MZ"));
+    let info: serde_json::Value = serde_json::from_slice(&artifacts[2]).unwrap();
+    assert_eq!(info["target"], "bin-aot");
+    assert!(info["retention"]["pe_runtime"].is_object());
+    let native = fixture.capture(&image, &fixture.path("temp"), "", 0);
+    assert_eq!(native.stdout, interpreted.stdout);
+    assert_eq!(native.stderr, interpreted.stderr);
+
+    let source = fixture.path("demo.wang");
+    for (bad, diagnostic) in [
+        (SOURCE.replace("target: Option<uint32>;", "target: Option<uint64>;"), "E_OPTION_CONTEXT"),
+        (SOURCE.replace("toggle: Option.None(), ", ""), "missing field `toggle`"),
+    ] {
+        assert_ne!(bad, SOURCE);
+        fs::write(&source, bad).unwrap();
+        let refused = fixture.cli(".", BUILD, 1);
+        assert!(refused.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains(diagnostic), "{:?}", refused.stderr);
+        for (path, original) in paths.iter().zip(&artifacts) {
+            assert_eq!(&fs::read(path).unwrap(), original);
+        }
+    }
+    fs::write(&source, SOURCE).unwrap();
+    assert!(!fixture.path("wang.lock").exists());
+    assert!(fs::read_dir(fixture.path("home")).unwrap().next().is_none());
+}
+
+#[test]
 fn same_checkout_declared_siblings_work_offline_in_stock_check_run_and_native() {
     let scratch = Scratch::new();
     let checked = scratch.cli(".", "check --all --profile offline", 0);

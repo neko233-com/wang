@@ -37,7 +37,7 @@ fn unrelated_option_storage_defaults_and_reflected_setters_stay_closed() {
     checked("class Cell<T> { readonly choice: T; } fn main() { let x = new Cell { choice: 7 }; Assert(x.choice == 7); }")
         .unwrap();
     for (text, expected) in [
-        ("class Cell { choice: Option<bool>; }", "E_OPTION_CONTEXT"),
+        ("class Cell { choice: Option<float32>; }", "E_OPTION_CONTEXT"),
         ("class Cell { choice: Option<int64>; }", "E_OPTION_CONTEXT"),
         ("class Cell { choice: Option<rc<int64>>; }", "E_OPTION_CONTEXT"),
         ("struct Cell { choice: Option<int32>; }", "E_OPTION_CONTEXT"),

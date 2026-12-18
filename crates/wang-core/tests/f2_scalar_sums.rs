@@ -116,7 +116,7 @@ fn unsupported_shapes_erasure_aliases_and_shadowed_payloads_are_rejected() {
         "fn f(x: Result<int8,uint32>) -> any { return x; }",
         "E_RESULT_CONTEXT",
     );
-    rejects("class Cell { item: Option<uint32>; }", "E_OPTION_CONTEXT");
+    rejects("class Cell { item: Option<uint64>; }", "E_OPTION_CONTEXT");
     rejects(
         "fn f<T>(x:T) {} fn g(opt:Option<uint32>) { f(opt); }",
         "E_OPTION_CONTEXT",

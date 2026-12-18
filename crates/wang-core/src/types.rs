@@ -253,12 +253,14 @@ impl InlineSum {
         }
     }
 
-    /// Exactly one non-owning packed sum is admitted to explicitly
-    /// initialized ordinary class storage. Wider lanes need another slot
-    /// contract, not truncation or an empty-pointer sentinel.
+    /// Explicit ordinary class storage admits only these non-owning
+    /// one-word Option layouts. Split, reference and Result carriers
+    /// require a separate storage and lifetime contract.
     #[doc(hidden)]
     pub const fn is_explicit_class_field(self) -> bool {
-        matches!(self, Self::Option(SumPayload::Signed(SumWidth::W32)))
+        matches!(self, Self::Option(
+            SumPayload::Bool | SumPayload::Signed(SumWidth::W32) | SumPayload::Unsigned(SumWidth::W32)
+        ))
     }
 
     pub const fn owns_rc(self) -> bool { matches!(self, Self::RcOptionI64) }
