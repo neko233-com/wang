@@ -255,25 +255,35 @@ impl Checker {
                 .any(|alias| self.proven_payload_file_edge(from, owner.module, alias)))
     }
 
-    /// One exact, directly visible nominal family in an otherwise scalar
-    /// signature. Existing private helper signatures keep their prior policy.
-    fn source_payload_key<'a>(&self, f: &'a FnDef) -> Option<&'a str> {
+    /// Track independently visible nominal owners, not their identical
+    /// carrier width. A scalar/void helper may combine two input families;
+    /// any payload-returning signature stays on the original one-family path.
+    fn source_payload_keys<'a>(&self, f: &'a FnDef) -> Option<[Option<&'a str>; 2]> {
         if !f.is_pub || !has_closed_payload_signature(f) {
             return None;
         }
-        let mut nominal = None;
+        let mut nominal = [None; 2];
         for ty in f.params.iter().map(|(_, ty)| ty).chain(
             (f.ret != Type::Void).then_some(&f.ret),
         ) {
             match ty {
-                Type::PayloadEnum(key) if nominal.is_none_or(|prior| prior == key.as_str()) => {
-                    nominal = Some(key.as_str());
+                Type::PayloadEnum(key) => {
+                    let key = Some(key.as_str());
+                    if !nominal.contains(&key) {
+                        *nominal.iter_mut().find(|slot| slot.is_none())? = key;
+                    }
                 }
                 Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Bool => {}
                 _ => return None,
             }
         }
-        nominal.filter(|&key| self.sees_payload_owner(f.module, key))
+        if nominal[0].is_none()
+            || (nominal[1].is_some() && matches!(f.ret, Type::PayloadEnum(_)))
+            || !nominal.iter().flatten().all(|&key| self.sees_payload_owner(f.module, key))
+        {
+            return None;
+        }
+        Some(nominal)
     }
 
     /// Before recording a direct resolution, including a factory that only
@@ -294,14 +304,14 @@ impl Checker {
             self.proven_payload_file_edge(caller, f.module, alias))
         {
             "named payload enum calls require a direct project source-file import of the function"
-        } else if let Some(key) = self.source_payload_key(f) {
-            if !self.sees_payload_owner(caller, key) {
-                "caller must directly see the source-public named payload enum declaration"
+        } else if let Some(keys) = self.source_payload_keys(f) {
+            if !keys.into_iter().flatten().all(|key| self.sees_payload_owner(caller, key)) {
+                "caller must directly see each source-public named payload enum declaration"
             } else {
                 return true;
             }
         } else {
-            "source-public named payload enum calls require a synchronous free function with one visible enum family and scalar slots"
+            "source-public named payload enum calls require a synchronous free function with directly visible enum families and scalar slots (one family for a payload return, at most two for scalar or void)"
         };
         self.error_code(caller, span, "E_PAYLOAD_ENUM_CONTEXT", message);
         false
@@ -311,7 +321,7 @@ impl Checker {
         let invalid: Vec<_> = self.functions.values()
             .chain(self.interfaces.values().flat_map(|i| &i.methods))
             .filter(|f| f.has_payload_signature() && if f.is_pub {
-                self.source_payload_key(f).is_none()
+                self.source_payload_keys(f).is_none()
             } else {
                 !has_closed_payload_signature(f)
             })
@@ -319,7 +329,7 @@ impl Checker {
             .collect();
         for (module, span, public) in invalid {
             self.error_code(module, span, "E_PAYLOAD_ENUM_CONTEXT", if public {
-                "source-public named payload enum signatures require an ordinary synchronous free function with one directly visible public enum family and scalar slots"
+                "source-public named payload enum signatures require an ordinary synchronous free function with directly visible public enum families and scalar slots (one family for a payload return, at most two for scalar or void)"
             } else {
                 "named payload enum signatures require a same-module private synchronous free function"
             });

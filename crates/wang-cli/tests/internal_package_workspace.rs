@@ -216,6 +216,99 @@ fn stock_affected_check_checks_one_declared_consumer_and_keeps_skip_authority_fa
 }
 
 #[test]
+fn stock_two_input_payload_families_keep_nominal_owners() {
+    use object::{Architecture, Object, ObjectSymbol, SymbolScope};
+
+    const MAIN: &str = r#"
+        import "Motion.wang" as motion;
+        import "Action.wang" as action;
+        import "Mix.wang" as mix;
+        fn main() {
+            Io.Println(mix.Mix(motion.Motion.Speed(19), action.Action.Fire(23)));
+        }
+    "#;
+    const ACTION: &str = "pub enum Action { Idle(), Fire(int32) }\n";
+    const FILES: &[(&str, &str)] = &[
+        ("wang.toml", "[package]\nname='demo'\nentry='demo.wang'\n[modules]\nallow=['Io']\n"),
+        ("demo.wang", MAIN),
+        ("Motion.wang", "pub enum Motion { Idle(), Speed(int32) }\n"),
+        ("Action.wang", ACTION),
+        ("Other.wang", ACTION),
+        ("Mix.wang", r#"
+            import "Motion.wang" as motion;
+            import "Action.wang" as action;
+            pub fn Mix(state: motion.Motion, event: action.Action) -> int32 {
+                let left = match (state) {
+                    motion.Motion.Idle() => 0 as int32,
+                    motion.Motion.Speed(value) => value,
+                };
+                let right = match (event) {
+                    action.Action.Idle() => 0 as int32,
+                    action.Action.Fire(value) => value,
+                };
+                return left + right;
+            }
+        "#),
+    ];
+    const BUILD: &str = "build-bin demo.wang --no-plugins -o native";
+    let scratch = Scratch::from_files(FILES);
+    let source = scratch.cli(".", "run demo.wang", 0);
+    assert_eq!(source.stdout, b"42\n");
+    assert!(source.stderr.is_empty());
+
+    let build = scratch.cli(".", BUILD, 0);
+    assert!(build.stderr.is_empty());
+    let image = scratch.path("native/demo.exe");
+    let paths = [image.clone(), scratch.path("native/demo.obj"), scratch.path("native/wang.pack.json")];
+    let artifacts = paths.each_ref().map(|path| {
+        let len = fs::metadata(path).unwrap().len();
+        assert!((1..=2 * 1024 * 1024).contains(&len), "unexpected fixture artifact size: {len}");
+        fs::read(path).unwrap()
+    });
+    let pack: serde_json::Value = serde_json::from_slice(&artifacts[2]).unwrap();
+    assert_eq!(pack["target"], "bin-aot");
+    assert!(pack["retention"]["pe_runtime"].is_object());
+    let pe = object::File::parse(artifacts[0].as_slice()).unwrap();
+    assert_eq!(pe.format(), object::BinaryFormat::Pe);
+    assert_eq!(pe.architecture(), Architecture::X86_64);
+    assert!(pe.exports().unwrap().collect::<Result<Vec<_>, _>>().unwrap().is_empty());
+    let coff = object::File::parse(artifacts[1].as_slice()).unwrap();
+    let mix = coff.symbols().find(|symbol| symbol.name().is_ok_and(|name| name.ends_with("__Mix")))
+        .expect("eligible checked reducer has a native body");
+    assert_eq!(mix.scope(), SymbolScope::Compilation);
+    let native = scratch.capture(&image, &scratch.path("temp"), "", 0);
+    assert_eq!(native.stdout, source.stdout);
+    assert_eq!(native.stderr, source.stderr);
+
+    // The first source has two valid-looking operands but imports only
+    // the wrong Action owner. The second sees both real owners, but tries
+    // to put a different nominal Action in the exact same kind of slot.
+    let missing = MAIN.replace("import \"Action.wang\" as action;", "import \"Other.wang\" as action;");
+    let wrong = MAIN
+        .replace("import \"Mix.wang\" as mix;", "import \"Mix.wang\" as mix; import \"Other.wang\" as other;")
+        .replace("action.Action.Fire(23)", "other.Action.Fire(23)");
+    assert_ne!(missing, MAIN);
+    assert_ne!(wrong, MAIN);
+    let main = scratch.path("demo.wang");
+    for (input, reason) in [
+        (missing, "caller must directly see each"),
+        (wrong, "named payload enum declarations are different"),
+    ] {
+        fs::write(&main, input).unwrap();
+        let result = scratch.cli(".", BUILD, 1);
+        assert!(result.stdout.is_empty(), "an invalid program escaped preflight");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains("E_PAYLOAD_ENUM_CONTEXT") && error.contains(reason), "{error}");
+        for (path, before) in paths.iter().zip(&artifacts) {
+            assert_eq!(&fs::read(path).unwrap(), before);
+        }
+    }
+    fs::write(&main, MAIN).unwrap();
+    assert!(!scratch.path("wang.lock").exists());
+    assert!(fs::read_dir(scratch.path("home")).unwrap().next().is_none());
+}
+
+#[test]
 fn same_checkout_declared_siblings_work_offline_in_stock_check_run_and_native() {
     let scratch = Scratch::new();
     let checked = scratch.cli(".", "check --all --profile offline", 0);
