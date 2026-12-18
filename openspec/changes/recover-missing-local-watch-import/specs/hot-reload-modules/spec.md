@@ -39,3 +39,11 @@
 
 - **WHEN** 任何已使用包的锁字节、源码、解析后的导入或生效策略改变，或本轮授权不通过
 - **THEN** watcher MUST 重新检查或明确拒绝本轮，不能以旧程序检查结果放过本轮的错误；仍由 VM 原子安装通过验证的候选。
+
+#### Scenario: A newly imported local sibling first saves invalid UTF-8
+
+- **WHEN** an ordinary single-component relative `.wang` source beside its importer is read at its canonical path inside the root package but fails UTF-8 decoding
+- **THEN** the watcher MUST retain the checked program and remember a content fingerprint of those exact rejected bytes, without a new syntax or semantic cache entry
+- **AND** a repair to that dependency alone MUST trigger the usual checked retry, even when the size and timestamp match or the repair precedes the failed snapshot
+- **AND** unchanged rejected bytes MUST NOT cause a retry loop, and this recovery MUST NOT add failed reads from external packages
+

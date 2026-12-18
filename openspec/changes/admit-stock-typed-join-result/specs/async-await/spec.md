@@ -2,7 +2,8 @@
 
 ### Requirement: Scoped recoverable Int32 task observation
 
-The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.JoinResult(ticket)` observations for eligible serial signed scalar launches in main or in exact checked call sites of its independently admitted private helpers. It SHALL produce the existing checked `Result<int32, int32>` or `Result<int64, int32>` type corresponding exactly to the original checked worker result. Only an uncancelled, authenticated retired rejection from the exact authored `Assert(false)` edge SHALL become `Err(1)`. This value denotes that authored rejection only. The normal result SHALL become `Ok(payload)` with the exact signed worker-width payload; the Int64 payload and tag SHALL remain independent. The signed Int32 error lane SHALL use canonical padding. A mismatched packet width, nominal record carrier or malformed tag SHALL NOT synthesize a recovery value. No numeric sentinel SHALL indicate success or failure. An Int64 pair in a structured owner SHALL use its own exact JoinResult observer; a different pair cannot grant it a new typed await route.
+The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.JoinResult(ticket)` observations for eligible serial signed scalar launches in main or in exact checked call sites of its independently admitted private helpers.
+It SHALL produce the existing checked `Result<int32, int32>` or `Result<int64, int32>` type corresponding exactly to the original checked worker result.
 
 #### Scenario: Authenticate and select the authored rejection
 
@@ -118,3 +119,14 @@ The stock Windows x64 MSVC fresh source VM MAY admit direct immutable `Task.Join
 - **WHEN** checking or admitting that route
 - **THEN** it MUST refuse without selecting a legacy fallback
 - **AND** legacy Boolean Join and regular typed await remain unchanged.
+
+#### Scenario: Remaining stated constraints
+
+- **WHEN** this requirement is exercised
+- **THEN** Only an uncancelled, authenticated retired rejection from the exact authored `Assert(false)` edge SHALL become `Err(1)`.
+- **AND** This value denotes that authored rejection only.
+- **AND** The normal result SHALL become `Ok(payload)` with the exact signed worker-width payload; the Int64 payload and tag SHALL remain independent.
+- **AND** The signed Int32 error lane SHALL use canonical padding.
+- **AND** A mismatched packet width, nominal record carrier or malformed tag SHALL NOT synthesize a recovery value.
+- **AND** No numeric sentinel SHALL indicate success or failure.
+- **AND** An Int64 pair in a structured owner SHALL use its own exact JoinResult observer; a different pair cannot grant it a new typed await route.

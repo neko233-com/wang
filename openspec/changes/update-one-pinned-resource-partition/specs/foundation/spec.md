@@ -23,15 +23,8 @@ respect the explicit shard cap before destination or asset I/O.
 
 ### Requirement: Publish one explicitly pinned partition revision add-only
 
-The Windows x64 MSVC Rust API `publish_local_resource_partition_revision`
-MUST independently admit the exact installed parent digest and canonical
-candidate bytes against the caller's independent candidate digest in the same
-namespace. It MUST hold the authenticated parent file through publication
-under the existing local writer lease. Candidate rows, stable IDs and ordered
-reserved intervals MUST match the parent; only the selected row's receipt and
-root digests may change. The selected prior and candidate receipt/root metadata
-and reserved asset bounds MUST be checked without opening any sibling or
-scanning shard payloads.
+The Windows x64 MSVC Rust API `publish_local_resource_partition_revision` MUST independently admit the exact installed parent digest and canonical candidate bytes against the caller's independent candidate digest in the same namespace.
+It MUST hold the authenticated parent file through publication under the existing local writer lease.
 
 #### Scenario: An explicit candidate does not select a current index
 
@@ -47,16 +40,14 @@ scanning shard payloads.
 - THEN publication MUST refuse the candidate without replacing either immutable file
 - AND an exact already-installed candidate MAY be reused with zero newly published bytes; failed final readback does not imply removal or recovery
 
+#### Scenario: Remaining stated constraints
+
+- **WHEN** this requirement is exercised
+- **THEN** Candidate rows, stable IDs and ordered reserved intervals MUST match the parent; only the selected row's receipt and root digests may change.
+- **AND** The selected prior and candidate receipt/root metadata and reserved asset bounds MUST be checked without opening any sibling or scanning shard payloads.
 ### Requirement: The CLI publishes only an externally prepared candidate
 
-The Windows x64 MSVC `wang resource-partition-revision` command MUST require
-`--parent-sha256` and `--candidate-sha256` as independent lowercase SHA-256
-pins and `--partition-id` as a lowercase 16-byte stable identifier, together
-with `--namespace`, `--store`, `--source-root` and `--candidate`. Input
-MUST be a bounded, ordinary uniquely linked direct candidate leaf opened
-without following reparse points in a held source directory physically
-disjoint from the store. The command MUST pass the exact candidate bytes to
-the existing add-only publisher.
+The Windows x64 MSVC `wang resource-partition-revision` command MUST require `--parent-sha256` and `--candidate-sha256` as independent lowercase SHA-256 pins and `--partition-id` as a lowercase 16-byte stable identifier, together with `--namespace`, `--store`, `--source-root` and `--candidate`.
 
 #### Scenario: A release pipeline supplies the encoded candidate
 
@@ -65,16 +56,14 @@ the existing add-only publisher.
 - THEN stdout contains one JSON result with the exact immutable key, candidate digest, parent digest, selected ID and logical index byte counts
 - AND refusal emits no result on stdout; the command neither prepares a candidate nor activates one, adds no current pointer, and makes no crash/power-loss guarantee
 
+#### Scenario: Remaining stated constraints
+
+- **WHEN** this requirement is exercised
+- **THEN** Input MUST be a bounded, ordinary uniquely linked direct candidate leaf opened without following reparse points in a held source directory physically disjoint from the store.
+- **AND** The command MUST pass the exact candidate bytes to the existing add-only publisher.
 ### Requirement: Export a pinned candidate without opening a writer
 
-The Windows x64 MSVC `wang resource-partition-candidate` command MUST require
-an exact installed parent SHA-256, a stable partition ID and an independent
-existing selected V2 receipt SHA-256, with one explicit store and namespace.
-It MUST hold the parent and catalog during verification, open only selected
-prior/replacement receipt and root metadata, enforce the selected reserved
-asset interval, and encode the canonical candidate by changing only that
-row's receipt and root pins. It MUST NOT acquire the writer, read siblings or
-payloads, install a candidate, or select an active index.
+The Windows x64 MSVC `wang resource-partition-candidate` command MUST require an exact installed parent SHA-256, a stable partition ID and an independent existing selected V2 receipt SHA-256, with one explicit store and namespace.
 
 #### Scenario: Binary handoff after admission
 
@@ -84,6 +73,11 @@ payloads, install a candidate, or select an active index.
 - AND invalid metadata or interactive output is refused before emitting bytes; a failed transport can leave partial output, which is not an accepted candidate
 - AND the command does not open an output path, process assets, verify payload availability, or guarantee activation or crash/power-loss recovery
 
+#### Scenario: Remaining stated constraints
+
+- **WHEN** this requirement is exercised
+- **THEN** It MUST hold the parent and catalog during verification, open only selected prior/replacement receipt and root metadata, enforce the selected reserved asset interval, and encode the canonical candidate by changing only that row's receipt and root pins.
+- **AND** It MUST NOT acquire the writer, read siblings or payloads, install a candidate, or select an active index.
 ### Requirement: Select an installed index only in the caller's reader
 
 The Rust `LocalPartitionSelection` MUST open an explicitly pinned installed

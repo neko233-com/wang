@@ -295,16 +295,33 @@ An unannotated ordinary synchronous method with a checked bare result slot
 on a concrete non-generic class without interface dispatch MUST bind one or
 two scalar slots by the owning declaration and their original ordinal.
 The existing single-slot direct scalar equality proof may likewise be used
-on this concrete receiver. The same class/method spelling in different
-modules or an opposed concrete tuple MUST NOT reuse the same instance.
-A bare result slot may not be supplied by a different slot, even when the
-inferred operands would coincidentally have the same type. A type parameter
-used with type arguments (for example `T<int32>`) MUST be rejected rather than
-silently resolved as a bare parameter. The existing `@Specialize` method
-contract still admits only one type parameter.
+on this concrete receiver.
 
-This is a checked direct-call contract, not arbitrary generic receivers,
-interface dispatch, recursive methods, host ABI or value-layout support.
+#### Scenario: Instance identity follows the owning declaration
+
+- **WHEN** the same class and method spelling appears in two different modules,
+  or the concrete tuple is opposed
+- **THEN** the two call sites MUST NOT reuse the same checked instance
+
+#### Scenario: A bare result slot cannot come from another slot
+
+- **WHEN** a call would supply the bare result slot from a different slot
+- **THEN** it is rejected, even when the inferred operands coincidentally share
+  the same type
+
+#### Scenario: Type arguments and extra parameters are refused
+
+- **WHEN** a type parameter is written with type arguments such as `T<int32>`,
+  or `@Specialize` declares more than one type parameter
+- **THEN** the checker rejects the type-argument form instead of silently
+  resolving it as a bare parameter, and the method contract still admits only
+  one type parameter
+
+#### Scenario: Scope of the direct-call contract
+
+- **WHEN** the receiver is an arbitrary generic receiver, dispatch goes through
+  an interface, the method recurses, or host ABI or value layout is involved
+- **THEN** this checked direct-call contract does not apply
 
 ### Requirement: R10-any — 顶层 `any` 与显式下转 [partial]
 
@@ -402,7 +419,20 @@ The built-in Wang package soa MUST group rows by column in a contiguous little-e
 
 ### Requirement: Checked binary32 vector byte access
 
-Simd.LoadFloat32 and Simd.StoreFloat32 MUST operate on one unaligned little-endian 16-byte range in bytes. A load MUST return a value copy; a store MUST validate the entire range before mutation. A load directly followed by a store MUST preserve all binary32 words without scalar conversion. The full-width Load and Store forms for both lane types MUST check the concrete byte buffer before erased coercion and validate the unmodified signed int32 offset before payload access. Ordinary lossless widening to int32 is allowed; an erased operand does not prove the required buffer or offset type.
+Simd.LoadFloat32 and Simd.StoreFloat32 MUST operate on one unaligned little-endian 16-byte range in bytes. A load MUST return a value copy; a store MUST validate the entire range before mutation. A load directly followed by a store MUST preserve all binary32 words without scalar conversion.
+
+#### Scenario: Full-width forms check the concrete buffer
+
+- **WHEN** the full-width Load and Store forms are used for either lane type
+- **THEN** the concrete byte buffer is checked before any erased coercion, and
+  the unmodified signed int32 offset is validated before payload access
+
+#### Scenario: Widening and erasure
+
+- **WHEN** an operand widens losslessly to int32, or an erased operand is offered
+  as the buffer or the offset
+- **THEN** the widening is allowed, while the erased operand does not prove the
+  required type and is refused
 
 #### Scenario: Exact lane bits
 

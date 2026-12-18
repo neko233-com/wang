@@ -39,3 +39,26 @@ lock 文件 MUST 记录每个 git 依赖解析时的 `commit`；后续解析 MUS
 
 - **WHEN** two collected Git records would have the same name and origin in the root lock
 - **THEN** get MUST reject the conflict before writing the root lock, rather than allowing a subsequent load to interpret the first row
+
+#### Scenario: One transitive selection across get, source loads and configuration snapshots
+
+- **WHEN** an application imports a package that declares a Git dependency
+- **THEN** ordinary resolution MUST use the exact dependency name and Git origin to select the application and declaring package pins from the validated lock inputs, without a second lookup from disk for that edge
+- **AND** one available pin is binding, two matching pins agree, and disagreement or a selected Git row without a full lowercase commit MUST fail before accessing that edge's Git cache
+- **AND** no pin is inferred from a different name or origin, local path overrides do not consult dormant Git rows, and durable identity queries keep their independent proof rules
+
+
+#### Scenario: Explicit transitive refresh respects a maintained child lock
+
+- **WHEN** the application requests an explicit update and an independent declaring package lock selects a Git commit
+- **THEN** the exact fetched tip MUST agree with that child pin before it can replace an older application branch pin, with no weakening of the same-tag guard
+- **AND** a missing child pin permits a normal explicit update; the command MUST NOT create or update a lock in that declaring package
+
+
+#### Scenario: Publish a coherent version-1 graph
+
+- **WHEN** dependencies share a canonical checkout during a single resolution
+- **THEN** the first selection MUST NOT be replaced by a conflicting later edge; get records each distinct name and exact origin once while traversing that package once
+- **AND** get and update MUST validate the locks of all selected packages including Git leaves, require verified Git commits, and finish validation and encoding before writing the root lock
+- **AND** on a resolution or validation failure the original root lock bytes or absence MUST be preserved; this does not promise cache rollback, concurrent writer isolation or crash-safe file replacement
+

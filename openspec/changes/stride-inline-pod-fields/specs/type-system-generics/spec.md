@@ -23,3 +23,9 @@ A value struct MAY contain immutable [T; N] fields of int32, uint32, float32, ui
 
 - **WHEN** a fixed array field is initialized from an incorrect element count or type, used as a whole first-class value, or read with a nonliteral/out-of-range index
 - **THEN** source checking rejects the use before execution; dynamic array semantics do not substitute for fixed fields.
+
+#### Scenario: Checked runtime lane
+
+- **WHEN** an otherwise admitted POD inline field is read with a nonliteral index of exact type int32
+- **THEN** the receiver and index are each evaluated once, receiver first, and the existing fixed extent is checked before the element is projected by value. A runtime index outside 0 through N-1 follows the checked packed-record array index failure. This does not create a heap array, storage reference or writable field.
+

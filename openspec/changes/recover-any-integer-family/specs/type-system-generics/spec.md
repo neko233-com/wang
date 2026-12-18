@@ -59,3 +59,10 @@
 
 - 依据：`crates/wang-core/src/types.rs`（`Type::Any` / `Type::TypeParam`）、`checker.rs`（`assignable` / `castable`）、`interp.rs`（`cast_value` / `checked_any_cast`）、`builtins.rs`（`Reflect.IsType`）
 - 回归：`any_requires_an_explicit_downcast`、`any_does_not_flow_back_implicitly`、`any_downcast_is_checked_at_runtime`；`build/design-test.wang` 与 `build/design-iface.wang` 解释器/AOT 输出一致。
+
+#### Scenario: The outer runtime tag cannot restore a checked identity
+
+- **WHEN** an explicit cast or contextual assignment tries to recover an unproven contained nominal or ownership/view type or a function signature from an erased value or slot
+- **THEN** checking reports `E_ERASED_TYPE_IDENTITY` at the source operand rather than granting a type from the outer tag. Dedicated typed-channel and async-view rules keep their own diagnostics.
+- Direct class/interface recovery from `any` still requires runtime evidence of the exact declaration or implementation. Concrete typed flows, byte buffers and existing scalar-only compatibility paths are not changed by this rule; it does not introduce reified runtime type tags for general aggregates.
+

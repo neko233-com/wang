@@ -2,7 +2,10 @@
 
 ### Requirement: Explicit packed optional class field
 
-An ordinary non-generic class MAY store exactly Option<int32> in a declared field. Its explicit constructor SHALL supply that field, including an explicit checked None for absence. A typed read or assignment SHALL preserve the complete checked Option tag and signed payload. Reflection SHALL NOT default or overwrite the slot, including late-bound or erased field writes. This requirement SHALL NOT grant Option storage to value records, direct globals, generic fields, unrelated containers or external ABI.
+An ordinary non-generic class MAY store exactly Option<int32> in a declared field.
+Its explicit constructor SHALL supply that field, including an explicit checked None for absence.
+A typed read or assignment SHALL preserve the complete checked Option tag and signed payload.
+Reflection SHALL NOT default or overwrite the slot, including late-bound or erased field writes.
 
 #### Scenario: Store a present zero independently of absence
 
@@ -21,3 +24,8 @@ An ordinary non-generic class MAY store exactly Option<int32> in a declared fiel
 - **GIVEN** a checked class with an explicit Option field
 - **WHEN** a program asks reflection to default it or tries to write that field by a literal, dynamic or erased route
 - **THEN** the route SHALL refuse rather than materialize an untyped nil or bypass the declared field layout
+
+#### Scenario: Remaining stated constraints
+
+- **WHEN** this requirement is exercised
+- **THEN** This requirement SHALL NOT grant Option storage to value records, direct globals, generic fields, unrelated containers or external ABI.

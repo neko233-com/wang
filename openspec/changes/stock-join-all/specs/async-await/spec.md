@@ -2,16 +2,8 @@
 
 ### Requirement: Explicit stock two-slot typed group terminal
 
-The ordinary Win64 x64 MSVC fresh source executor SHALL accept a single
-`Task.JoinAll(a, b)` immutable binding only for the two original
-`Task<int32>` launches in the same direct main, in launch order. The two
-workers SHALL have the existing checked plain int32 leaf shape with exact
-literal arguments. The terminal SHALL yield one `ReadOnlyList<int32>` of
-length two in launch order only after both original worker packets prove
-retirement and success. The only following source operation in this
-bounded form SHALL be a closed int32 return using both exact projections.
-Existing FIFO, explicit cancellation, and untyped scoped-tree semantics
-SHALL remain unchanged.
+The ordinary Win64 x64 MSVC fresh source executor SHALL accept a single `Task.JoinAll(a, b)` immutable binding only for the two original `Task<int32>` launches in the same direct main, in launch order.
+The two workers SHALL have the existing checked plain int32 leaf shape with exact literal arguments.
 
 #### Scenario: Both workers succeed
 
@@ -42,3 +34,10 @@ SHALL remain unchanged.
   additional launch, a mutable result, or a nonstock executor
 - **WHEN** `Task.JoinAll` is requested
 - **THEN** it fails before it can mint an execution grant
+
+#### Scenario: Remaining stated constraints
+
+- **WHEN** this requirement is exercised
+- **THEN** The terminal SHALL yield one `ReadOnlyList<int32>` of length two in launch order only after both original worker packets prove retirement and success.
+- **AND** The only following source operation in this bounded form SHALL be a closed int32 return using both exact projections.
+- **AND** Existing FIFO, explicit cancellation, and untyped scoped-tree semantics SHALL remain unchanged.

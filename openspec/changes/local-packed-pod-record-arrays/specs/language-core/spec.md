@@ -37,3 +37,8 @@
 - 约束 5：类 MAY 声明类型参数（`class Box<T>`、`class Pair<T, U>`）；类型擦除语义，解释器与 AOT 都必须可运行。泛型函数语法与检查见 [`../type-system-generics/spec.md`](../type-system-generics/spec.md) R9；约束/单态化不在本次范围。
 - 约束 6：字段一律 public；字段声明前写 `pub` MUST 报 `fields are public`。字段前可写 `readonly`，初始化后不可赋值（见 type-system-generics R11）。
 - 约束 7：字段声明以 `;` 结束；缺分隔符或写逗号 MUST 报成员级诊断（`expected \`;\` after field` / `field separator must be \`;\`, not \`,\``），并在成员级做错误恢复，不得级联出一串无关诊断。
+
+#### Scenario: 无符号值字段与数组元素
+- **WHEN** 用整数字面量或已有类型的表达式初始化无符号字段或元素
+- **THEN** MUST 仅接受范围内的非负整数字面量或位宽不超过目标的无符号表达式。先完成源位宽运算，再零扩展；负数、有符号变量与较宽整数必须显式转换。字段和固定索引读取保留原无符号位宽。
+

@@ -23,3 +23,9 @@ Wang MUST recognize `match (subject) { pattern [if (guard)] => expression, ... }
 #### Scenario: Compatibility and tooling
 - **WHEN** using a function named `match` without a following arm block
 - **THEN** retain ordinary call semantics, and index references inside subject, variant patterns, guards and arm results as normal source references
+
+#### Scenario: Exact Boolean sequence heads
+- **WHEN** the subject is an array, list, or read-only list with the exact Boolean element type
+- **THEN** unguarded `[]`, `[true, ..]`, and `[false, ..]` SHALL cover the whole subject without a catch-all. The empty arm covers length zero and the complementary heads cover all nonempty lengths.
+- A guarded arm SHALL NOT contribute to this coverage. This rule SHALL NOT infer coverage for nested patterns, suffix patterns, or other positions.
+

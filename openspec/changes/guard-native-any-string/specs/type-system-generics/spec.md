@@ -29,3 +29,33 @@
 
 - 依据：`crates/wang-core/src/types.rs`（`Type::Any` / `Type::TypeParam`）、`checker.rs`（`assignable` / `castable`）、`interp.rs`（`cast_value` / `checked_any_cast`）、`builtins.rs`（`Reflect.IsType`）
 - 回归：`any_requires_an_explicit_downcast`、`any_does_not_flow_back_implicitly`、`any_downcast_is_checked_at_runtime`；`build/design-test.wang` 与 `build/design-iface.wang` 解释器/AOT 输出一致。
+
+#### Scenario: The outer runtime tag cannot restore a checked identity
+
+- **WHEN** an explicit cast or contextual assignment tries to recover an unproven contained nominal or ownership/view type or a function signature from an erased value or slot
+- **THEN** checking reports `E_ERASED_TYPE_IDENTITY` at the source operand rather than granting a type from the outer tag. Dedicated typed-channel and async-view rules keep their own diagnostics.
+- Direct class/interface recovery from `any` still requires runtime evidence of the exact declaration or implementation. Concrete typed flows, byte buffers and existing scalar-only compatibility paths are not changed by this rule; it does not introduce reified runtime type tags for general aggregates.
+
+
+#### Scenario: 已证明的原生类实例和接口
+
+- **WHEN** 当前函数内的普通类构造或已解析的 `Reflect.New` 产生具体实例，擦除后的局部仍持有同一 SSA 定义
+- **THEN** 原生下转 MUST 只允许该实例的项目内完整类键，或该类显式实现的完整接口键。源码显式下转目标和上下文结果都必须成立；不能只比较显示名。
+
+
+#### Scenario: 缺失或不匹配的原生类来源
+
+- **WHEN** 原生 `any` 到普通类或接口的下转缺少该构造证明，或实际项目键与所需键不匹配
+- **THEN** 生成对象前 MUST 报 `E_NATIVE_ANY_CLASS: cannot cast ...`，不得通过读取未知运行时字来探测类型，不得静默切换到 VM。参数、字段或不同值的合流不凭声明类型获得证明。
+
+**R10-any 约束与验证依据**
+
+- 任意类型 MUST 可隐式赋给 `any`。
+- `any` MUST NOT 隐式赋给具体类型；必须写 `value as T`。
+- `any -> T` 下转 MUST 在运行期校验真实类型；失败 MUST 抛 `cannot cast ...`，不得静默变 `0` / 空串。原生只静态证明上述字符串字面量和类构造子集；其余字符串、类或接口下转的构建期拒绝不是完整动态检查。
+- `Reflect.IsType(value, "T")` SHALL 作为下转前探测；支持原始类型、容器、`ReadOnly*`、类名、接口名与 `"any"`。
+- 内部泛型擦除占位 MUST 使用 `Type::TypeParam`，不得复用 `Type::Any`；`TypeParam` 保持双向兼容。
+
+- 依据：`crates/wang-core/src/types.rs`（`Type::Any` / `Type::TypeParam`）、`checker.rs`（`assignable` / `castable`）、`interp.rs`（`cast_value` / `checked_any_cast`）、`builtins.rs`（`Reflect.IsType`）
+- 回归：`any_requires_an_explicit_downcast`、`any_does_not_flow_back_implicitly`、`any_downcast_is_checked_at_runtime`；`build/design-test.wang` 与 `build/design-iface.wang` 解释器/AOT 输出一致。
+
