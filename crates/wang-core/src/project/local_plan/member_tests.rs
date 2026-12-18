@@ -51,7 +51,16 @@ impl ExplicitMembers {
             if let Some(manifest) = manifest {
                 manifests.insert(file.parent().expect("direct member manifest").to_owned(), manifest.clone());
             }
-        }).map_err(|issue: Issue| format!("{}: {}", issue.code, issue.message))?;
+        }).map_err(|issue: Issue| {
+            if let Some(detail) = issue.local_version {
+                format!("{}: {} (member={}, dependency={}, target={}, require={}, actual={})",
+                    issue.code, issue.message, issue.member.as_deref().unwrap_or("?"),
+                    issue.dependency.as_deref().unwrap_or("?"), detail.target,
+                    detail.requirement, detail.actual.as_deref().unwrap_or("missing or invalid"))
+            } else {
+                format!("{}: {}", issue.code, issue.message)
+            }
+        })?;
         if has_hooks {
             return Err((if checking_entry { CHECK_DECLARATION } else { DECLARATION }).into());
         }

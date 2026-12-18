@@ -98,6 +98,10 @@ pub struct Dependency {
     pub tag: Option<String>,
     pub branch: Option<String>,
     pub path: Option<String>,
+    /// An explicitly version-checked edge in one declared local workspace.
+    /// No legacy selector is populated by this envelope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_package: Option<LocalPackage>,
     /// A separately named package in a repository. Do not combine with the
     /// legacy root source fields: older tools must not silently use the root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +112,13 @@ pub struct Dependency {
     #[doc(hidden)]
     #[serde(default, rename = "subdir", skip_serializing_if = "Option::is_none")]
     pub invalid_bare_subdir: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalPackage {
+    pub path: String,
+    pub require: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -133,8 +144,23 @@ fn valid_member_subdir(path: &str) -> bool {
     })
 }
 
+pub(crate) fn valid_local_package_name(name: &str) -> bool {
+    name.len() <= 128 && crate::loader::is_valid_identifier(name)
+        && crate::builtin_packages::lookup(name).is_none()
+}
+
 impl Dependency {
-    fn validate_git_package(&self, name: &str) -> Result<(), String> {
+    fn validate_source(&self, name: &str) -> Result<(), String> {
+        if let Some(local) = &self.local_package {
+            if self.path.is_some() || self.git.is_some() || self.tag.is_some()
+                || self.branch.is_some() || self.git_package.is_some()
+                || self.invalid_bare_subdir.is_some()
+                || !valid_local_package_name(name)
+                || !portable_release::range_plan::valid_local_requirement(&local.require)
+            {
+                return Err(format!("E_WORKSPACE_LOCAL_DECLARATION: dependency {name} requires one local_package selector, a non-built-in alias and a stable version requirement"));
+            }
+        }
         if self.invalid_bare_subdir.is_some() {
             return Err(format!("E_GIT_PACKAGE_DECLARATION: use git_package.subdir for dependency {name}"));
         }
@@ -272,7 +298,7 @@ impl Manifest {
 
     pub(crate) fn parse(path: &Path, text: &str) -> Result<Self, String> {
         let manifest: Self = toml::from_str(text).map_err(|e| format!("invalid {}: {}", path.display(), e))?;
-        for (name, dependency) in &manifest.dependencies { dependency.validate_git_package(name)?; }
+        for (name, dependency) in &manifest.dependencies { dependency.validate_source(name)?; }
         Ok(manifest)
     }
 
@@ -558,6 +584,9 @@ fn configure_named_git(command: &mut Command) {
 /// Resolve one dependency to a package root, cloning public git tags into the
 /// local Wang package cache the same way `go get` does.
 pub fn resolve_dependency(root: &Path, dep: &Dependency) -> Result<PathBuf, String> {
+    if dep.local_package.is_some() {
+        return Err("E_WORKSPACE_LOCAL_SCOPE: versioned local edges require an explicit checked workspace member".into());
+    }
     if dep.git_package.is_some() {
         return Err("E_GIT_PACKAGE_SCOPE: Git members require the checked installed package graph".into());
     }

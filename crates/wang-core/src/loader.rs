@@ -247,6 +247,10 @@ fn load_mode_with_workspace(
     project.validate_profile(profile).map_err(|message| {
         vec![Diagnostic::error_code(None, Span::default(), "E_MODULE_PROFILE", message)]
     })?;
+    if explicit_members.is_none() && project.manifest.dependencies.values().any(|dep| dep.local_package.is_some()) {
+        return Err(vec![Diagnostic::error_code(None, Span::default(), "E_WORKSPACE_LOCAL_SCOPE",
+            "versioned local dependencies require an explicit checked workspace member")]);
+    }
     let member_root = if project.manifest.uses_git_packages() {
         if mode != LoadMode::Ordinary || workspace.is_some() || script.is_some() || project.single_file {
             return Err(vec![Diagnostic::error_code(None, Span::default(), "E_GIT_PACKAGE_SCOPE",
@@ -1033,7 +1037,23 @@ impl<'a> Loader<'a> {
                             ));
                             continue;
                         };
-                        if self.local_only && (dep.path.is_none() || dep.git.is_some() || dep.git_package.is_some()) {
+                        let checked_local = if let Some(local) = dep.local_package.as_ref() {
+                            let admitted = self.explicit_members.is_some_and(|members|
+                                members.manifests.get(package_root)
+                                    .and_then(|declaring| declaring.dependencies.get(name))
+                                    .and_then(|captured| captured.local_package.as_ref()) == Some(local)
+                                && members.edges.get(package_root).is_some_and(|edges| edges.contains_key(name)));
+                            if !admitted || self.member_root.is_some() || self.locked.is_some() {
+                                self.diagnostics.push(Diagnostic::error_code(Some(source.clone()), import.span,
+                                    "E_WORKSPACE_LOCAL_SCOPE", "versioned local dependency lacks its checked workspace edge"));
+                                continue;
+                            }
+                            true
+                        } else {
+                            false
+                        };
+                        if self.local_only && ((!checked_local && dep.path.is_none())
+                            || dep.git.is_some() || dep.git_package.is_some()) {
                             let (code, action) = if self.source_watch.is_some() {
                                 ("E_CHECK_SESSION_NONLOCAL", "check")
                             } else {
@@ -1388,7 +1408,7 @@ fn pinned_source_path(root: &Path, file: &Path, canonical: &Path) -> Result<Path
     Ok(member)
 }
 
-fn is_valid_identifier(name: &str) -> bool {
+pub(crate) fn is_valid_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         return false;

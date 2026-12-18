@@ -104,6 +104,9 @@ fn resolve_with_mode(
     application: Option<&LockFile>,
     installed_archive: bool,
 ) -> Result<(PathBuf, Option<LockedGit>), String> {
+    if dependency.local_package.is_some() {
+        return Err("E_WORKSPACE_LOCAL_SCOPE: installed archives and stable identity queries cannot resolve versioned local workspace edges".into());
+    }
     if dependency.git_package.is_some() {
         return Err("E_GIT_PACKAGE_SCOPE: installed archive and stable identity queries do not yet admit Git subdirectory packages".into());
     }

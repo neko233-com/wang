@@ -117,6 +117,9 @@ fn redact_issue(mut issue: Issue) -> Issue {
         issue.member = None;
     }
     if issue.dependency.as_deref().is_some_and(|name| !label(name)) { issue.dependency = None; }
+    if issue.local_version.as_ref().is_some_and(|detail| detail.target != "." && !input_path(&detail.target)) {
+        issue.local_version = None;
+    }
     if issue.cycle.iter().any(|edge| (edge.from != "." && !input_path(&edge.from))
         || (edge.to != "." && !input_path(&edge.to)) || !label(&edge.dependency))
     {

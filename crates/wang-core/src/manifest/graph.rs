@@ -107,6 +107,15 @@ pub(super) fn check_reference(
     Ok(())
 }
 
+// This legacy graph has no captured explicit workspace member plan. Refuse
+// the whole declaring owner before choosing any of its dependency routes.
+fn require_legacy_owner(manifest: &Manifest) -> Result<(), String> {
+    if manifest.dependencies.values().any(|dep| dep.local_package.is_some()) {
+        return Err("E_WORKSPACE_LOCAL_SCOPE: versioned local dependencies require an explicit checked workspace member".into());
+    }
+    Ok(())
+}
+
 impl Selections {
     pub(crate) fn for_application(manifest: &Manifest) -> Self {
         Self { installed_only: manifest.uses_git_packages(), ..Self::default() }
@@ -137,9 +146,12 @@ impl Selections {
         parent: Option<&LockFile>,
         mode: Mode,
     ) -> Result<(PathBuf, Option<LockPackage>, Option<SelectedPin>), String> {
+        if dep.local_package.is_some() {
+            return Err("E_WORKSPACE_LOCAL_SCOPE: a versioned local dependency cannot use the legacy dependency graph".into());
+        }
         let member = dep.git_package.as_ref();
         if member.is_some() {
-            dep.validate_git_package(name)?;
+            dep.validate_source(name)?;
             if !self.installed_only || mode == Mode::Update {
                 return Err("E_GIT_PACKAGE_SCOPE: declare a Git member in the application manifest and use offline wang get with its separately installed named checkout".into());
             }
@@ -336,7 +348,7 @@ pub(super) fn direct(
     dep: &Dependency,
     update: bool,
 ) -> Result<PathBuf, String> {
-    if dep.git_package.is_some() || dep.path.is_some() || dep.git.is_none() {
+    if dep.local_package.is_some() || dep.git_package.is_some() || dep.path.is_some() || dep.git.is_none() {
         return resolve_dependency(root, dep);
     }
     let mode = if update { Mode::Update } else { Mode::Load };
@@ -481,6 +493,7 @@ impl<'a> Walk<'a> {
         parent: Option<&LockFile>,
         pinned: bool,
     ) -> Result<(), String> {
+        require_legacy_owner(manifest)?;
         let installed = self.selections.is_installed_only();
         for (name, dep) in &manifest.dependencies {
             if (installed || pinned) && dep.path.is_some() {
@@ -520,7 +533,9 @@ impl<'a> Walk<'a> {
                 self.entries.insert(path.clone(), entry);
                 (child, lock)
             } else {
-                (Manifest::load(&path)?, load_lock(&path)?)
+                let child = Manifest::load(&path)?;
+                require_legacy_owner(&child)?;
+                (child, load_lock(&path)?)
             };
             if dep.path.is_some() {
                 self.rows.push(LockPackage {
@@ -556,6 +571,7 @@ fn validate_pinned_member(
     let (text, _) = proof.read_text(&pin.checkout, &manifest)?
         .ok_or("E_GIT_PACKAGE_PATH: package wang.toml is not in the selected Git tree")?;
     let manifest = Manifest::parse(&manifest, &text)?;
+    require_legacy_owner(&manifest)?;
     let requested = manifest.entry_path(path);
     let entry = boundary.admit_file(&requested)
         .map_err(|_| "E_GIT_PACKAGE_PATH: installed package entry escapes its package or is redirected")?;
@@ -572,6 +588,7 @@ fn validate_pinned_member(
 }
 
 pub(super) fn collect(project: &Project, update: bool) -> Result<Vec<PathBuf>, String> {
+    require_legacy_owner(&project.manifest)?;
     let selections = Selections::for_application(&project.manifest);
     if update && selections.is_installed_only() {
         return Err("E_GIT_PACKAGE_OFFLINE: Git member graphs use installed named checkouts; provision the exact repository ref separately, then run wang get without --update".into());
@@ -614,6 +631,7 @@ pub(super) fn collect_install(project: &Project, alias: &str, commit: &str) -> R
     let manifest_bytes = read_install_manifest(root)?;
     let manifest = Manifest::parse(&root.join("wang.toml"), std::str::from_utf8(&manifest_bytes)
         .map_err(|_| "E_GIT_INSTALL_PATH: application manifest is not UTF-8")?)?;
+    require_legacy_owner(&manifest)?;
     let member = manifest.dependencies.get(alias).and_then(|dependency| dependency.git_package.as_ref())
         .ok_or("E_GIT_INSTALL_SCOPE: install must select a direct git_package alias")?;
     let source = ExactSource::new(&member.origin, member.tag.as_deref(), member.branch.as_deref(), commit)?;

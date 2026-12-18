@@ -18,6 +18,16 @@ pub(crate) const MAX_PLANNING_MANIFEST_BYTES: usize = 16 * 1024;
 const RANGE_CAP: usize = 8 * 1024;
 const MAX_DOCUMENT_EDGES: usize = 64;
 
+// Ordinary local workspaces use the same stable grammar without receiving
+// catalog, policy, acquisition or lock authority.
+pub(crate) fn valid_local_requirement(requirement: &str) -> bool {
+    requirement.parse::<solver::Requirement>().is_ok()
+}
+
+pub(crate) fn local_requirement_matches(requirement: &str, version: &str) -> Option<bool> {
+    Some(requirement.parse::<solver::Requirement>().ok()?.matches(version.parse::<Version>().ok()?))
+}
+
 /// A pure result, not a writer or an authority for a future operation. No
 /// serialized prior-plan input is admitted by this slice.
 #[derive(Debug, Eq, PartialEq)]

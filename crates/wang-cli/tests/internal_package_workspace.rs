@@ -217,6 +217,72 @@ const AFFECTED_FILES: &[(&str, &str)] = &[
 ];
 
 #[test]
+fn stock_explicit_workspace_requires_compatible_local_member_versions() {
+    let fixture = Scratch::new();
+    let workbench = fixture.path("libs/workbench/wang.toml");
+    let tuning = fixture.path("libs/tuning/wang.toml");
+    let workbench_original = fs::read_to_string(&workbench).unwrap();
+    let tuning_original = fs::read_to_string(&tuning).unwrap();
+    let edge = "tuning = { path = \"../tuning\" }";
+    let pin = "tuning = { local_package = { path = \"../tuning\", require = \"^1.2.0\" } }";
+    let pinned = workbench_original.replace(edge, pin);
+    assert_ne!(pinned, workbench_original);
+    fs::write(&workbench, &pinned).unwrap();
+    let compatible = tuning_original.replace("[package]", "[package]\nversion = \"1.3.0\"");
+    assert_ne!(compatible, tuning_original);
+    fs::write(&tuning, &compatible).unwrap();
+
+    let plan = fixture.cli(".", "workspace-plan . --profile offline", 0);
+    let plan: serde_json::Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert_eq!(plan["format"], "wang-workspace-plan/1");
+    let members = plan["plan"]["members"].as_array().unwrap();
+    let work = members.iter().find(|member| member["path"] == "libs/workbench").unwrap();
+    assert_eq!(work["dependencies"]["tuning"], "libs/tuning");
+
+    const RUN: &str = "run . --workspace-member=apps/demo --profile=offline --error-format=json";
+    let pass = fixture.cli(".", RUN, 0);
+    assert_eq!(pass.stdout, b"42\n");
+    assert!(pass.stderr.is_empty());
+
+    fs::write(&tuning, compatible.replace("1.3.0", "2.0.0")).unwrap();
+    // A source parse error is intentionally ready, but the graph must
+    // refuse the incompatible version before opening dependency sources.
+    let library = fixture.path("libs/tuning/src/lib.wang");
+    let library_original = fs::read(&library).unwrap();
+    fs::write(&library, b"invalid @ source").unwrap();
+    let deny = only_error(&fixture.cli(".", RUN, 1));
+    assert_eq!(deny["code"], "E_WORKSPACE_LOCAL_VERSION", "{deny}");
+    let why = deny["message"].as_str().unwrap();
+    for detail in ["member=libs/workbench", "target=libs/tuning", "actual=2.0.0"] {
+        assert!(why.contains(detail), "{deny}");
+    }
+    fs::write(&library, library_original).unwrap();
+
+    fs::write(&tuning, &tuning_original).unwrap();
+    let missing = only_error(&fixture.cli(".", RUN, 1));
+    assert_eq!(missing["code"], "E_WORKSPACE_LOCAL_VERSION", "{missing}");
+    assert!(missing["message"].as_str().unwrap().contains("actual=missing or invalid"), "{missing}");
+    fs::write(&tuning, &compatible).unwrap();
+
+    let ordinary = only_error(&fixture.cli(".", "run apps/demo --profile=offline --error-format=json", 1));
+    assert_eq!(ordinary["code"], "E_WORKSPACE_LOCAL_SCOPE", "{ordinary}");
+
+    // A transitive selector must not decay to the legacy path/get graph.
+    let get = fixture.cli(".", "get apps/demo", 1);
+    assert!(get.stdout.is_empty(), "legacy get published a partial graph");
+    let message = std::str::from_utf8(&get.stderr).unwrap();
+    assert!(message.contains("E_WORKSPACE_LOCAL_SCOPE"), "{message}");
+
+    fs::write(&workbench, pinned.replace("tuning = { local_package", "tuning = { path = \"../tuning\", local_package")).unwrap();
+    let mixed = fixture.cli(".", "workspace-plan . --profile offline", 1);
+    let mixed: serde_json::Value = serde_json::from_slice(&mixed.stdout).unwrap();
+    assert_eq!(mixed["diagnostics"][0]["code"], "E_WORKSPACE_PLAN_SELECTOR");
+    for root in ["", "apps/demo", "libs/workbench", "libs/tuning"] {
+        assert!(!fixture.path(root).join("wang.lock").exists(), "{root} acquired a lock");
+    }
+}
+
+#[test]
 fn stock_workspace_affected_prioritizes_transitive_canonical_owners_without_running_tests() {
     use serde_json::{json, Value};
     let scratch = Scratch::from_files(AFFECTED_FILES);

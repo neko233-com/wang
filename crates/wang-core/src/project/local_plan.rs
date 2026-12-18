@@ -54,11 +54,20 @@ pub struct Issue {
     pub dependency: Option<String>,
     pub message: &'static str,
     pub cycle: Vec<Edge>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_version: Option<LocalVersionIssue>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocalVersionIssue {
+    pub target: String,
+    pub requirement: String,
+    pub actual: Option<String>,
 }
 
 impl Issue {
     fn new(code: &'static str, message: &'static str) -> Self {
-        Self { code, member: None, dependency: None, message, cycle: Vec::new() }
+        Self { code, member: None, dependency: None, message, cycle: Vec::new(), local_version: None }
     }
 
     fn member(mut self, member: &str) -> Self {
@@ -124,11 +133,18 @@ fn plan_observed(
     let mut members = Vec::with_capacity(admitted.len());
     let mut edges = 0;
     let mut has_hooks = false;
+    let mut local_versions = BTreeMap::new();
+    let mut versioned_edges = Vec::new();
     for (member, directory) in &admitted {
         let bad_manifest = || Issue::new("E_WORKSPACE_PLAN_MANIFEST",
             "expected a readable direct wang.toml of at most 65536 bytes").member(member);
         let text = read_manifest(&root, &directory.join("wang.toml")).map_err(|_| bad_manifest())?;
         let raw: toml::Value = toml::from_str(&text).map_err(|_| bad_manifest())?;
+        if let Some(version) = raw.get("package").and_then(|package| package.get("version"))
+            .and_then(toml::Value::as_str)
+        {
+            local_versions.insert(member.clone(), version.to_owned());
+        }
         let mut dependencies = BTreeMap::new();
         if let Some(declared) = raw.get("dependencies") {
             let declared = declared.as_table().ok_or_else(bad_manifest)?;
@@ -144,14 +160,33 @@ fn plan_observed(
                     "each dependency must have only one relative path selector").member(member).dependency(dependency);
                 // Check the exact selector field set before deserializing the
                 // normal Manifest; unknown/future resolver keys must not decay to a path.
-                let path = selector.as_table().filter(|table| table.len() == 1)
-                    .and_then(|table| table.get("path")).and_then(toml::Value::as_str)
-                    .filter(|path| relative_path(path, false)).ok_or_else(bad_selector)?;
+                let table = selector.as_table().filter(|table| table.len() == 1)
+                    .ok_or_else(bad_selector)?;
+                let (path, requirement) = if let Some(local) = table.get("local_package") {
+                    let invalid = || Issue::new("E_WORKSPACE_LOCAL_DECLARATION",
+                        "expected local_package with a relative path, stable requirement and non-built-in alias")
+                        .member(member).dependency(dependency);
+                    let local = local.as_table().filter(|local| local.len() == 2).ok_or_else(invalid)?;
+                    let path = local.get("path").and_then(toml::Value::as_str).ok_or_else(invalid)?;
+                    let req = local.get("require").and_then(toml::Value::as_str).ok_or_else(invalid)?;
+                    if !crate::manifest::valid_local_package_name(dependency)
+                        || !crate::manifest::portable_release::range_plan::valid_local_requirement(req)
+                    {
+                        return Err(invalid());
+                    }
+                    (path, Some(req))
+                } else {
+                    (table.get("path").and_then(toml::Value::as_str).ok_or_else(bad_selector)?, None)
+                };
+                if !relative_path(path, false) { return Err(bad_selector()); }
                 let bad_target = || Issue::new("E_WORKSPACE_PLAN_TARGET",
                     "dependency must resolve to an ordinary declared member inside this workspace")
                     .member(member).dependency(dependency);
                 let target = dependency_dir(&root, directory, path).ok_or_else(bad_target)?;
                 let target = by_directory.get(&target).ok_or_else(bad_target)?;
+                if let Some(requirement) = requirement {
+                    versioned_edges.push((member.clone(), dependency.to_owned(), target.clone(), requirement.to_owned()));
+                }
                 dependencies.insert(dependency.to_owned(), target.clone());
             }
         }
@@ -176,6 +211,26 @@ fn plan_observed(
         });
     }
 
+    // Every descriptor comes from the same admitted direct manifest read,
+    // including the explicit version. Never substitute Package's default.
+    for (member, dependency, target, requirement) in versioned_edges {
+        let actual = local_versions.get(&target);
+        let matched = actual.and_then(|version|
+            crate::manifest::portable_release::range_plan::local_requirement_matches(&requirement, version));
+        let mut error = match matched {
+            Some(true) => continue,
+            Some(false) => Issue::new("E_WORKSPACE_LOCAL_VERSION",
+                "declared local member version does not satisfy the requirement"),
+            None => Issue::new("E_WORKSPACE_LOCAL_VERSION",
+                "versioned local dependency requires an explicit canonical stable target package.version"),
+        }.member(&member).dependency(&dependency);
+        // Do not echo malformed or arbitrary user strings. Valid parser
+        // values are short; missing/invalid values remain unreported.
+        error.local_version = Some(LocalVersionIssue {
+            target, requirement, actual: actual.filter(|_| matched.is_some()).cloned(),
+        });
+        return Err(error);
+    }
     let ready_batches = batches(&members)?;
     Ok((root, Plan { profile: profile.map(str::to_owned), members, ready_batches }, has_hooks))
 }
