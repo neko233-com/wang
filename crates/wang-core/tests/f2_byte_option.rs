@@ -12,7 +12,7 @@ fn checked(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
 
 #[test]
 fn byte_lookup_executes_with_the_checked_layout() {
-    let project = checked(include_str!("../../../tests/f2-byte-option.test.wang")).unwrap();
+    let project = checked(include_str!("../../../tests/F2ByteOption.test.wang")).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(project, false).unwrap();
     assert_eq!(vm.run().unwrap(), 0);

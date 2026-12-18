@@ -4,7 +4,7 @@ use wang_core::{
     BufferHost, Value, Vm,
 };
 
-const FIXTURE: &str = include_str!("../../../tests/b05-private-named-payload-enums.test.wang");
+const FIXTURE: &str = include_str!("../../../tests/B05PrivateNamedPayloadEnums.test.wang");
 const MOTION: &str = "enum Motion { Idle(), Move(int32) }";
 
 #[test]

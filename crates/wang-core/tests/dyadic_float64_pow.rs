@@ -2,7 +2,7 @@ use wang_core::{driver::build_sources, ir::DyadicFloat64Pow, BufferHost, Vm};
 
 #[test]
 fn ordinary_pow_reciprocal_overflow_preserves_subnormal_class_and_sign() {
-    let source = include_str!("../../../tests/fixtures/checked-dynamic-float64-pow.wang");
+    let source = include_str!("../../../tests/fixtures/CheckedDynamicFloat64Pow.wang");
     let checked = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(checked, false).unwrap();

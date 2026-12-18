@@ -22,7 +22,7 @@ fn native_class_equality_compiles_checked_slots() {
 
 #[test]
 fn native_class_equality_accepts_regular_enum_fields_in_proved_constructors() {
-    let source = include_str!("../../../tests/fixtures/class-equality-regular-enum.wang");
+    let source = include_str!("../../../tests/fixtures/ClassEqualityRegularEnum.wang");
     let object = win64_class_object(source).unwrap();
     let coff = object::File::parse(object.as_slice()).unwrap();
     assert!(coff.symbols().any(|s| s.is_undefined() && s.name().ok() == Some("wang_obj_get")));

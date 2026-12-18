@@ -5,7 +5,7 @@ use std::sync::Arc;
 use wang_core::{driver::build_sources, BufferHost, CheckedProject, Diagnostic, Value, Vm};
 
 const HEALTHY: &str =
-    include_str!("../../../tests/fixtures/checked-global-pointer-initialization.wang");
+    include_str!("../../../tests/fixtures/CheckedGlobalPointerInitialization.wang");
 
 fn checked(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources("main.wang", &[("main.wang".into(), source.into())])

@@ -506,7 +506,7 @@ fn contextual_integer_literals_do_not_expand_the_existing_scalar_domains() {
 
 #[test]
 fn float_literals_anchor_only_to_their_own_concrete_float_slot() {
-    let project = check(include_str!("../../../tests/fixtures/generic-contextual-floats.wang")).unwrap();
+    let project = check(include_str!("../../../tests/fixtures/GenericContextualFloats.wang")).unwrap();
     let instances: Vec<_> = project.functions.values()
         .filter_map(|f| f.generic_instance.as_ref())
         .map(|instance| instance.concrete_types.clone())
@@ -536,7 +536,7 @@ fn contextual_floats_do_not_coerce_typed_values_or_integer_literals() {
 
 #[test]
 fn qualified_forwarding_maps_permuted_and_repeated_slots_to_concrete_calls() {
-    let project = check(include_str!("../../../tests/fixtures/qualified-generic-forwarding.wang")).unwrap();
+    let project = check(include_str!("../../../tests/fixtures/QualifiedGenericForwarding.wang")).unwrap();
     let returned = |key: &str| {
         let Stmt::Return { value: Some(value), .. } =
             &project.functions[key].body.as_ref().unwrap().stmts[0]

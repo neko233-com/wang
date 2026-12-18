@@ -403,7 +403,7 @@ mod tests {
     use super::*;
     use crate::driver::build_sources;
 
-    const POSITIVE: &str = include_str!("../../../../tests/fixtures/packed-float32-read-span.wang");
+    const POSITIVE: &str = include_str!("../../../../tests/fixtures/PackedFloat32ReadSpan.wang");
 
     fn check(s: &str) -> Result<std::sync::Arc<CheckedProject>, Vec<crate::Diagnostic>> {
         build_sources("main.wang", &[("main.wang".into(), s.into())])
@@ -613,7 +613,7 @@ mod tests {
             {{ let dst: PackedWrite<float32> = read.WriteSpan(0, 0); }} }} }}"), "E_PACKED_WRITE_LOAN");
         reject("fn main() { let invented: any = 1;
             { let dst: PackedWrite<float32> = invented.WriteSpan(0, 0); } }".into(), "E_PACKED_WRITE_INIT");
-        check(include_str!("../../../../tests/fixtures/packed-float32-write-reborrow.wang")).unwrap();
+        check(include_str!("../../../../tests/fixtures/PackedFloat32WriteReborrow.wang")).unwrap();
     }
 
     #[test]
@@ -704,7 +704,7 @@ mod tests {
         args.swap(0, 1);
         assert!(packed_span_call(&p, p.entry, &detached).is_err());
 
-        check(include_str!("../../../../tests/fixtures/packed-float32-copy-within.wang")).unwrap();
+        check(include_str!("../../../../tests/fixtures/PackedFloat32CopyWithin.wang")).unwrap();
     }
 
     #[test]
@@ -736,10 +736,10 @@ mod tests {
         }}"), "E_PACKED_WRITE_COPY");
         reject(format!("async fn bad() {{ {owners} {{ {spans} let n = dst.CopyFrom(src, 0, 0, 0); }} }} fn main() {{}}"),
             "E_PACKED_LIST_CONTEXT");
-        check(include_str!("../../../../tests/fixtures/packed-float32-cross-window-copy.wang")).unwrap();
+        check(include_str!("../../../../tests/fixtures/PackedFloat32CrossWindowCopy.wang")).unwrap();
     }
 
-    const WRITABLE: &str = include_str!("../../../../tests/fixtures/packed-float32-write-span.wang");
+    const WRITABLE: &str = include_str!("../../../../tests/fixtures/PackedFloat32WriteSpan.wang");
 
     #[test]
     fn packed_write_loan_matrix_is_owner_and_mode_specific() {

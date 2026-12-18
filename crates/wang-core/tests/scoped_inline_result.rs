@@ -1,7 +1,7 @@
 use wang_core::driver::build_sources;
 use wang_core::ir::{executable_body, ResultSuccess, Statement};
 
-const CHECKOUT: &str = include_str!("../../../tests/fixtures/scoped-inline-result-checkout.wang");
+const CHECKOUT: &str = include_str!("../../../tests/fixtures/ScopedInlineResultCheckout.wang");
 
 fn rewrite(source: &str, before: &str, after: &str) -> String {
     assert_eq!(source.matches(before).count(), 1);

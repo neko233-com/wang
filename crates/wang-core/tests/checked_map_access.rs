@@ -6,15 +6,15 @@ use wang_core::{BufferHost, Value, Vm};
 fn checked_map_access_distinguishes_stored_zero_and_preserves_exact_missing_key() {
     for (source, operation, stdout, missing) in [
         (
-            include_str!("../../../tests/fixtures/checked-map-present-values.wang"), MapAccessOp::Get,
+            include_str!("../../../tests/fixtures/CheckedMapPresentValues.wang"), MapAccessOp::Get,
             "map receiver\nmap key\nmap: checked presence and zero\n", None,
         ),
         (
-            include_str!("../../../tests/fixtures/checked-map-missing-get.wang"), MapAccessOp::Get,
+            include_str!("../../../tests/fixtures/CheckedMapMissingGet.wang"), MapAccessOp::Get,
             "before missing get\n", Some("key `é\0tail` not found"),
         ),
         (
-            include_str!("../../../tests/fixtures/checked-map-missing-remove.wang"), MapAccessOp::Remove,
+            include_str!("../../../tests/fixtures/CheckedMapMissingRemove.wang"), MapAccessOp::Remove,
             "before missing remove\n", Some("key `18446744073709551615` not found"),
         ),
     ] {

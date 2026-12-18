@@ -79,7 +79,7 @@ fn noalloc_simd_position_step_in_source_archive_and_default_pe() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/noalloc-float32x4-hot-loop.wang"),
+        include_str!("../../../tests/NoallocFloat32x4HotLoop.wang"),
     )
     .unwrap();
 

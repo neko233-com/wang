@@ -164,7 +164,7 @@ fn main() {
 
 #[test]
 fn initialized_slots_and_explicit_absence_run_in_the_source_vm() {
-    let project = check(include_str!("../../../tests/f2-void-value-slots.test.wang")).unwrap();
+    let project = check(include_str!("../../../tests/F2VoidValueSlots.test.wang")).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(project, false).unwrap();
     assert_eq!(vm.run().unwrap(), 0);

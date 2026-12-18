@@ -3,7 +3,7 @@ use std::sync::Arc;
 use wang_core::driver::build_sources;
 use wang_core::{CheckedProject, Diagnostic};
 
-const SOURCE: &str = include_str!("../../../tests/fixtures/cold-bool-match-interface.wang");
+const SOURCE: &str = include_str!("../../../tests/fixtures/ColdBoolMatchInterface.wang");
 
 fn check(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources("main.wang", &[("main.wang".into(), source.into())])
@@ -62,7 +62,7 @@ fn cold_bool_match_receiver_preserves_subject_reads() {
 }
 
 
-const GUARDED: &str = include_str!("../../../tests/fixtures/cold-guarded-interface-receiver.wang");
+const GUARDED: &str = include_str!("../../../tests/fixtures/ColdGuardedInterfaceReceiver.wang");
 const GUARDED_CALL: &str = "select_guarded_reader(ready.Len() > 0, ready.Len() == 3)";
 
 #[test]

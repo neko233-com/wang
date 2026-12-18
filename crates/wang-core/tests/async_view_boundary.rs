@@ -69,7 +69,7 @@ fn a_user_method_named_view_and_a_sync_raw_parameter_are_not_suspension_sites() 
 
 #[test]
 fn a_copy_and_a_synchronous_subview_feed_a_scalar_await() {
-    let project = checked(include_str!("../../../tests/async-view-boundary.test.wang")).unwrap();
+    let project = checked(include_str!("../../../tests/AsyncViewBoundary.test.wang")).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(project, false).unwrap();
     assert_eq!(vm.run().unwrap(), 0);

@@ -1,6 +1,6 @@
 use wang_core::{checker::Res, driver::build_sources, ir::SimdOp, BufferHost, Vm};
 
-const FIXTURE: &str = include_str!("../../../tests/simd-float32-compare-select.test.wang");
+const FIXTURE: &str = include_str!("../../../tests/SimdFloat32CompareSelect.test.wang");
 const EXPECTED: &str =
     "int32x4(-1, 0, 0, 0)\nint32x4(0, 0, 0, -1)\n3212836864\n1065353216\n2147483648\n1077936128\n12345\n";
 

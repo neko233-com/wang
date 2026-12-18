@@ -265,7 +265,7 @@ mod tests {
     use super::*;
     use crate::driver::{build_sources, check_snapshot};
 
-    const POSITIVE: &str = include_str!("../../../../tests/fixtures/packed-float32-list.wang");
+    const POSITIVE: &str = include_str!("../../../../tests/fixtures/PackedFloat32List.wang");
 
     #[test]
     fn packed_float32_only_admits_the_exact_owner_and_local_aliases() {
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn packed_integer_owners_keep_exact_birth_types_and_the_shared_slot_limit() {
-        let src = include_str!("../../../../tests/fixtures/packed-int32-uint32-owner-views.wang");
+        let src = include_str!("../../../../tests/fixtures/PackedInt32Uint32OwnerViews.wang");
         let p = build_sources("main.wang", &[("main.wang".into(), src.into())]).unwrap();
         assert_eq!(p.packed_lists.owners.len(), 4);
         for (name, elements) in [
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn packed_pair_owner_slots_distinguish_binding_identity() {
-        const PAIR: &str = include_str!("../../../../tests/fixtures/packed-float32-paired-frame.wang");
+        const PAIR: &str = include_str!("../../../../tests/fixtures/PackedFloat32PairedFrame.wang");
         let sources = [("main.wang".to_owned(), PAIR.to_owned())];
         let p = build_sources("main.wang", &sources).unwrap();
         let f = &p.functions[&p.main_key().unwrap()];

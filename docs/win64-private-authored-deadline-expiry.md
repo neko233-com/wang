@@ -1,7 +1,7 @@
 # Private Win64 authored deadline expiry witness
 This test-only native C role is separate from the Windows stock runtime, the W139
 private authored role, and the W142 production-role corpus. Its intended authored
-input is tests/fixtures/private-authored-deadline-expiry.wang. The C object does
+input is tests/fixtures/PrivateAuthoredDeadlineExpiry.wang. The C object does
 not define main, pc0, or pc1: obtain those from the checked typed authored COFF
 under the expiry-fixture symbol prefix. The expiry fixture is not a public mode.
 

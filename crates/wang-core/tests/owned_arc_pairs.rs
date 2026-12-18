@@ -6,7 +6,7 @@ use wang_core::{
     BufferHost, CheckedProject, Diagnostic, Host, Span, Value, Vm,
 };
 
-const PROGRAM: &str = include_str!("../../../tests/owned-arc-pair.test.wang");
+const PROGRAM: &str = include_str!("../../../tests/OwnedArcPair.test.wang");
 const PAIR: &str = "struct pair { left: Arc<int64>; right: Arc<int64>; }";
 
 fn check(src: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {

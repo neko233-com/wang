@@ -9,7 +9,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-const FIXTURE: &str = include_str!("../../../tests/checked-packed-local-record-arrays.test.wang");
+const FIXTURE: &str = include_str!("../../../tests/CheckedPackedLocalRecordArrays.test.wang");
 
 struct Scratch(PathBuf);
 impl Scratch {
@@ -149,7 +149,7 @@ fn dynamic_bounds_fail_before_read_or_following_effect_in_both_backends() {
     }
 }
 
-const MUTABLE: &str = include_str!("../../../tests/checked-mutable-packed-local-records.test.wang");
+const MUTABLE: &str = include_str!("../../../tests/CheckedMutablePackedLocalRecords.test.wang");
 
 #[test]
 fn checked_row_replacement_physical_vm_archive_and_pe_match() {

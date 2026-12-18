@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-const FIXTURE: &str = include_str!("../../../tests/b04-specialized-generic-literals.test.wang");
+const FIXTURE: &str = include_str!("../../../tests/B04SpecializedGenericLiterals.test.wang");
 const EXPECTED: &[u8] = b"-128\n0\n1\ntrue\n";
 
 struct Scratch(PathBuf);

@@ -193,7 +193,7 @@ fn while_result_try_ownership_matches_vm_abi2_and_native() {
     let scratch = Scratch(support::exclusive_temp_dir("while-result-owner"));
     let dir = &scratch.0;
     let cli = Path::new(CLI);
-    let original = include_str!("../../../tests/fixtures/range-result-local-strong.wang");
+    let original = include_str!("../../../tests/fixtures/RangeResultLocalStrong.wang");
     fn once(source: &str, from: &str, to: &str) -> String {
         assert_eq!(source.matches(from).count(), 1, "{from}");
         source.replacen(from, to, 1)

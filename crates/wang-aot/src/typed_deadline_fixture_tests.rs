@@ -394,7 +394,7 @@ fn authored_deadline_expiry_links_measured_private_roles_without_running() {
     use crate::typed_deadline_fixture_emit::{emit_for_role, ObjectRole};
     use sha2::{Digest, Sha256};
 
-    const SOURCE: &str = include_str!("../../../tests/fixtures/private-authored-deadline-expiry.wang");
+    const SOURCE: &str = include_str!("../../../tests/fixtures/PrivateAuthoredDeadlineExpiry.wang");
     let input = PathBuf::from(std::env::var_os("WANG_PRIVATE_DEADLINE_EXPIRY_INPUT_DIR")
         .expect("owner-approved exact expiry input directory"));
     let parent = PathBuf::from(std::env::var_os("WANG_PRIVATE_DEADLINE_EXPIRY_OUTPUT_PARENT")

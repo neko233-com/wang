@@ -8515,7 +8515,7 @@ mod tests {
     fn native_buffered_channel_uses_exact_closed_and_transfer_symbols() {
         use cranelift_object::object::{self, Object, ObjectSection, ObjectSymbol, RelocationTarget};
 
-        let build = in_memory_build(include_str!("../../../tests/fixtures/checked-buffered-channel-drain.wang"));
+        let build = in_memory_build(include_str!("../../../tests/fixtures/CheckedBufferedChannelDrain.wang"));
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
         ).unwrap();
@@ -8548,7 +8548,7 @@ mod tests {
     fn native_channel_option_uses_one_typed_bridge_per_receive() {
         use cranelift_object::object::{self, Object, ObjectSection, ObjectSymbol, RelocationTarget};
 
-        let build = in_memory_build(include_str!("../../../tests/fixtures/checked-channel-option-drain.wang"));
+        let build = in_memory_build(include_str!("../../../tests/fixtures/CheckedChannelOptionDrain.wang"));
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
         ).unwrap();
@@ -8587,7 +8587,7 @@ mod tests {
     fn native_unsigned_channel_reuses_full_width_word_bridges() {
         use cranelift_object::object::{self, Object, ObjectSection, ObjectSymbol, RelocationTarget};
 
-        let build = in_memory_build(include_str!("../../../tests/fixtures/checked-unsigned-channel-backpressure.wang"));
+        let build = in_memory_build(include_str!("../../../tests/fixtures/CheckedUnsignedChannelBackpressure.wang"));
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
         ).unwrap();
@@ -8729,7 +8729,7 @@ mod tests {
         use cranelift_codegen::ir::{ExternalName, Inst, InstructionData, Opcode, ValueDef};
 
         let build = in_memory_build(include_str!(
-            "../../../tests/fixtures/checked-task-helper-failure.wang"
+            "../../../tests/fixtures/CheckedTaskHelperFailure.wang"
         ));
         let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
         assert!(compiler.checked_leaf_workers.contains("m0::worker"));
@@ -8807,7 +8807,7 @@ mod tests {
         use cranelift_codegen::ir::{ExternalName, Inst, InstructionData, Opcode, ValueDef};
 
         let build = in_memory_build(include_str!(
-            "../../../tests/fixtures/checked-task-scalar-assertions.wang"
+            "../../../tests/fixtures/CheckedTaskScalarAssertions.wang"
         ));
         let mut compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
@@ -8915,7 +8915,7 @@ mod tests {
         use cranelift_codegen::ir::{ExternalName, InstructionData, Inst, Opcode, ValueDef};
 
         let build = in_memory_build(include_str!(
-            "../../../tests/fixtures/checked-task-signed-min-wrap.wang"
+            "../../../tests/fixtures/CheckedTaskSignedMinWrap.wang"
         ));
         assert_eq!(build.program.checked_task_leaf_workers().collect::<Vec<_>>(),
             [("m0::wrap_worker", CheckedTaskLeafLink::Unlinked)]);
@@ -8999,7 +8999,7 @@ mod tests {
         use cranelift_object::object::{self, Object, ObjectSymbol};
 
         let build = in_memory_build(include_str!(
-            "../../../tests/fixtures/checked-sequence-membership.wang"
+            "../../../tests/fixtures/CheckedSequenceMembership.wang"
         ));
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
@@ -9022,7 +9022,7 @@ mod tests {
         use cranelift_object::object::{self, Object, ObjectSymbol};
 
         let build = in_memory_build(include_str!(
-            "../../../tests/fixtures/named-enum-runtime-bool.wang"
+            "../../../tests/fixtures/NamedEnumRuntimeBool.wang"
         ));
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
@@ -9041,7 +9041,7 @@ mod tests {
         use cranelift_object::object::{self, Object};
 
         let build = in_memory_build(include_str!(
-            "../../../tests/fixtures/checked-mixed-numeric-assertions.wang"
+            "../../../tests/fixtures/CheckedMixedNumericAssertions.wang"
         ));
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,

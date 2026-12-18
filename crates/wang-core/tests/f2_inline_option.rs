@@ -20,7 +20,7 @@ fn rejects(source: &str, code: &str) {
 
 #[test]
 fn all_three_values_and_unrelated_checked_take_execute() {
-    let program = checked(include_str!("../../../tests/f2-inline-option.test.wang")).unwrap();
+    let program = checked(include_str!("../../../tests/F2InlineOption.test.wang")).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(program, false).unwrap();
     assert_eq!(vm.run().unwrap(), 0);

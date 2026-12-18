@@ -7,7 +7,7 @@ use cranelift_object::object::{self, Object};
 #[test]
 fn packed_integer_scalar_carriers_use_the_shared_word_and_extend_by_type() {
     let build = crate::tests::in_memory_build(include_str!(
-        "../../../../tests/fixtures/packed-int32-uint32-owner-views.wang"
+        "../../../../tests/fixtures/PackedInt32Uint32OwnerViews.wang"
     ));
     let compiler = AotCompiler::new(&build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false)
         .unwrap();

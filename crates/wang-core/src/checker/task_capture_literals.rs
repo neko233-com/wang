@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn ordinary_task_bare_float_captures_use_the_exact_worker_signature() {
-        let source = include_str!("../../../../tests/fixtures/ordinary-task-float-literals.wang");
+        let source = include_str!("../../../../tests/fixtures/OrdinaryTaskFloatLiterals.wang");
         let project = crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
             .unwrap();
         let main = &project.functions[&project.main_key().unwrap()];

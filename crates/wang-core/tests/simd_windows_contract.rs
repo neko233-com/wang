@@ -6,7 +6,7 @@ use wang_core::{
     BufferHost, CheckedProject, Diagnostic, Value, Vm,
 };
 
-const SAMPLE: &str = include_str!("../../../tests/fixtures/simd-windows-contract.wang");
+const SAMPLE: &str = include_str!("../../../tests/fixtures/SimdWindowsContract.wang");
 
 fn check(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources("main.wang", &[("main.wang".into(), source.into())])

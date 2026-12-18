@@ -88,7 +88,7 @@ fn mixed_arms_zero_unused_bits_and_keep_legacy_positions() {
 
 #[test]
 fn scoped_wang_calls_match_using_checked_payload_domains() {
-    let project = checked(include_str!("../../../tests/f2-scalar-sums.test.wang")).unwrap();
+    let project = checked(include_str!("../../../tests/F2ScalarSums.test.wang")).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(project, false).unwrap();
     assert_eq!(vm.run().unwrap(), 0);

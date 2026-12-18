@@ -20,7 +20,7 @@ fn rejects(source: &str, code: &str) {
 
 #[test]
 fn checked_wang_recoverable_branch_and_signed_result_execute() {
-    let program = checked(include_str!("../../../tests/f2-inline-result.test.wang")).unwrap();
+    let program = checked(include_str!("../../../tests/F2InlineResult.test.wang")).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(program, false).unwrap();
     assert_eq!(vm.run().unwrap(), 0);

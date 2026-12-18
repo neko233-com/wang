@@ -1,7 +1,7 @@
 //! Pure source checking only: rejected initializers must never be evaluated.
 use wang_core::{driver::build_sources, Diagnostic};
 
-const HEALTHY: &str = include_str!("../../../tests/f2-global-interface-read.test.wang");
+const HEALTHY: &str = include_str!("../../../tests/F2GlobalInterfaceRead.test.wang");
 
 fn order_error(source: &str, at: &str) -> Diagnostic {
     let mut issues =
@@ -97,7 +97,7 @@ pub let selected: Reader = new Deferred { bias: 10 };
 }
 
 
-const READONLY_FIELD: &str = include_str!("../../../tests/fixtures/cold-readonly-interface-field.wang");
+const READONLY_FIELD: &str = include_str!("../../../tests/fixtures/ColdReadonlyInterfaceField.wang");
 
 #[test]
 fn cold_readonly_interface_field_uses_its_checked_slot_and_actual_method() {

@@ -88,7 +88,7 @@ mod tests {
 
     #[test]
     fn private_symbols_parse_is_explicit_and_rejects_conflicts() {
-        const FIXTURE: &str = "tests/fixtures/private-symbol-public-parity.wang";
+        const FIXTURE: &str = "tests/fixtures/PrivateSymbolPublicParity.wang";
         let off = Cli::try_parse_from(["wang", "build-bin", FIXTURE]).unwrap();
         assert!(matches!(off.command, Command::BuildBin {
             private_symbols: false, no_plugins: false, ..
@@ -109,7 +109,7 @@ mod tests {
             let rejected = Cli::try_parse_from(args);
             assert!(matches!(rejected, Err(e) if e.kind() == ErrorKind::ArgumentConflict), "{extra:?}");
         }
-        let source = include_str!("../../../tests/fixtures/private-symbol-public-parity.wang");
+        let source = include_str!("../../../tests/fixtures/PrivateSymbolPublicParity.wang");
         assert!(source.len() < 1024);
         assert!(wang_core::driver::build_sources("parity.wang", &[("parity.wang".into(), source.into())]).is_ok());
     }
@@ -162,8 +162,8 @@ mod tests {
             path::PathBuf,
         };
 
-        const SOURCE: &[u8] = include_bytes!("../../../tests/fixtures/private-symbol-public-parity.wang");
-        const GUI_SOURCE: &[u8] = include_bytes!("../../../tests/fixtures/private-symbol-gui-parity.wang");
+        const SOURCE: &[u8] = include_bytes!("../../../tests/fixtures/PrivateSymbolPublicParity.wang");
+        const GUI_SOURCE: &[u8] = include_bytes!("../../../tests/fixtures/PrivateSymbolGuiParity.wang");
         const MANIFEST: &[u8] = b"[package]\nname = \"parity\"\nversion = \"1.0.0\"\nentry = \"parity.wang\"\n";
         const CAP: u64 = 8 * 1024 * 1024;
         fn create(path: &Path, bytes: &[u8]) {

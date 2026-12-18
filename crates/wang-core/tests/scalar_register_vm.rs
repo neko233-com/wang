@@ -12,7 +12,7 @@ fn loaded(source: &str) -> (Vm<BufferHost>, AnalysisSink) {
 #[test]
 fn actual_dispatch_preserves_calls_short_circuit_and_lexical_shadowing() {
     let (mut vm, sink) = loaded(include_str!(
-        "../../../tests/checked-scalar-register-vm.test.wang"
+        "../../../tests/CheckedScalarRegisterVm.test.wang"
     ));
     assert_eq!(vm.run().unwrap(), 0);
     assert_eq!(vm.host().out, "123\n");
@@ -122,7 +122,7 @@ fn a_forward_join_and_an_early_return_both_execute_register_code() {
 
 #[test]
 fn mutating_signed_ranges_dispatch_with_lexical_transfers_and_value_copies() {
-    let source = include_str!("../../../tests/checked-register-ranges.test.wang");
+    let source = include_str!("../../../tests/CheckedRegisterRanges.test.wang");
     let (mut vm, sink) = loaded(source);
     assert_eq!(vm.run().unwrap(), 0);
     assert_eq!(vm.host().out, "123344\n");
@@ -231,7 +231,7 @@ fn a_source_range_binding_cannot_modify_the_private_induction_slot() {
 
 #[test]
 fn actual_while_dispatch_preserves_every_guard_effect_and_mixed_lexical_latches() {
-    let source = include_str!("../../../tests/checked-register-while.test.wang");
+    let source = include_str!("../../../tests/CheckedRegisterWhile.test.wang");
     let (mut vm, sink) = loaded(source);
     assert_eq!(vm.run().unwrap(), 0);
     assert_eq!(vm.host().out, "1273112312\n");
@@ -292,7 +292,7 @@ fn while_requires_a_checked_bool_source_condition() {
 #[test]
 fn registers_dispatch_same_width_unsigned_source_and_return_unsigned_tags() {
     let (mut vm, sink) = loaded(include_str!(
-        "../../../tests/checked-register-unsigned.test.wang"
+        "../../../tests/CheckedRegisterUnsigned.test.wang"
     ));
     assert_eq!(vm.run().unwrap(), 0);
     assert_eq!(vm.host().out, "12\n9223372036854775808\n");
@@ -377,7 +377,7 @@ fn unsigned_zero_traps_after_the_first_effect_without_replaying_or_coercing() {
 #[test]
 fn actual_narrow_signed_dispatch_uses_exact_width_and_value_tags() {
     let (mut vm, sink) = loaded(include_str!(
-        "../../../tests/checked-register-narrow-signed.test.wang"
+        "../../../tests/CheckedRegisterNarrowSigned.test.wang"
     ));
     assert_eq!(vm.run().unwrap(), 0);
     assert_eq!(vm.host().out, "-2147483648\n");
@@ -460,7 +460,7 @@ fn mixed_width_narrow_signed_and_noncanonical_host_values_stay_structured() {
 
 #[test]
 fn direct_word_leaf_keeps_argument_effects_and_profiles_every_function() {
-    let fixture = include_str!("../../../tests/checked-register-leaf-calls.test.wang");
+    let fixture = include_str!("../../../tests/CheckedRegisterLeafCalls.test.wang");
     let (mut vm, sink) = loaded(fixture);
     assert_eq!(vm.run().unwrap(), 0);
     assert_eq!(vm.host().out, "12\n");
@@ -600,7 +600,7 @@ fn exact_fixed_width_negation_dispatches_with_wrapping_and_one_operand_call() {
         ir::{checked_scalar_register_graph, Integer, ScalarRegisterKind, ScalarRegisterOp},
         types::{IntTy, UIntTy},
     };
-    const SOURCE: &str = include_str!("../../../tests/fixtures/shared-register-fixed-width-negation.wang");
+    const SOURCE: &str = include_str!("../../../tests/fixtures/SharedRegisterFixedWidthNegation.wang");
     let project = build_sources("main.wang", &[("main.wang".into(), SOURCE.into())]).unwrap();
     for (name, lane) in [
         ("neg_i8", Integer::Signed(IntTy::I8)),

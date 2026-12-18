@@ -7,7 +7,7 @@ fn check(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
 
 #[test]
 fn complete_class_and_option_paths_return_real_values() {
-    let project = check(include_str!("../../../tests/definite-value-returns.test.wang")).unwrap();
+    let project = check(include_str!("../../../tests/DefiniteValueReturns.test.wang")).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(project, false).unwrap();
     assert_eq!(vm.run().unwrap(), 0);

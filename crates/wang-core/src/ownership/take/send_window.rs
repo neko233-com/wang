@@ -138,7 +138,7 @@ impl TcpSendWindow {
 mod tests {
     use super::*;
 
-    const PROGRAM: &str = include_str!("../../../../../tests/fixtures/checked-tcp-send-window.wang");
+    const PROGRAM: &str = include_str!("../../../../../tests/fixtures/CheckedTcpSendWindow.wang");
 
     #[test]
     fn tcp_send_window_exact_site_is_checked_not_transferable() {

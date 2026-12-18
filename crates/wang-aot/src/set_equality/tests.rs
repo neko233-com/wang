@@ -31,7 +31,7 @@ fn calls(body: &Function) -> Vec<(Inst, u32)> {
 
 #[test]
 fn native_scalar_set_equality_lowers_checked_membership_without_allocating() {
-    let source = include_str!("../../../../tests/fixtures/checked-scalar-set-equality.wang");
+    let source = include_str!("../../../../tests/fixtures/CheckedScalarSetEquality.wang");
     for (name, key_tag) in [("m0::wide_equal", 0), ("m0::text_differs", 1)] {
         let (body, [len_id, read_id, has_id]) = lower(source, name).unwrap();
         let entry = body.layout.entry_block().unwrap();

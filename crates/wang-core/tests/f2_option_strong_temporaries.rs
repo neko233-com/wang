@@ -7,7 +7,7 @@ use wang_core::{
     types::{InlineSum, InlineVariant, SumPayload},
 };
 
-const SOURCE: &str = include_str!("../../../tests/f2-option-strong-temporaries.test.wang");
+const SOURCE: &str = include_str!("../../../tests/F2OptionStrongTemporaries.test.wang");
 
 fn checked(source: &str) -> Arc<CheckedProject> {
     build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap()

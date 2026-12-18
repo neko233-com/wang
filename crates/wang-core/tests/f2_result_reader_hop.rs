@@ -6,7 +6,7 @@ use wang_core::{
 };
 use std::sync::Arc;
 
-const SOURCE: &str = include_str!("../../../tests/fixtures/result-reader-stat-check.wang");
+const SOURCE: &str = include_str!("../../../tests/fixtures/ResultReaderStatCheck.wang");
 const READ: &str = "    let proposed = read_stat(player, bonus);";
 const MODULE_READER: &str = "pub fn read_stat(player: Arc<int64>, bonus: int64) -> int64 { return player.Get() + bonus; }\n";
 

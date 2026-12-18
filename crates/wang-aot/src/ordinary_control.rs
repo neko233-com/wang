@@ -63,7 +63,7 @@ mod tests {
     use super::*;
     use cranelift_object::object::{self, Object, ObjectSection, ObjectSymbol, RelocationTarget};
 
-    const FIXTURE: &str = include_str!("../../../tests/fixtures/ordinary-task-module-cancellation.wang");
+    const FIXTURE: &str = include_str!("../../../tests/fixtures/OrdinaryTaskModuleCancellation.wang");
 
     #[test]
     fn module_task_cancellation_uses_existing_native_receipts_only() {

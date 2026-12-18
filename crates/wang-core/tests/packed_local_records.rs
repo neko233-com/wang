@@ -4,7 +4,7 @@ use wang_core::{
     BufferHost, Value, Vm,
 };
 
-const FIXTURE: &str = include_str!("../../../tests/checked-packed-local-record-arrays.test.wang");
+const FIXTURE: &str = include_str!("../../../tests/CheckedPackedLocalRecordArrays.test.wang");
 
 #[test]
 fn exact_shared_stride_and_value_reads_survive_nested_frames_and_errors() {
@@ -122,7 +122,7 @@ fn packed_records_cannot_enter_an_opt_in_failure_scope() {
 fn paired_game_tables_keep_exact_declaration_layout_and_store_identity() {
     use wang_core::ir::Place;
 
-    let source = include_str!("../../../tests/checked-paired-packed-local-records.test.wang");
+    let source = include_str!("../../../tests/CheckedPairedPackedLocalRecords.test.wang");
     let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
     for (name, sizes, aligns, strides, writes) in [
         ("positions", [24, 24], [4, 4], [12, 12], true),

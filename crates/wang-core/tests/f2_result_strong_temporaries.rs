@@ -10,7 +10,7 @@ fn shared_plan_marks_only_the_temporary_arguments_in_order() {
         "main.wang",
         &[(
             "main.wang".into(),
-            include_str!("../../../tests/f2-result-strong-temporaries.test.wang").into(),
+            include_str!("../../../tests/F2ResultStrongTemporaries.test.wang").into(),
         )],
     )
     .unwrap();
@@ -66,7 +66,7 @@ fn unproved_inline_references_are_rejected_at_the_owning_expression() {
 }
 
 
-const IMPLICIT_EXTENSION: &str = include_str!("../../../tests/fixtures/checked-result-extension-temporaries.wang");
+const IMPLICIT_EXTENSION: &str = include_str!("../../../tests/fixtures/CheckedResultExtensionTemporaries.wang");
 
 fn propagated_operand<'a>(program: &'a wang_core::CheckedProject, name: &str) -> &'a wang_core::ast::Expr {
     let body = executable_body(program, &program.functions[&format!("m0::{name}")])

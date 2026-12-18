@@ -50,7 +50,7 @@ fn keyword_forms_and_contextual_names_execute_in_vm_and_default_pe() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/l01-keyword-contract.wang"),
+        include_str!("../../../tests/L01KeywordContract.wang"),
     )
     .unwrap();
     let vm = wang(dir, &["run", "main.wang"]);

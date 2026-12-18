@@ -2,8 +2,8 @@
 use super::*;
 use crate::tests::in_memory_build;
 
-const SOURCE: &str = include_str!("../../../../tests/fixtures/range-result-local-strong.wang");
-const SIGNED: &str = include_str!("../../../../tests/fixtures/range-result-owner-widths.wang");
+const SOURCE: &str = include_str!("../../../../tests/fixtures/RangeResultLocalStrong.wang");
+const SIGNED: &str = include_str!("../../../../tests/fixtures/RangeResultOwnerWidths.wang");
 const SIGNED_WIDTHS: [(&str, Integer); 2] = [
     ("collect_i32", Integer::Signed(IntTy::I32)),
     ("collect_i64", Integer::Signed(IntTy::I64)),
@@ -28,7 +28,7 @@ fn local_strong_range_result_checks_the_current_replacement_and_preserves_non_lo
     assert_eq!(plan.writes.len(), 1);
     assert!(plan.writes.values().next().unwrap().clone_from.is_none());
 
-    let old = in_memory_build(include_str!("../../../../tests/f2-result-local-strong.test.wang"));
+    let old = in_memory_build(include_str!("../../../../tests/F2ResultLocalStrong.test.wang"));
     let prior = checked(&old, "with_replacement").unwrap();
     assert_eq!((prior.bindings.len(), prior.writes.len()), (3, 1));
     assert!(prior.writes.values().next().unwrap().clone_from.is_some());

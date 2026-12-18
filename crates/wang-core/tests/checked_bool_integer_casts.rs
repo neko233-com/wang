@@ -12,7 +12,7 @@ fn checked_boolean_conversion_preserves_every_target_width_before_promotion() {
         "main.wang",
         &[(
             "main.wang".into(),
-            include_str!("../../../tests/checked-bool-integer-casts.test.wang").into(),
+            include_str!("../../../tests/CheckedBoolIntegerCasts.test.wang").into(),
         )],
     )
     .unwrap();

@@ -111,7 +111,7 @@ fn valid_typed_aliases_and_one_way_erasure_work_in_vm_archive_and_native() {
     let Scratch(ref dir) = Scratch::new();
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/checked-channel-erasure.test.wang"),
+        include_str!("../../../tests/CheckedChannelErasure.test.wang"),
     )
     .unwrap();
     let stdout =

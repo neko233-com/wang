@@ -79,7 +79,7 @@ fn match_helper_and_containers_cannot_hide_the_unresolved_payload() {
 
 #[test]
 fn proven_payloads_and_intentional_vm_erasure_remain_available() {
-    let source = include_str!("../../../tests/channel-checked-ingress.test.wang");
+    let source = include_str!("../../../tests/ChannelCheckedIngress.test.wang");
     let project = wanglib::open_bytes(&archive(source)).ok().unwrap().program;
     let mut vm = Vm::new(BufferHost::new());
     vm.load(project, false).unwrap();

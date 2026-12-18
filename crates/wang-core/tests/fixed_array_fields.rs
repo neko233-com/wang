@@ -8,7 +8,7 @@ fn check(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
 #[test]
 fn exact_field_shape_and_checked_index_identity() {
     let p = check(include_str!(
-        "../../../tests/fixed-value-array-fields.test.wang"
+        "../../../tests/FixedValueArrayFields.test.wang"
     ))
     .unwrap();
     let row = p.value_layout("m0::Row").unwrap();

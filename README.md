@@ -527,8 +527,8 @@ Native AOT binary (Cranelift) and explicit VM bundle:
 An ordinary standalone build on local Windows x64 MSVC can opt in to deterministic private COFF labels. Server mode keeps its console subsystem; app mode keeps its GUI subsystem:
 
 ~~~powershell
-.\target\debug\wang.exe build-bin tests\fixtures\private-symbol-public-parity.wang --mode server --backend native --no-plugins --private-symbols -o build\private-labels
-.\target\debug\wang.exe build-bin tests\fixtures\private-symbol-gui-parity.wang --mode app --backend native --no-plugins --private-symbols -o build\private-labels-app
+.\target\debug\wang.exe build-bin tests\fixtures\PrivateSymbolPublicParity.wang --mode server --backend native --no-plugins --private-symbols -o build\private-labels
+.\target\debug\wang.exe build-bin tests\fixtures\PrivateSymbolGuiParity.wang --mode app --backend native --no-plugins --private-symbols -o build\private-labels-app
 ~~~
 
 The option is off by default and only renames eligible non-public local functions. It is not encryption and does not change the public ABI or the program's startup. It requires the default self-linker and `--no-plugins`: no alternate linker or relocation override, build hooks, cross targets, VM bundles, watched or alternative runtime routes, pruning, incremental compilation, build sessions, or release publication. The opt-in writes basic pack metadata without a retention report or symbol map.

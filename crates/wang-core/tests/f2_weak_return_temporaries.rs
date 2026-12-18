@@ -7,7 +7,7 @@ use wang_core::{
     types::{IntTy, Type},
 };
 
-const SOURCE: &str = include_str!("../../../tests/f2-weak-return-temporaries.test.wang");
+const SOURCE: &str = include_str!("../../../tests/F2WeakReturnTemporaries.test.wang");
 
 fn checked(source: &str) -> Arc<CheckedProject> {
     build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap()

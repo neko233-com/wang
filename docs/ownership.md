@@ -62,11 +62,11 @@ let t: Task = Task.Launch(worker, a, 1000, ch);
 
 原生支持仅限 Windows x64 MSVC 默认自链接、关闭插件的普通程序。须能证明同步私有函数体内的强引用都是由同类 `New` 构造的不逃逸局部量；允许内建 `Get`、降级、弱计数和标量断言。形参持有者、字段或其他存储、转交、间接调用、跨任务、动态值和通用句柄赋值不在这项规则内。
 
-普通的标量 Result 可以和这项局部替换组合：同一模块里的私有同步辅助函数只接收复制的标量，条件分支只直接构造同布局的 Ok 或 Err。对于循环外唯一的 let Result.Try(...) 绑定，Err 跳过后续语句并释放各离开的作用域当前持有的值；Ok 继续在原作用域执行，照常清理。不会把强引用传给辅助函数，也不会复用已经释放的旧值。[有界示例](../tests/f2-result-local-strong.test.wang)。此规则不改变其他 Result.Try 的用法，也不承诺 Trap 或任务失败时的清理。
+普通的标量 Result 可以和这项局部替换组合：同一模块里的私有同步辅助函数只接收复制的标量，条件分支只直接构造同布局的 Ok 或 Err。对于循环外唯一的 let Result.Try(...) 绑定，Err 跳过后续语句并释放各离开的作用域当前持有的值；Ok 继续在原作用域执行，照常清理。不会把强引用传给辅助函数，也不会复用已经释放的旧值。[有界示例](../tests/F2ResultLocalStrong.test.wang)。此规则不改变其他 Result.Try 的用法，也不承诺 Trap 或任务失败时的清理。
 
 ### 返回标量 Option 的只读函数
 
-普通同步函数只读取整数 `Rc` / `Arc`，且所有返回都是已核验的标量 `Option.Some(value)` 或 `Option.None()` 时，调用方可按实参位置管理临时强引用。直接传入的构造值或局部变量的 `.Clone()` 在后续参数求值和调用期间仍存活，正常返回后各释放一次。直接传入已有局部变量则不转移其所有权。[示例](../tests/f2-option-strong-temporaries.test.wang)用弱引用检查这两个时点，并区分 `Some(0)` 与 `None()`。
+普通同步函数只读取整数 `Rc` / `Arc`，且所有返回都是已核验的标量 `Option.Some(value)` 或 `Option.None()` 时，调用方可按实参位置管理临时强引用。直接传入的构造值或局部变量的 `.Clone()` 在后续参数求值和调用期间仍存活，正常返回后各释放一次。直接传入已有局部变量则不转移其所有权。[示例](../tests/F2OptionStrongTemporaries.test.wang)用弱引用检查这两个时点，并区分 `Some(0)` 与 `None()`。
 
 该规则不覆盖携带所有权的 `Option<rc<int64>>`，也不单凭返回类型为存储、转交、间接调用或 `Result.Try` 授予清理权限。
 
@@ -89,7 +89,7 @@ let value = match (w.Upgrade()) {
 
 假设 `observe(x: Arc<int64>)` 的函数体只有 `return x.Downgrade();`。调用 `observe(Arc.New(4000000000))` 后，临时强引用已释放：返回的弱引用仍可查询，但 `StrongCount()` 为 0，`Upgrade()` 得到 `None`。如果传入 `owner.Clone()`，调用后只释放这次克隆；原来的 `owner` 仍存活，可以成功升级。
 
-这项[直接调用规则](../tests/f2-weak-return-temporaries.test.wang)只适用于已证明不保留实参的普通同步函数：强引用形参必须为 `Rc<int64>` 或 `Arc<int64>`，每个返回必须直接对其中一个形参调用内建 `.Downgrade()`。后续参数求值时，先前的临时强引用仍然有效。经由局部别名、中间函数、扩展方法或存储转交的引用，不凭返回类型套用这项规则。
+这项[直接调用规则](../tests/F2WeakReturnTemporaries.test.wang)只适用于已证明不保留实参的普通同步函数：强引用形参必须为 `Rc<int64>` 或 `Arc<int64>`，每个返回必须直接对其中一个形参调用内建 `.Downgrade()`。后续参数求值时，先前的临时强引用仍然有效。经由局部别名、中间函数、扩展方法或存储转交的引用，不凭返回类型套用这项规则。
 
 ## 5. 帧 `arena` — 按帧管理临时槽位
 
@@ -116,7 +116,7 @@ AssertEq(frame.Len(), 0);
 
 Win64 的 `WANG_AOT_MEMSTATS` 统计通用分配器，不包含上述独立槽位数组。不能用它证明槽位零分配或进程占用下降。帧描述和每个 `OwnRef` 仍沿用原有分配、释放路径。
 
-帧结束时仍有析构成本，不能据此推断耗时恒定或进程占用立即下降。VM 和原生的 `Alloc()` 仍会创建槽位句柄，不保证每槽零分配或无停顿。整数用例见 [帧寿命测试](../tests/checked-arena-lifetimes.test.wang)。
+帧结束时仍有析构成本，不能据此推断耗时恒定或进程占用立即下降。VM 和原生的 `Alloc()` 仍会创建槽位句柄，不保证每槽零分配或无停顿。整数用例见 [帧寿命测试](../tests/CheckedArenaLifetimes.test.wang)。
 
 ## 6. 类型规则
 

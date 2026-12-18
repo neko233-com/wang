@@ -29,9 +29,9 @@ fn checked_map_access_links_present_and_missing_win64_cases() {
     assert!(error.contains(wang_core::ir::NATIVE_MAP_ACCESS_ERROR), "{error}");
 
     for (name, source, uses_get, uses_remove) in [
-        ("present", include_str!("../../../../tests/fixtures/checked-map-present-values.wang"), true, true),
-        ("missing-get", include_str!("../../../../tests/fixtures/checked-map-missing-get.wang"), true, false),
-        ("missing-remove", include_str!("../../../../tests/fixtures/checked-map-missing-remove.wang"), false, true),
+        ("present", include_str!("../../../../tests/fixtures/CheckedMapPresentValues.wang"), true, true),
+        ("missing-get", include_str!("../../../../tests/fixtures/CheckedMapMissingGet.wang"), true, false),
+        ("missing-remove", include_str!("../../../../tests/fixtures/CheckedMapMissingRemove.wang"), false, true),
     ] {
         let dir = output.join(name);
         fs::create_dir(&dir).unwrap();

@@ -65,7 +65,7 @@ fn checked_float_packets_access_one_unaligned_vector_after_both_bounds() {
     // Inspect the real body, with independent evaluated operands, two owners,
     // and raw-bit edge values; no synthetic lowering or executable is run.
     let build = crate::tests::in_memory_build(include_str!(
-        "../../../../tests/fixtures/checked-packed-float32-packets.wang"
+        "../../../../tests/fixtures/CheckedPackedFloat32Packets.wang"
     ));
     let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
     let key = format!("m{}::main", build.program.entry);

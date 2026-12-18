@@ -69,7 +69,7 @@ fn physical_source_archive_and_default_pe_agree_with_real_register_dispatch() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/checked-scalar-register-vm.test.wang"),
+        include_str!("../../../tests/CheckedScalarRegisterVm.test.wang"),
     )
     .unwrap();
     let source = wang(dir, &["run", "main.wang"]);
@@ -125,7 +125,7 @@ fn scalar_runtime_error_stops_before_later_effect_in_vm_and_default_pe() {
 fn physical_ranges_dispatch_from_source_and_archive_and_match_default_pe() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
-    let fixture = include_str!("../../../tests/checked-register-ranges.test.wang");
+    let fixture = include_str!("../../../tests/CheckedRegisterRanges.test.wang");
     fs::write(dir.join("main.wang"), fixture).unwrap();
     let source = wang(dir, &["run", "main.wang"]);
     assert!(source.status.success(), "{source:?}");
@@ -188,7 +188,7 @@ fn physical_while_dispatches_from_source_and_archive_and_matches_default_pe() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/checked-register-while.test.wang"),
+        include_str!("../../../tests/CheckedRegisterWhile.test.wang"),
     )
     .unwrap();
     let source = wang(dir, &["run", "main.wang"]);
@@ -251,7 +251,7 @@ fn physical_unsigned_words_dispatch_from_source_archive_and_match_default_pe() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/checked-register-unsigned.test.wang"),
+        include_str!("../../../tests/CheckedRegisterUnsigned.test.wang"),
     )
     .unwrap();
     let source = wang(dir, &["run", "main.wang"]);
@@ -308,7 +308,7 @@ fn physical_narrow_signed_values_dispatch_in_source_archive_and_default_pe() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/checked-register-narrow-signed.test.wang"),
+        include_str!("../../../tests/CheckedRegisterNarrowSigned.test.wang"),
     )
     .unwrap();
     let source = wang(dir, &["run", "main.wang"]);
@@ -367,7 +367,7 @@ fn physical_word_leaf_calls_match_source_archive_and_default_pe() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/checked-register-leaf-calls.test.wang"),
+        include_str!("../../../tests/CheckedRegisterLeafCalls.test.wang"),
     )
     .unwrap();
     let source = wang(dir, &["run", "main.wang"]);
@@ -432,7 +432,7 @@ fn scalar_match_physical_source_and_archive_dispatch_match_the_default_pe() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/checked-register-match.test.wang"),
+        include_str!("../../../tests/CheckedRegisterMatch.test.wang"),
     )
     .unwrap();
     let source = wang(dir, &["run", "main.wang"]);
@@ -466,7 +466,7 @@ fn scalar_match_selected_guard_or_result_traps_without_visiting_other_arms() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/fixtures/checked-register-match-traps.wang"),
+        include_str!("../../../tests/fixtures/CheckedRegisterMatchTraps.wang"),
     )
     .unwrap();
     let native = native_image(dir);

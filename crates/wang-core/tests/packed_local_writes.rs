@@ -6,7 +6,7 @@ use wang_core::{
     BufferHost, Span, Value, Vm,
 };
 
-const SOURCE: &str = include_str!("../../../tests/checked-mutable-packed-local-records.test.wang");
+const SOURCE: &str = include_str!("../../../tests/CheckedMutablePackedLocalRecords.test.wang");
 
 fn check(
     source: &str,

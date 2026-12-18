@@ -53,7 +53,7 @@ fn match_none_arms_keep_one_exact_layout_and_the_original_plan_order() {
     use wang_core::checker::Res;
     use wang_core::types::{InlineFamily, InlineSum, InlineVariant, SumCarrier, SumPayload, SumWidth};
 
-    let source = include_str!("../../../tests/l02-option-match-inference.test.wang");
+    let source = include_str!("../../../tests/L02OptionMatchInference.test.wang");
     let checked = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
     let ordinary = InlineSum::Option(SumPayload::Signed(SumWidth::W32));
     let wide = InlineSum::Option(SumPayload::Signed(SumWidth::W64));
@@ -134,7 +134,7 @@ fn malformed_option_match_retains_constructor_and_guard_diagnostics() {
 }
 
 
-const NESTED_NONE: &str = include_str!("../../../tests/fixtures/checked-nested-option-none.wang");
+const NESTED_NONE: &str = include_str!("../../../tests/fixtures/CheckedNestedOptionNone.wang");
 
 #[test]
 fn checked_nested_empty_option_uses_one_split_layout_and_preserves_effect_order() {

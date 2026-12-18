@@ -79,7 +79,7 @@ fn run_native(dir: &Path) -> Output {
 fn opted_in_assertions_are_terminal_without_losing_the_parent_or_sibling() {
     let scratch = Scratch::new();
     scratch.program(include_str!(
-        "../../../tests/checked-assertion-exits.test.wang"
+        "../../../tests/CheckedAssertionExits.test.wang"
     ));
     let expected = b"wang: task panic: assertion failed\n\
                      wang: task panic: assertion failed: values are not equal\n\

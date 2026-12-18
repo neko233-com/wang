@@ -9,7 +9,7 @@ use std::{
     process::{Command, Output},
 };
 
-const SOURCE: &str = include_str!("../../../tests/f2-scoped-window-match.test.wang");
+const SOURCE: &str = include_str!("../../../tests/F2ScopedWindowMatch.test.wang");
 const EXPECTED: &[u8] = b"65\n69\n-1\n0\n";
 
 struct Scratch(PathBuf);

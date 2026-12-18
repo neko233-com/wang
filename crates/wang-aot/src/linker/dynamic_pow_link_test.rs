@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const SOURCE: &str = include_str!("../../../../tests/fixtures/checked-dynamic-float64-pow.wang");
+const SOURCE: &str = include_str!("../../../../tests/fixtures/CheckedDynamicFloat64Pow.wang");
 const MAX_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024;
 const TYPES_MARKER_PREFIX: &str = "wang_types_input_v1_";
 

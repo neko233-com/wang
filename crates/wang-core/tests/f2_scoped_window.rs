@@ -19,7 +19,7 @@ fn rejects(source: &str, code: &str) {
 
 #[test]
 fn read_window_live_vm_and_existing_raw_view_coexist() {
-    let project = checked(include_str!("../../../tests/f2-scoped-window.test.wang")).unwrap();
+    let project = checked(include_str!("../../../tests/F2ScopedWindow.test.wang")).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(project, false).unwrap();
     assert_eq!(vm.run().unwrap(), 0);

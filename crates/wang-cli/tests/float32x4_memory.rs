@@ -68,7 +68,7 @@ fn packed_float_lane_words_match_from_vm_to_fresh_win64_pe() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/checked-float32x4-byte-access.test.wang"),
+        include_str!("../../../tests/CheckedFloat32x4ByteAccess.test.wang"),
     )
     .unwrap();
     let vm = wang(dir, &["run", "main.wang"]);

@@ -30,7 +30,7 @@ fn main() {
 
 连续区域为 4 字节小端长度，后接容量个 4 字节小端槽。有效载荷是 `4 * Len()`，不是整个分配。首部、未使用的容量、运行时描述、终止字节和分配器开销另计。扩容保留原内容，在更新数据前可能同时占用新旧两块空间；确认成功后更新新槽，最后发布长度。VM 堆记录与 Win64 运行时分配器不同，不据此承诺通用零分配、操作系统立即回收或无内存峰值。
 
-见[正常用例](../tests/fixtures/packed-float32-list.wang)和[有限验证方案](../openspec/changes/add-checked-packed-float32-list/validation.md)。
+见[正常用例](../tests/fixtures/PackedFloat32List.wang)和[有限验证方案](../openspec/changes/add-checked-packed-float32-list/validation.md)。
 
 ## 作用域内按区间读取
 
@@ -47,7 +47,7 @@ fn main() {
 
 同一所有者一次只允许一个活跃只读区间；块内通过原名或任一列表别名调用 `Set` 或 `TryPush` 都被拒绝，即使不需要扩容。离开块（含 `break`、`continue` 和返回）后才可改动该列表；没有可保留到后续扩容的指针。这不是可传递值，不能作为参数、返回、装箱、另起任务或转换为 bytes/memview，也不能给区间本身起别名。普通独立函数创建自己的列表不受调用者区间影响。这种只读区间不表示通用借用或跨平台验收。
 
-见[正常样本](../tests/fixtures/packed-float32-read-span.wang)及[验证方案](../openspec/changes/add-checked-packed-read-spans/validation.md)。
+见[正常样本](../tests/fixtures/PackedFloat32ReadSpan.wang)及[验证方案](../openspec/changes/add-checked-packed-read-spans/validation.md)。
 
 ## 作用域内独占编辑
 
@@ -66,11 +66,11 @@ Io.Println(samples.Get(1));
 
 `Set` 先从左到右各求值一次，再验证窗口相对下标，只在成功后以现有 binary32 数字语义写一个槽；不会改长度、容量或范围外的值。已经发生的实参效果不回滚。退出词法块即结束该次独占，先前成功写入保留；也适用于循环跳转与提前返回。窗口本身不支持起别名、传参、存入容器、装箱、异步、反射或取得原始地址；没有通用视图 ABI，也不承诺通用借用或其他平台已验。
 
-见[正常样本](../tests/fixtures/packed-float32-write-span.wang)及[单所有者独占窗口的验证](../openspec/changes/add-exclusive-packed-write-spans/verification.md)。
+见[正常样本](../tests/fixtures/PackedFloat32WriteSpan.wang)及[单所有者独占窗口的验证](../openspec/changes/add-exclusive-packed-write-spans/verification.md)。
 
 ## 同一帧的两个独立列
 
-一个所有者的窗口不限制另一个所有者。可在同一词法区间读取速度列并独占更新位置列；位置窗口存续时，若速度自己的窗口已结束，也可扩充速度列。两个窗口各自采用已有的相对下标与借用规则；通过别名再借同一所有者仍不允许。见[位置与速度更新样本](../tests/fixtures/packed-float32-paired-frame.wang)和[双所有者的定向验收方案](../openspec/changes/admit-paired-packed-float32-owners/validation.md)。不涉及普通 List、任意数量所有者、跨函数传递已借窗口或通用帧布局。
+一个所有者的窗口不限制另一个所有者。可在同一词法区间读取速度列并独占更新位置列；位置窗口存续时，若速度自己的窗口已结束，也可扩充速度列。两个窗口各自采用已有的相对下标与借用规则；通过别名再借同一所有者仍不允许。见[位置与速度更新样本](../tests/fixtures/PackedFloat32PairedFrame.wang)和[双所有者的定向验收方案](../openspec/changes/admit-paired-packed-float32-owners/validation.md)。不涉及普通 List、任意数量所有者、跨函数传递已借窗口或通用帧布局。
 
 ## 嵌套更新一小段位置列
 
@@ -87,7 +87,7 @@ Io.Println(samples.Get(1));
 }
 ```
 
-子窗口的 `start/count` 相对于父窗口，而不是列表。求值时父窗口仍可用，先检查相对范围，再计算绝对元素偏移。进入子窗口后，即使长度为零，父窗口和所属列表／别名也不可访问；另外的所有者及其已借窗口不受影响。离开子窗口后恢复仍处于词法作用域的父窗口；循环跳转和提前返回不会留下悬存子窗口。不允许同块再借、多层链、读窗口升级、将子窗口当值传递、或取得后备指针。见[正常位置列样本](../tests/fixtures/packed-float32-write-reborrow.wang)与[窄 Windows 验收方案](../openspec/changes/reborrow-packed-write-subwindows/validation.md)。
+子窗口的 `start/count` 相对于父窗口，而不是列表。求值时父窗口仍可用，先检查相对范围，再计算绝对元素偏移。进入子窗口后，即使长度为零，父窗口和所属列表／别名也不可访问；另外的所有者及其已借窗口不受影响。离开子窗口后恢复仍处于词法作用域的父窗口；循环跳转和提前返回不会留下悬存子窗口。不允许同块再借、多层链、读窗口升级、将子窗口当值传递、或取得后备指针。见[正常位置列样本](../tests/fixtures/PackedFloat32WriteReborrow.wang)与[窄 Windows 验收方案](../openspec/changes/reborrow-packed-write-subwindows/validation.md)。
 
 ## 把活动粒子复制到另一列
 
@@ -95,7 +95,7 @@ Io.Println(samples.Get(1));
 
 三个 `int32` 元素数按从左到右求值一次，偏移分别相对于各窗口。源和目标的完整逻辑范围都对才开始复制，成功返回 `true`；越界正常返回 `false`，调用本身不写任何字节。两个有效空窗口位置（包括窗口末尾）可以成功且不读写元素。此前已发生的参数副作用不会回滚。
 
-复制保留原有数值位（包括符号零、次正规数、已规范化 NaN），不复制窗口本身，不改两列长度或容量，不分配临时列。实参表达式的成本不归入复制保证。这不是同一所有者内的重叠移动、通用跨度或跨任务共享。见[活动区转移样本](../tests/fixtures/packed-float32-cross-window-copy.wang)及[待验方案](../openspec/changes/copy-checked-packed-windows/validation.md)。
+复制保留原有数值位（包括符号零、次正规数、已规范化 NaN），不复制窗口本身，不改两列长度或容量，不分配临时列。实参表达式的成本不归入复制保证。这不是同一所有者内的重叠移动、通用跨度或跨任务共享。见[活动区转移样本](../tests/fixtures/PackedFloat32CrossWindowCopy.wang)及[待验方案](../openspec/changes/copy-checked-packed-windows/validation.md)。
 
 ## 在活动窗口内就地整理
 
@@ -109,7 +109,7 @@ Io.Println(samples.Get(1));
 
 先从左到右将实参各求值一次，再重新取得该次借用对应的实际存储。四个连续位置必须同时在窗口和所属列表已初始化长度内。否则走原有窗口越界错误，不接触任何一槽；之前的参数副作用不回退。位置按下标增序对应各 lane。写入沿用标量的 binary32 NaN 规范化，其他位型（含正负零）不变，也不更改长度或容量。
 
-受检 Windows x64 原生路径以一次不要求对齐的四路内存读或写完成访问，不暴露后备地址。此范围不包括其他元素类型、普通列表、裸地址、异步借用或公开 ABI。见[正常样本](../tests/fixtures/checked-packed-float32-packets.wang)与[Windows 局部验收](windows-w95-validation.md)。
+受检 Windows x64 原生路径以一次不要求对齐的四路内存读或写完成访问，不暴露后备地址。此范围不包括其他元素类型、普通列表、裸地址、异步借用或公开 ABI。见[正常样本](../tests/fixtures/CheckedPackedFloat32Packets.wang)与[Windows 局部验收](windows-w95-validation.md)。
 
 ## 局部有符号行号与无符号标记
 

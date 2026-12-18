@@ -31,7 +31,7 @@ fn reject(src: &str, code: &str, names: &[&str]) {
 
 #[test]
 fn snapshot_survives_two_grows_with_real_view_and_checked_windows() {
-    let p = check(include_str!("../../../tests/byte-slice-owner.test.wang")).unwrap();
+    let p = check(include_str!("../../../tests/ByteSliceOwner.test.wang")).unwrap();
     assert!(ownership::check(&p).is_empty());
     let worker = &p.functions[&format!("m{}::exercise_slice", p.entry)];
     let body = executable_body(&p, worker).unwrap().unwrap();
@@ -125,7 +125,7 @@ fn snapshot_result_does_not_gain_read_window_or_growth_authority() {
 
 #[test]
 fn slice_fixture_reaches_both_checked_windows_and_mutates_only_the_detached_copy() {
-    let project = check(include_str!("../../../tests/fixtures/detached-slice-write-window.wang")).unwrap();
+    let project = check(include_str!("../../../tests/fixtures/DetachedSliceWriteWindow.wang")).unwrap();
     assert!(ownership::check(&project).is_empty());
     let main = &project.functions[&format!("m{}::main", project.entry)];
     let body = executable_body(&project, main).unwrap().unwrap();
@@ -213,7 +213,7 @@ fn invalid_slice_still_fails_before_the_scoped_writer() {
 
 #[test]
 fn detached_slice_invalid_write_window_range_stops_before_the_writer() {
-    const SOURCE: &str = include_str!("../../../tests/fixtures/detached-slice-invalid-write-window.wang");
+    const SOURCE: &str = include_str!("../../../tests/fixtures/DetachedSliceInvalidWriteWindow.wang");
     let admitted_loan = SOURCE.replace("bound(2, 2)", "bound(2, 1)");
     for (source, expect, site) in [
         (SOURCE, "read window range out of bounds", "Bytes.WithWriteWindow"),

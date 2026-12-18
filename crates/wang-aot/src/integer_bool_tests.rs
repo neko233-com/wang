@@ -79,7 +79,7 @@ fn shared_bool_integer_casts_reach_the_native_register_emitter() {
     use wang_core::ir::checked_scalar_register_graph;
 
     let build = crate::tests::in_memory_build(include_str!(
-        "../../../tests/fixtures/shared-register-bool-casts.wang"
+        "../../../tests/fixtures/SharedRegisterBoolCasts.wang"
     ));
     let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
     for (name, result, expected_calls) in [

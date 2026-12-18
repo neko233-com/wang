@@ -1,6 +1,6 @@
 use wang_core::{checker::Res, driver::build_sources, BufferHost, Span, Vm};
 
-const SOURCE: &str = include_str!("../../../tests/f2-scoped-window-match.test.wang");
+const SOURCE: &str = include_str!("../../../tests/F2ScopedWindowMatch.test.wang");
 
 #[test]
 fn scoped_window_match_calls_the_checked_readers_and_retains_control_flow_order() {

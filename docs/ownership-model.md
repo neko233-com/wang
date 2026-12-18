@@ -143,7 +143,7 @@ fn inspect() {
 
 这里的复制不是移动。`saved` 保留原对象，覆盖 `current` 时先取得新成员，再释放旧成员。即使是 `current = current`，最后的引用计数也不变。构造按字段声明顺序求值，与初始化器书写顺序无关。成员可直接来自 `Arc.New` 的 `int64` 结果，或由它初始化且从未重新赋值的当前局部变量。读取强成员只允许立即调用 `.Get()`，或在局部绑定中调用 `.Downgrade()`。
 
-作用域正常结束、`return`、`break`、`continue` 和受支持的可恢复错误路径均释放当时的成员。进程因致命错误终止没有用户清理保证。逻辑布局为大小 16、对齐 8、偏移 0/8；不能把它当作同尺寸的裸标量记录存入连续行、嵌套、传参、返回或交给宿主。这个规则不提供通用析构函数。见[可运行示例](../tests/owned-local-arc-records.test.wang)和[检查用例](../crates/wang-core/tests/owned_local_records.rs)。
+作用域正常结束、`return`、`break`、`continue` 和受支持的可恢复错误路径均释放当时的成员。进程因致命错误终止没有用户清理保证。逻辑布局为大小 16、对齐 8、偏移 0/8；不能把它当作同尺寸的裸标量记录存入连续行、嵌套、传参、返回或交给宿主。这个规则不提供通用析构函数。见[可运行示例](../tests/OwnedLocalArcRecords.test.wang)和[检查用例](../crates/wang-core/tests/owned_local_records.rs)。
 
 ## 4. 诊断码
 
@@ -162,10 +162,10 @@ fn inspect() {
 
 `--ownership` 检查局部拥有值移动后的确定存活性。直接返回也是读取。分支只合并仍可到达下一语句的路径，无 `else` 时保留未走分支的状态。赋值可恢复已移动绑定，但必须覆盖所有到达读取点的路径。内层同名变量与外层绑定独立。循环保留零次迭代路径；`continue` 回到循环头，`break` 仅到循环出口，`return` 不再回到函数内。
 
-边界：这不是无初始值变量支持，也不改变 VM 或原生后端的内存管理。此移动检查不证明字段/容器的引用别名、类型擦除、跨线程传递或 arena 有效期，也不推断条件常量。用例见 [Rust 拒绝和诊断位置回归](../crates/wang-core/tests/f2_move_liveness.rs)、[VM/native 正例](../tests/f2-ownership-move-liveness.test.wang)。
+边界：这不是无初始值变量支持，也不改变 VM 或原生后端的内存管理。此移动检查不证明字段/容器的引用别名、类型擦除、跨线程传递或 arena 有效期，也不推断条件常量。用例见 [Rust 拒绝和诊断位置回归](../crates/wang-core/tests/f2_move_liveness.rs)、[VM/native 正例](../tests/F2OwnershipMoveLiveness.test.wang)。
 
-`E_BORROW_ESCAPE` 检查返回值是否保留可追踪的参数或 class 接收者 `self` 引用。来源随局部变量、分支/循环、透明字段/下标/转换、`match` 结果、直接构造及部分已解析的内置投影传播。已知来源即使赋给 `any` 局部也会保留；返回字段中的标量、独立新对象或 `Bytes.Slice` 拷贝可以通过，直接返回输入的 `View().Sub(...)` 不可。另检查显式的全局/字段/下标赋值和指定的内置容器保留参数。它不覆盖构造时存储、任意调用副作用、已擦除的未知输入、异步/跨线程和 arena。见 [诊断回归](../crates/wang-core/tests/f2_borrowed_returns.rs) 与 [双后端正例](../tests/f2-borrowed-returns.test.wang)。
-写入检查见 [拒绝位置回归](../crates/wang-core/tests/f2_borrow_retention.rs) 与 [双后端复制正例](../tests/f2-borrow-retention.test.wang)。容器方法使用已解析的类型与操作身份，用户类同名方法没有自动的保留语义。
+`E_BORROW_ESCAPE` 检查返回值是否保留可追踪的参数或 class 接收者 `self` 引用。来源随局部变量、分支/循环、透明字段/下标/转换、`match` 结果、直接构造及部分已解析的内置投影传播。已知来源即使赋给 `any` 局部也会保留；返回字段中的标量、独立新对象或 `Bytes.Slice` 拷贝可以通过，直接返回输入的 `View().Sub(...)` 不可。另检查显式的全局/字段/下标赋值和指定的内置容器保留参数。它不覆盖构造时存储、任意调用副作用、已擦除的未知输入、异步/跨线程和 arena。见 [诊断回归](../crates/wang-core/tests/f2_borrowed_returns.rs) 与 [双后端正例](../tests/F2BorrowedReturns.test.wang)。
+写入检查见 [拒绝位置回归](../crates/wang-core/tests/f2_borrow_retention.rs) 与 [双后端复制正例](../tests/F2BorrowRetention.test.wang)。容器方法使用已解析的类型与操作身份，用户类同名方法没有自动的保留语义。
 ---
 
 ### 可选只读写入检查

@@ -11,7 +11,7 @@ use object::{
 use sha2::{Digest, Sha256};
 use std::{env, fs, os::windows::fs::MetadataExt, path::PathBuf};
 
-const SOURCE: &str = include_str!("../../../../tests/fixtures/checked-float64-text-literals.wang");
+const SOURCE: &str = include_str!("../../../../tests/fixtures/CheckedFloat64TextLiterals.wang");
 const MAX_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024;
 const PARSER: &str = "wang_str_to_f64";
 
@@ -25,7 +25,7 @@ fn checked_float64_text_literals_link_one_ordinary_win64_image() {
 #[ignore = "links the authored suffix refusal in owned Win64 scratch; does not run it"]
 fn checked_float64_text_suffix_refusal_links_one_ordinary_win64_image() {
     link_float64_text(
-        include_str!("../../../../tests/fixtures/checked-float64-text-reject-suffix.wang"),
+        include_str!("../../../../tests/fixtures/CheckedFloat64TextRejectSuffix.wang"),
         "linked-float64-text-reject-suffix-v1",
     );
 }
@@ -34,7 +34,7 @@ fn checked_float64_text_suffix_refusal_links_one_ordinary_win64_image() {
 #[ignore = "links the authored exponent refusal in owned Win64 scratch; does not run it"]
 fn checked_float64_text_exponent_refusal_links_one_ordinary_win64_image() {
     link_float64_text(
-        include_str!("../../../../tests/fixtures/checked-float64-text-reject-exponent.wang"),
+        include_str!("../../../../tests/fixtures/CheckedFloat64TextRejectExponent.wang"),
         "linked-float64-text-reject-exponent-v1",
     );
 }

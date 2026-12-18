@@ -93,7 +93,7 @@ reported reservation failures return false without a change. Hosted malloc
 failure can abort; this is not a portable out-of-memory recovery guarantee.
 
 Direct byte reads and stores, completed checked windows and a checked
-[Slice snapshot](../tests/byte-slice-owner.test.wang) are compatible with
+[Slice snapshot](../tests/ByteSliceOwner.test.wang) are compatible with
 another growth request on the original owner. A snapshot cannot restore
 lost permission, and the copy itself is not an eligible origin for a
 checked window or growth. A raw view, alias, erasure, field store or
@@ -101,7 +101,7 @@ ordinary handoff on any reaching path ends permission for that allocation.
 The checker does not restore it when an alias leaves scope. A fresh
 `Bytes.New` binding can grow independently. There is no runtime generation
 test, no change to fixed buffers or existing raw views, and no dynamic
-caller permission. See [the healthy consumer](../tests/bytes-grow.test.wang).
+caller permission. See [the healthy consumer](../tests/BytesGrow.test.wang).
 
 Diagnostics: `E_BYTES_GROW_OWNER` (origin or exposure),
 `E_BYTES_GROW_LENGTH` (operand shape), `E_BYTES_GROW_SITE` (context).
@@ -114,7 +114,7 @@ a temporary such as `bytes.View().Len()` in an async body with no `await`.
 There is no proof that a raw borrow ends before a possible suspension.
 Use `bytes.Slice(start, end)` for an independent copy, or keep `View` and
 `Sub` in a synchronous helper and return a scalar, as in
-[`async-view-boundary.test.wang`](../tests/async-view-boundary.test.wang).
+[`async-view-boundary.test.wang`](../tests/AsyncViewBoundary.test.wang).
 
 The same rule covers a type that can carry a raw view through visible
 storage. This includes arrays, collection elements, either side of a map,

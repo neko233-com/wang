@@ -7,7 +7,7 @@ use wang_core::{
     wanglib, Build, Diagnostic,
 };
 
-const HEALTHY: &str = include_str!("../../../tests/fixtures/checked-packed-float32-packets.wang");
+const HEALTHY: &str = include_str!("../../../tests/fixtures/CheckedPackedFloat32Packets.wang");
 const PREP: &str = "let rows: PackedList<float32> = List.NewPackedFloat32(4);
     for i in 0..4 { rows.TryPush(0.0); }";
 

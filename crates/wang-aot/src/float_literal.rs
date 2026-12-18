@@ -19,7 +19,7 @@ mod tests {
     #[test]
     fn native_checked_finite_text_literals_leave_one_dynamic_parse() {
         let build = in_memory_build(include_str!(
-            "../../../tests/fixtures/checked-float64-text-literals.wang"
+            "../../../tests/fixtures/CheckedFloat64TextLiterals.wang"
         ));
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,

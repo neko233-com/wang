@@ -8,7 +8,7 @@ use std::{
     process::{Command, Output},
 };
 
-const FIXTURE: &str = include_str!("../../../tests/b04-specialized-scalar-equality.test.wang");
+const FIXTURE: &str = include_str!("../../../tests/B04SpecializedScalarEquality.test.wang");
 const EXPECTED: &[u8] = b"true\ntrue\nfalse\nfalse\n12\n";
 
 struct Scratch(PathBuf);

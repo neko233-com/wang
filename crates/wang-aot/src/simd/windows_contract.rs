@@ -4,7 +4,7 @@ use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::ir::{Function, InstructionData, Opcode, ValueDef};
 use cranelift_codegen::{isa, Context};
 
-const SAMPLE: &str = include_str!("../../../../tests/fixtures/simd-windows-contract.wang");
+const SAMPLE: &str = include_str!("../../../../tests/fixtures/SimdWindowsContract.wang");
 
 fn lower(compiler: &mut AotCompiler<'_>, name: &str) -> Function {
     let key = format!("m{}::{name}", compiler.program.entry);

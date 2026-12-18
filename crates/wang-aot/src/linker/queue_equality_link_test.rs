@@ -31,7 +31,7 @@ fn checked_queue_equality_links_one_ordinary_win64_image() {
     assert!(section.kind() == SectionKind::Text && section.size() > 0);
 
     let unproved = crate::tests::in_memory_build(include_str!(
-        "../../../../tests/fixtures/checked-queue-equality-unproved.wang"
+        "../../../../tests/fixtures/CheckedQueueEqualityUnproved.wang"
     ));
     let compiler = crate::AotCompiler::new(
         &unproved, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
@@ -39,7 +39,7 @@ fn checked_queue_equality_links_one_ordinary_win64_image() {
     let Err(error) = compiler.compile() else { panic!("unproved Queue fell through to handle equality"); };
     assert!(error.contains(wang_core::ir::NATIVE_QUEUE_EQUALITY_ERROR), "{error}");
 
-    let source = include_str!("../../../../tests/fixtures/checked-queue-equality.wang");
+    let source = include_str!("../../../../tests/fixtures/CheckedQueueEquality.wang");
     let build = crate::tests::in_memory_build(source);
     let compiled = crate::build_bin_with_plan(&build, Some(&dir), false, None, false).unwrap();
     assert_eq!(compiled.target, "x86_64-pc-windows-msvc");

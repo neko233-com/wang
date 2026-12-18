@@ -4,7 +4,7 @@ use crate::driver::build_sources;
 mod cases {
     include!("../../../../tests/support/cold_nominal_gate.rs");
 }
-const ORIGINAL: &str = include_str!("../../../../../../tests/f2-global-interface-read.test.wang");
+const ORIGINAL: &str = include_str!("../../../../../../tests/F2GlobalInterfaceRead.test.wang");
 
 #[test]
 fn all_three_checked_paths_visit_the_selected_method_and_its_false_gate() {

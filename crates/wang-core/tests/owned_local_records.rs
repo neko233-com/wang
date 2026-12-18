@@ -6,7 +6,7 @@ use wang_core::{
     BufferHost, CheckedProject, Diagnostic, Host, Span, Value, Vm,
 };
 
-const PROGRAM: &str = include_str!("../../../tests/owned-local-arc-records.test.wang");
+const PROGRAM: &str = include_str!("../../../tests/OwnedLocalArcRecords.test.wang");
 
 fn check(src: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources("main.wang", &[("main.wang".into(), src.into())])

@@ -2,7 +2,7 @@ use wang_core::{driver::build_sources, BufferHost, Vm};
 
 #[test]
 fn ordinary_float64_text_keeps_unicode_trim_sign_and_effect_order() {
-    let source = include_str!("../../../tests/fixtures/checked-float64-text-literals.wang");
+    let source = include_str!("../../../tests/fixtures/CheckedFloat64TextLiterals.wang");
     let checked = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(checked, false).unwrap();
@@ -25,11 +25,11 @@ fn ordinary_float64_text_keeps_unicode_trim_sign_and_effect_order() {
 fn ordinary_float64_text_refuses_invalid_tokens_without_continuing() {
     let cases = [
         (
-            include_str!("../../../tests/fixtures/checked-float64-text-reject-suffix.wang"),
+            include_str!("../../../tests/fixtures/CheckedFloat64TextRejectSuffix.wang"),
             "runtime error: cannot parse `2.5junk` as f64",
         ),
         (
-            include_str!("../../../tests/fixtures/checked-float64-text-reject-exponent.wang"),
+            include_str!("../../../tests/fixtures/CheckedFloat64TextRejectExponent.wang"),
             "runtime error: cannot parse `1e+` as f64",
         ),
     ];

@@ -23,7 +23,7 @@ fn rejects(source: &str, code: &str, marker: &str) {
 
 #[test]
 fn checked_propagation_retains_distinct_source_and_return_layouts() {
-    let source = include_str!("../../../tests/f2-result-try.test.wang");
+    let source = include_str!("../../../tests/F2ResultTry.test.wang");
     let program = checked(source).unwrap();
     let body = executable_body(&program, &program.functions["m0::pair"])
         .unwrap()
@@ -95,7 +95,7 @@ fn propagation_is_not_an_arbitrary_expression_or_conversion() {
 
 #[test]
 fn directly_returned_try_uses_the_same_plan_and_terminates_on_both_arms() {
-    let source = include_str!("../../../tests/f2-result-try-return.test.wang");
+    let source = include_str!("../../../tests/F2ResultTryReturn.test.wang");
     let program = checked(source).unwrap();
     let function = &program.functions["m0::forward_signed"];
     let body = executable_body(&program, function).unwrap().unwrap();

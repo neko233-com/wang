@@ -2,7 +2,7 @@ use wang_core::{driver::build_sources, BufferHost, Vm};
 
 #[test]
 fn ordinary_json_f64_vm_keeps_complete_text_and_checked_json_kinds() {
-    let source = include_str!("../../../tests/fixtures/checked-json-f64.wang");
+    let source = include_str!("../../../tests/fixtures/CheckedJsonF64.wang");
     let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
     for (selector, expected) in [
         (None, "json-f64-input\njson-f64: ok\n"),

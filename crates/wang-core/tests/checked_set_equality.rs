@@ -5,7 +5,7 @@ use wang_core::{BufferHost, Type, Vm};
 
 #[test]
 fn checked_scalar_set_equality_is_structural_and_evaluates_operands_once() {
-    let source = include_str!("../../../tests/fixtures/checked-scalar-set-equality.wang");
+    let source = include_str!("../../../tests/fixtures/CheckedScalarSetEquality.wang");
     let checked = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
     for (name, result, key) in [
         ("wide_equal", true, Type::UInt(wang_core::types::UIntTy::U64)),

@@ -4,7 +4,7 @@ use wang_core::{driver::build_sources, Diagnostic};
 #[path = "support/cold_nominal_gate.rs"]
 mod cases;
 
-const ORIGINAL: &str = include_str!("../../../tests/f2-global-interface-read.test.wang");
+const ORIGINAL: &str = include_str!("../../../tests/F2GlobalInterfaceRead.test.wang");
 
 fn order(source: &str, issues: Vec<Diagnostic>, reader: &str, required: &str) {
     assert_eq!(issues.len(), 1, "{issues:?}");

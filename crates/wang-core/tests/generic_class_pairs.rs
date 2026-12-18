@@ -5,7 +5,7 @@ use wang_core::ir::{executable_body, ConstructorPlan, Statement};
 use wang_core::types::{FloatTy, IntTy, UIntTy};
 use wang_core::{BufferHost, CheckedProject, Diagnostic, Type, Vm};
 
-const PAIRS: &str = include_str!("../../../tests/b04-inferred-class-pairs.test.wang");
+const PAIRS: &str = include_str!("../../../tests/B04InferredClassPairs.test.wang");
 const WRONG: &str = include_str!("../../../tests/fixtures/b04-generics/wrong-getter-slot.wang.txt");
 const PLAIN: &str = "class Duo<A,B> { readonly x:A; readonly y:B; }";
 

@@ -17,7 +17,7 @@ on the word, and its separate status is unchanged. The current tagged receive
 native backend restriction, existing untagged methods, and all package and
 runtime ABIs remain unchanged.
 
-The narrow ordinary fixture `checked-unsigned-channel-backpressure.wang`
+The narrow ordinary fixture `CheckedUnsignedChannelBackpressure.wang`
 uses a capacity-one mailbox with two aliases. It distinguishes absence from
 zero, verifies that a full send does not replace the queued item, observes
 capacity return on dequeue, checks the high bit on a ready receive and

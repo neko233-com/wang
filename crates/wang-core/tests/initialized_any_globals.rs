@@ -75,7 +75,7 @@ fn a_dynamic_element_does_not_invalidate_an_empty_collection() {
 
 #[test]
 fn explicit_zero_local_shadow_and_ready_forwarding_hold_real_values() {
-    let project = checked(include_str!("../../../tests/initialized-any-globals.test.wang")).unwrap();
+    let project = checked(include_str!("../../../tests/InitializedAnyGlobals.test.wang")).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(project, false).unwrap();
     for (key, expected) in [

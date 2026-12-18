@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use wang_core::{checker::Res, driver::build_sources, CheckedProject, Diagnostic};
 
-const BASE: &str = include_str!("../../../tests/f2-global-interface-read.test.wang");
+const BASE: &str = include_str!("../../../tests/F2GlobalInterfaceRead.test.wang");
 const ANCHOR: &str = "let early = ready.sample(2);";
 const MARKER: &str = "let audit_label = \"ready\";";
 const VIEW: &str = "let later: memview = b\"ab\".View();";

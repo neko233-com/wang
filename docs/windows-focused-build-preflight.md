@@ -30,7 +30,7 @@ A sample selected role (pin each named file in `files`):
   "disposition": "selected",
   "dep_edges": [
     "crates/wang-core/tests/scoped_window_match.rs",
-    "tests/f2-scoped-window-match.test.wang"
+    "tests/F2ScopedWindowMatch.test.wang"
   ]
 }
 ```

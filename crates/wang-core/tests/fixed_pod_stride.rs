@@ -6,7 +6,7 @@ use wang_core::{
     BufferHost, CheckedProject, Diagnostic, Span, Type, Value, Vm,
 };
 
-const PROGRAM: &str = include_str!("../../../tests/fixed-pod-stride.test.wang");
+const PROGRAM: &str = include_str!("../../../tests/FixedPodStride.test.wang");
 
 fn check(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources("main.wang", &[("main.wang".into(), source.into())])
@@ -200,7 +200,7 @@ fn runtime_inline_index_uses_exact_field_and_checked_int32_operand() {
     check("struct R { items: [int32; 2]; } fn read(r: R) -> int32 { return r.items[0 + 1]; } fn main() {}").unwrap();
     // The normal consumer covers all three widths and evaluates both operands
     // in order; this unit checks it without executing any fixture.
-    check(include_str!("../../../tests/fixtures/dynamic-inline-pod-index.wang")).unwrap();
+    check(include_str!("../../../tests/fixtures/DynamicInlinePodIndex.wang")).unwrap();
 }
 
 #[test]

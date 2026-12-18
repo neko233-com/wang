@@ -63,7 +63,7 @@ mod tests {
     use crate::checker::CheckedProject;
     use crate::driver::build_sources;
 
-    const SOURCE: &str = include_str!("../../../../../../tests/fixtures/cold-root-boolean-match.wang");
+    const SOURCE: &str = include_str!("../../../../../../tests/fixtures/ColdRootBooleanMatch.wang");
 
     fn checked(source: &str) -> std::sync::Arc<CheckedProject> {
         build_sources("main.wang", &[("main.wang".into(), source.into())])

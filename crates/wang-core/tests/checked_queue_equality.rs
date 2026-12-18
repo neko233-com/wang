@@ -5,7 +5,7 @@ use wang_core::{BufferHost, Type, Vm};
 
 #[test]
 fn checked_queue_equality_uses_fifo_order_and_preserves_the_rings() {
-    let source = include_str!("../../../tests/fixtures/checked-queue-equality.wang");
+    let source = include_str!("../../../tests/fixtures/CheckedQueueEquality.wang");
     let checked = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
     let function = &checked.functions["m0::order_matches"];
     let body = executable_body(&checked, function).unwrap().unwrap();
@@ -32,7 +32,7 @@ fn checked_queue_equality_uses_fifo_order_and_preserves_the_rings() {
     assert_eq!(vm.host().take_out(), "queue left\nqueue right\nqueue equality: logical FIFO and exact bytes\n");
 
     // The narrow native carrier does not reduce existing VM semantics.
-    let vm_only = include_str!("../../../tests/fixtures/checked-queue-equality-unproved.wang");
+    let vm_only = include_str!("../../../tests/fixtures/CheckedQueueEqualityUnproved.wang");
     let checked = build_sources("main.wang", &[("main.wang".into(), vm_only.into())]).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(checked, false).unwrap();

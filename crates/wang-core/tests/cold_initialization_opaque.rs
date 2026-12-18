@@ -7,7 +7,7 @@ use wang_core::{
     wanglib, BufferHost, CheckedProject, Diagnostic, Vm,
 };
 
-const READY: &str = include_str!("../../../tests/fixtures/cold-initialization-opaque-ready.wang");
+const READY: &str = include_str!("../../../tests/fixtures/ColdInitializationOpaqueReady.wang");
 const SLOT: &str = "let later: memview = b\"four\".View();\n";
 const ROOT: &str = "let observed = invoke(make_reader());\n";
 

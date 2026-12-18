@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn real_packed_pod_calls_reuse_one_raw_area_and_release_nested_frames() {
-        let source = include_str!("../../../../tests/checked-packed-local-record-arrays.test.wang");
+        let source = include_str!("../../../../tests/CheckedPackedLocalRecordArrays.test.wang");
         let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
         let module = project.entry;
         let mut vm = Vm::new(BufferHost::new());
@@ -204,7 +204,7 @@ mod tests {
     #[test]
     fn real_replacements_reuse_raw_words_and_bad_ranges_cannot_change_a_row() {
         let source =
-            include_str!("../../../../tests/checked-mutable-packed-local-records.test.wang");
+            include_str!("../../../../tests/CheckedMutablePackedLocalRecords.test.wang");
         let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
         let module = project.entry;
         let mut vm = Vm::new(BufferHost::new());
@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn actual_eight_byte_pairs_reuse_capacity_and_unwind_under_an_odd_parent() {
-        let fixture = include_str!("../../../../tests/checked-aligned-packed-record-arrays.test.wang");
+        let fixture = include_str!("../../../../tests/CheckedAlignedPackedRecordArrays.test.wang");
         let project = build_sources("main.wang", &[("main.wang".into(), fixture.into())]).unwrap();
         let module = project.entry;
         let mut vm = Vm::new(BufferHost::new());
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn paired_game_tables_stay_disjoint_and_reuse_both_slabs_after_nested_calls() {
-        let fixture = include_str!("../../../../tests/checked-paired-packed-local-records.test.wang");
+        let fixture = include_str!("../../../../tests/CheckedPairedPackedLocalRecords.test.wang");
         let project = build_sources("main.wang", &[("main.wang".into(), fixture.into())]).unwrap();
         let mut vm = Vm::new(BufferHost::new());
         vm.load(project, false).unwrap();

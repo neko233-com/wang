@@ -6,7 +6,7 @@ use wang_core::{
     BufferHost, Diagnostic, SourceFile, Span, Vm,
 };
 
-const PROGRAM: &str = include_str!("../../../tests/parenthesized-conditions.test.wang");
+const PROGRAM: &str = include_str!("../../../tests/ParenthesizedConditions.test.wang");
 
 fn parse(source: &str) -> Vec<Diagnostic> {
     parse_file(SourceFile::new("main.wang", source)).1
@@ -224,7 +224,7 @@ fn shipped_sources_have_no_stranded_bare_conditions() {
             "examples/Async.wang",
             "scripts/JsonField.script.wang",
             "selfhost/back/C.wang",
-            "tests/parenthesized-conditions.test.wang",
+            "tests/ParenthesizedConditions.test.wang",
             "tools/progress/src/Main.wang",
         ]
         .join("\n"),

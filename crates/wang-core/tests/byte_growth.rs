@@ -34,7 +34,7 @@ fn calls(project: &CheckedProject) -> Vec<&Expr> {
 
 #[test]
 fn growth_authority_is_private_to_each_checked_body_and_not_its_numeric_ids() {
-    let source = include_str!("../../../tests/bytes-grow.test.wang");
+    let source = include_str!("../../../tests/BytesGrow.test.wang");
     let p = check(source).unwrap();
     let q = check(source).unwrap();
     assert!(ownership::check(&p).is_empty());
@@ -122,7 +122,7 @@ fn growth_uses_resolution_not_the_spelling_of_a_user_function() {
 
 #[test]
 fn resolved_simd_packet_keeps_growth_and_scoped_window_authority() {
-    let source = include_str!("../../../tests/f2-simd-owned-packet.test.wang");
+    let source = include_str!("../../../tests/F2SimdOwnedPacket.test.wang");
     let project = check(source).expect("no SIMD operation publishes the packet owner");
     let function = &project.functions[&format!("m{}::encode_packet", project.entry)];
     let body = executable_body(&project, function).unwrap().unwrap();

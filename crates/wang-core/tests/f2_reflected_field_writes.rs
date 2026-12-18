@@ -2,7 +2,7 @@ use wang_core::{driver::build_sources, BufferHost, Vm};
 
 #[test]
 fn literal_reflected_field_write_preserves_value_and_effect_order() {
-    let source = include_str!("../../../tests/f2-reflected-field-writes.test.wang");
+    let source = include_str!("../../../tests/F2ReflectedFieldWrites.test.wang");
     let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(project, false).unwrap();

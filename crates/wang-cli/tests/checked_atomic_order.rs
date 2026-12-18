@@ -63,7 +63,7 @@ fn actual_default_pe_and_source_vm_agree_on_order_admission_and_publication() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/checked-atomic-orders.test.wang"),
+        include_str!("../../../tests/CheckedAtomicOrders.test.wang"),
     )
     .unwrap();
     for output in [wang(dir, &["run", "main.wang"]), run_default_pe(dir)] {

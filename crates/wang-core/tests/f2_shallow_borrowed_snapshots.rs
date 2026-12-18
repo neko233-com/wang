@@ -158,7 +158,7 @@ fn owned(input: Owner) -> [memview] {
 }
 
 
-const OWNED_SHELL_BORROWED_READ: &str = include_str!("../../../tests/fixtures/owned-shell-borrowed-read.wang");
+const OWNED_SHELL_BORROWED_READ: &str = include_str!("../../../tests/fixtures/OwnedShellBorrowedRead.wang");
 
 #[test]
 fn removing_stored_views_preserves_borrowed_return_and_write_provenance() {

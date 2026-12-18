@@ -532,8 +532,8 @@ mod tests {
     use super::*;
     use cranelift_codegen::ir::{ExternalName, Function, Inst, InstructionData, Opcode, ValueDef};
 
-    const SOURCE: &str = include_str!("../../../tests/fixtures/shared-native-scalar-cfg.wang");
-    const CALLS: &str = include_str!("../../../tests/fixtures/shared-native-scalar-cfg-calls.wang");
+    const SOURCE: &str = include_str!("../../../tests/fixtures/SharedNativeScalarCfg.wang");
+    const CALLS: &str = include_str!("../../../tests/fixtures/SharedNativeScalarCfgCalls.wang");
 
     fn lower(compiler: &mut AotCompiler<'_>, key: &str) -> (Function, usize) {
         let f = compiler.program.functions[key].clone();
@@ -894,7 +894,7 @@ mod tests {
         *region
     }
 
-    const RANGE: &str = include_str!("../../../tests/fixtures/shared-native-scalar-range.wang");
+    const RANGE: &str = include_str!("../../../tests/fixtures/SharedNativeScalarRange.wang");
 
     fn integer_branch(func: &Function, block: Block) -> Option<(Inst, IntCC)> {
         let branch = func.layout.last_inst(block)?;
@@ -1110,7 +1110,7 @@ mod tests {
         }
     }
 
-    const WHILE: &str = include_str!("../../../tests/fixtures/shared-native-scalar-while.wang");
+    const WHILE: &str = include_str!("../../../tests/fixtures/SharedNativeScalarWhile.wang");
 
     #[test]
     fn native_scalar_i64_while_emits_true_edge_poll_and_checked_transfers() {
@@ -1389,7 +1389,7 @@ mod tests {
     }
 
 
-    const MIXED_LOOPS: &str = include_str!("../../../tests/fixtures/shared-native-scalar-mixed-loops.wang");
+    const MIXED_LOOPS: &str = include_str!("../../../tests/fixtures/SharedNativeScalarMixedLoops.wang");
     const MIXED_OUTPUT: &str = "12\n9\n106\n6\n0\n8\n-1\n";
 
     #[test]
@@ -1470,7 +1470,7 @@ mod tests {
         assert_eq!(analysis.snapshot().register_calls, 7);
     }
 
-    const INTEGER_CASTS: &str = include_str!("../../../tests/fixtures/shared-native-scalar-casts.wang");
+    const INTEGER_CASTS: &str = include_str!("../../../tests/fixtures/SharedNativeScalarCasts.wang");
 
     #[test]
     fn native_scalar_loop_integer_fault_has_no_result_or_backedge() {
@@ -1714,7 +1714,7 @@ mod tests {
     }
 
     const RANGE_RETURNS: &str =
-        include_str!("../../../tests/fixtures/shared-native-scalar-range-returns.wang");
+        include_str!("../../../tests/fixtures/SharedNativeScalarRangeReturns.wang");
 
     #[test]
     fn native_scalar_i64_range_return_emits_two_distinct_typed_terminal_edges() {
@@ -1851,7 +1851,7 @@ mod tests {
     #[test]
     fn native_scalar_composed_loop_consumes_exact_casts_and_complementary_match() {
         use ScalarRegisterOp::*;
-        const SOURCE: &str = include_str!("../../../tests/fixtures/shared-scalar-composed-loop.wang");
+        const SOURCE: &str = include_str!("../../../tests/fixtures/SharedScalarComposedLoop.wang");
         let build = crate::tests::in_memory_build(SOURCE);
         let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
         let key = "m0::composed";
@@ -1910,7 +1910,7 @@ mod tests {
     #[test]
     fn native_scalar_literal_match_loop_uses_the_full_selected_register_graph() {
         let build = crate::tests::in_memory_build(include_str!(
-            "../../../tests/fixtures/literal-bool-match-register.wang"
+            "../../../tests/fixtures/LiteralBoolMatchRegister.wang"
         ));
         let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
         let key = "m0::picked";
@@ -1936,7 +1936,7 @@ mod tests {
     #[test]
     fn native_scalar_fixed_width_negation_emits_typed_wrapping_subtraction() {
         let build = crate::tests::in_memory_build(include_str!(
-            "../../../tests/fixtures/shared-register-fixed-width-negation.wang"
+            "../../../tests/fixtures/SharedRegisterFixedWidthNegation.wang"
         ));
         let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
         let note = compiler.funcs["m0::note"].0.as_u32();
@@ -1988,7 +1988,7 @@ mod tests {
             "a different checked operand lane must stay structured");
     }
 
-    const LOOP_LEAF: &str = include_str!("../../../tests/fixtures/checked-native-scalar-loop-leaf-call.wang");
+    const LOOP_LEAF: &str = include_str!("../../../tests/fixtures/CheckedNativeScalarLoopLeafCall.wang");
 
     #[test]
     fn native_scalar_loop_calls_proven_leaf_only_after_poll_and_selection() {

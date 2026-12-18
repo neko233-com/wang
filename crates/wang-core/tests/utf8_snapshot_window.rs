@@ -41,7 +41,7 @@ fn utf8_snapshot_stays_inside_existing_bytes_capability() {
 
 #[test]
 fn utf8_snapshot_keeps_only_already_fresh_local_growth_proof() {
-    let healthy = include_str!("../../../tests/fixtures/utf8-snapshot-owner-growth.wang");
+    let healthy = include_str!("../../../tests/fixtures/Utf8SnapshotOwnerGrowth.wang");
     build_sources("main.wang", &[("main.wang".into(), healthy.into())])
         .expect("an owned string snapshot does not expose the fresh buffer");
 

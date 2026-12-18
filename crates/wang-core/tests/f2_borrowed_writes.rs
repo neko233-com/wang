@@ -150,7 +150,7 @@ fn builtin_dependencies_with_mutators_do_not_add_new_errors_on_import() {
 }
 
 
-const INTERFACE_BORROW: &str = include_str!("../../../tests/fixtures/checked-nominal-interface-borrow.wang");
+const INTERFACE_BORROW: &str = include_str!("../../../tests/fixtures/CheckedNominalInterfaceBorrow.wang");
 
 #[test]
 fn checked_nominal_interface_dispatch_visits_read_only_view_writes() {

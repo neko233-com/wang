@@ -6,15 +6,15 @@ use wang_core::{BufferHost, Type, Vm};
 fn checked_queue_reads_distinguish_empty_from_zero_without_evaluating_later_operands() {
     for (source, reader, op, stdout, failure) in [
         (
-            include_str!("../../../tests/fixtures/checked-queue-fifo.wang"),
+            include_str!("../../../tests/fixtures/CheckedQueueFifo.wang"),
             "front", QueueReadOp::Peek, "queue receiver\nqueue: FIFO and present zero\n", None,
         ),
         (
-            include_str!("../../../tests/fixtures/checked-queue-empty-dequeue.wang"),
+            include_str!("../../../tests/fixtures/CheckedQueueEmptyDequeue.wang"),
             "empty_read", QueueReadOp::Pop, "before empty dequeue\n", Some("pop from empty queue"),
         ),
         (
-            include_str!("../../../tests/fixtures/checked-queue-empty-peek.wang"),
+            include_str!("../../../tests/fixtures/CheckedQueueEmptyPeek.wang"),
             "empty_read", QueueReadOp::Peek, "before empty peek\n", Some("peek on empty queue"),
         ),
     ] {

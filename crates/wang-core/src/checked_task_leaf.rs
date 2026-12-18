@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn ordinary_task_helper_graph_is_closed_and_separate_from_launch_workers() {
-        let source = include_str!("../../../tests/fixtures/checked-task-helper-failure.wang");
+        let source = include_str!("../../../tests/fixtures/CheckedTaskHelperFailure.wang");
         let checked = crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
             .unwrap();
         let mut workers: Vec<_> = checked.checked_task_leaf_workers().collect();
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn checked_task_scalar_assertions_admit_exact_comparison_and_exclude_unproved_operands() {
-        let source = include_str!("../../../tests/fixtures/checked-task-scalar-assertions.wang");
+        let source = include_str!("../../../tests/fixtures/CheckedTaskScalarAssertions.wang");
         let checked = crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
             .unwrap();
         let mut workers: Vec<_> = checked.checked_task_leaf_workers().collect();
@@ -344,7 +344,7 @@ mod tests {
 
     #[test]
     fn checked_task_division_proves_exact_64_bit_trap_graph_only() {
-        let source = include_str!("../../../tests/fixtures/checked-task-division-failure.wang");
+        let source = include_str!("../../../tests/fixtures/CheckedTaskDivisionFailure.wang");
         let checked = crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
             .unwrap();
         let mut workers: Vec<_> = checked.checked_task_leaf_workers().collect();

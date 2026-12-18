@@ -33,7 +33,7 @@ fn signed_decimal_matches_standalone_cranelift_on_success_and_failure() {
     let dir = &owned.0;
     fs::write(
         dir.join("positive.wang"),
-        include_str!("../../../tests/checked-signed-decimal.test.wang"),
+        include_str!("../../../tests/CheckedSignedDecimal.test.wang"),
     ).unwrap();
     fs::write(dir.join("main.wang"), r#"
         import "positive.wang" as good;

@@ -193,7 +193,7 @@ mod tests {
     use crate::driver::build_sources;
     use crate::{ir::dense_list_binding, BufferHost};
 
-    const FIXTURE: &str = include_str!("../../../../tests/fixtures/ordinary-dense-int32-list.wang");
+    const FIXTURE: &str = include_str!("../../../../tests/fixtures/OrdinaryDenseInt32List.wang");
 
     fn project(source: &str) -> super::super::Arc<CheckedProject> {
         build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap()

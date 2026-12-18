@@ -4,7 +4,7 @@ use std::sync::Arc;
 use wang_core::driver::build_sources;
 use wang_core::{BufferHost, CheckedProject, Diagnostic, Vm};
 
-const HEALTHY: &str = include_str!("../../../tests/fixtures/cold-local-interface-flow.wang");
+const HEALTHY: &str = include_str!("../../../tests/fixtures/ColdLocalInterfaceFlow.wang");
 
 fn check(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources("main.wang", &[("main.wang".into(), source.into())])

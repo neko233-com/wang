@@ -6,7 +6,7 @@ use wang_core::{
     CheckedProject, Type,
 };
 
-const PROGRAM: &str = include_str!("../../../tests/checked-signed64-value-layout.test.wang");
+const PROGRAM: &str = include_str!("../../../tests/CheckedSigned64ValueLayout.test.wang");
 
 fn returned<'a>(project: &'a CheckedProject, name: &str) -> &'a Expr {
     let key = format!("m{}::{name}", project.entry);

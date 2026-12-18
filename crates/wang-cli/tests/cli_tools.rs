@@ -129,7 +129,7 @@ fn optional_byte_lookup_matches_vm_archive_and_native() {
     let dir = &project.0;
     std::fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/f2-byte-option.test.wang"),
+        include_str!("../../../tests/F2ByteOption.test.wang"),
     ).unwrap();
     let expected = b"optional byte lookup passed\n";
     compare_vm_archive_native(dir, expected);
@@ -175,7 +175,7 @@ fn optional_byte_lookup_matches_vm_archive_and_native() {
 fn scoped_read_window_matches_vm_archive_and_native() {
     let project = AppScratch(scratch("scoped-read-window"));
     let dir = &project.0;
-    std::fs::write(dir.join("main.wang"), include_str!("../../../tests/f2-scoped-window.test.wang")).unwrap();
+    std::fs::write(dir.join("main.wang"), include_str!("../../../tests/F2ScopedWindow.test.wang")).unwrap();
     compare_vm_archive_native(dir, b"read window passed\n");
     std::fs::write(dir.join("only_window.wang"), r#"
 fn count(view: memview) -> int32 { return view.Len(); }

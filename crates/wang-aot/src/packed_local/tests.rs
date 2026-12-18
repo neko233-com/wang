@@ -50,7 +50,7 @@ fn assert_row_access(
 
 #[test]
 fn paired_pod_places_lower_to_distinct_bounded_win64_stack_slots() {
-    let source = include_str!("../../../../tests/checked-paired-packed-local-records.test.wang");
+    let source = include_str!("../../../../tests/CheckedPairedPackedLocalRecords.test.wang");
     let build = crate::tests::in_memory_build(source);
     let cases = [
         ("positions", [(24, 4), (24, 4)], true),

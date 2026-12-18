@@ -5,8 +5,8 @@ use wang_core::{
     AnalysisSink, BufferHost, Span, Value, Vm,
 };
 
-const FIXTURE: &str = include_str!("../../../tests/checked-register-match.test.wang");
-const TRAPS: &str = include_str!("../../../tests/fixtures/checked-register-match-traps.wang");
+const FIXTURE: &str = include_str!("../../../tests/CheckedRegisterMatch.test.wang");
+const TRAPS: &str = include_str!("../../../tests/fixtures/CheckedRegisterMatchTraps.wang");
 
 #[test]
 fn exhaustive_bool_register_match_is_lazy_and_ordered_in_both_directions() {
@@ -149,7 +149,7 @@ fn scalar_match_keeps_unadmitted_forms_on_the_existing_structured_path() {
 }
 
 
-const LITERAL_BOOL: &str = include_str!("../../../tests/fixtures/literal-bool-match-register.wang");
+const LITERAL_BOOL: &str = include_str!("../../../tests/fixtures/LiteralBoolMatchRegister.wang");
 
 #[test]
 fn literal_bool_selection_uses_shared_loop_and_keeps_possible_guard_effects() {

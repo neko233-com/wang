@@ -221,7 +221,7 @@ fn unresolved_implicit_forward_type_is_rejected_at_the_read() {
 
 #[test]
 fn boolean_match_initialization_visits_only_selected_results_and_applicable_guards() {
-    let source = include_str!("../../../tests/f2-global-init-match.test.wang");
+    let source = include_str!("../../../tests/F2GlobalInitMatch.test.wang");
     let mut vm = Vm::new(BufferHost::new());
     vm.load(checked(source).unwrap(), false).unwrap();
     assert_eq!(vm.run().unwrap(), 0);

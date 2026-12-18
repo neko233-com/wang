@@ -9,7 +9,7 @@ use wang_core::{
     BufferHost, CheckedProject, Diagnostic, Type, Vm,
 };
 
-const SOURCE: &str = include_str!("../../../tests/b04-specialized-scalar-equality.test.wang");
+const SOURCE: &str = include_str!("../../../tests/B04SpecializedScalarEquality.test.wang");
 const EXPECTED: &str = "true\ntrue\nfalse\nfalse\n12\n";
 const DECLARATION: &str = "fn same<T>(a:T,b:T)->bool { return a == b; }";
 

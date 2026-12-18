@@ -15,7 +15,7 @@ use std::{
 };
 use wang_core::{driver::build_sources, host::BufferHost, interp::Vm, Build};
 
-const TEMPLATE: &str = include_str!("../../../tests/fixtures/win64-mixed-typed-ffi.wang");
+const TEMPLATE: &str = include_str!("../../../tests/fixtures/Win64MixedTypedFfi.wang");
 const TOKEN: &str = "\"__WANG_TEST_OWNED_FFI_DLL__\"";
 const DLL: &str = "wang_w152_mixed_ffi.dll";
 const EXPORTS: [&[u8]; 3] = [
@@ -195,7 +195,7 @@ fn checked_native_mixed_width_dll_links_one_ordinary_win64_image() {
         digest(&binary), product.executable.display());
 }
 
-const UNICODE_TEMPLATE: &str = include_str!("../../../tests/fixtures/win64-unicode-typed-ffi.wang");
+const UNICODE_TEMPLATE: &str = include_str!("../../../tests/fixtures/Win64UnicodeTypedFfi.wang");
 const UNICODE_DLL: &str = "wang_w154_\u{6d4b}\u{1f680}.dll";
 const UNICODE_OUTPUT: &str = "win64 typed unicode ffi: ok\n";
 

@@ -5,7 +5,7 @@ use wang_core::{
     AnalysisSink, BufferHost, Type, Value, Vm,
 };
 
-const SOURCE: &str = include_str!("../../../tests/fixtures/shared-register-bool-casts.wang");
+const SOURCE: &str = include_str!("../../../tests/fixtures/SharedRegisterBoolCasts.wang");
 
 #[test]
 fn shared_bool_integer_graph_has_exact_widths_and_no_erased_or_global_inputs() {

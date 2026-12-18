@@ -16,9 +16,9 @@ fn checked_queue_reads_link_present_and_empty_win64_cases() {
     fs::create_dir(&output).unwrap();
 
     for (name, source, uses_pop, uses_peek) in [
-        ("fifo", include_str!("../../../../tests/fixtures/checked-queue-fifo.wang"), true, true),
-        ("empty-dequeue", include_str!("../../../../tests/fixtures/checked-queue-empty-dequeue.wang"), true, false),
-        ("empty-peek", include_str!("../../../../tests/fixtures/checked-queue-empty-peek.wang"), false, true),
+        ("fifo", include_str!("../../../../tests/fixtures/CheckedQueueFifo.wang"), true, true),
+        ("empty-dequeue", include_str!("../../../../tests/fixtures/CheckedQueueEmptyDequeue.wang"), true, false),
+        ("empty-peek", include_str!("../../../../tests/fixtures/CheckedQueueEmptyPeek.wang"), false, true),
     ] {
         let dir = output.join(name);
         fs::create_dir(&dir).unwrap();

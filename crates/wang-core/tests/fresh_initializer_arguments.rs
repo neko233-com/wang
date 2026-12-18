@@ -4,7 +4,7 @@ use wang_core::{
     ast::ExprKind, checker::Res, driver::build_sources, CheckedProject, Diagnostic, Type,
 };
 
-const BASE: &str = include_str!("../../../tests/fixtures/fresh-cold-initializer-arguments.wang");
+const BASE: &str = include_str!("../../../tests/fixtures/FreshColdInitializerArguments.wang");
 const BEFORE: &str = "let before: int32 = inspect(new Eager { bias: 10 }, 2);";
 const VIEW: &str = "let later: memview = b\"ab\".View();";
 

@@ -347,7 +347,7 @@ fn fresh_success_and_pre_authority_fallback_keep_old_load_and_exit_semantics() {
 }
 
 const JOIN_WITNESS: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/ordinary-join-entry-witness.wang",
+    env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/OrdinaryJoinEntryWitness.wang",
 ));
 
 fn join_witness_events(
@@ -506,7 +506,7 @@ fn fresh_main_cancel_linked_join_observer_retires_without_touching_peer() {
     use std::time::Instant;
 
     let live = source(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/ordinary-join-cancel-observer.wang",
+        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/OrdinaryJoinCancelObserver.wang",
     )));
     let allowed = policy(&live);
     assert!(Eligibility::prove(&live).is_ok());
@@ -588,7 +588,7 @@ fn fresh_main_alias_waiters_release_exact_pins_after_one_cancel_and_one_delivery
     use std::time::Instant;
 
     let fixture = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/ordinary-join-alias-wait-pins.wang",
+        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/OrdinaryJoinAliasWaitPins.wang",
     ));
     let live = source(fixture);
     let rebuilt = cold(&live);
@@ -820,7 +820,7 @@ fn quiet_fresh_root_error_joins_its_ordinary_worker_pool() {
     use crate::scheduler::ordinary_ownership::{Event, Origin, Route};
 
     let checked = source(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fresh-root-close-worker.wang",
+        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/FreshRootCloseWorker.wang",
     )));
     let allowed = policy(&checked);
     assert!(Eligibility::prove(&checked).is_ok());
@@ -873,7 +873,7 @@ fn fresh_ordinary_receive_rearms_without_a_worker_and_cancels_without_dequeue() 
     use std::time::Instant;
 
     let fixture = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/ordinary-receive-relay.wang",
+        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/OrdinaryReceiveRelay.wang",
     ));
     let live = source(fixture);
     let archive = cold(&live);
@@ -1004,7 +1004,7 @@ fn fresh_ordinary_empty_channel_close_wakes_the_armed_relay_once() {
     use std::time::Instant;
 
     let program = source(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/ordinary-receive-empty-close.wang",
+        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/OrdinaryReceiveEmptyClose.wang",
     )));
     let permissions = policy(&program);
     let mut entry = armed(&program, Some(&permissions));
@@ -1106,7 +1106,7 @@ fn fresh_ordinary_empty_channel_close_wakes_the_armed_relay_once() {
 // witness never upgrades during execution and cannot extend the slot's life.
 #[test]
 fn discarded_fresh_task_releases_only_producer_record_after_terminal() {
-    const FIXTURE: &str = include_str!("../../../../../tests/fixtures/observerless-fresh-task.wang");
+    const FIXTURE: &str = include_str!("../../../../../tests/fixtures/ObserverlessFreshTask.wang");
     let original = source(FIXTURE);
     let archive = cold(&original);
     let allowed = policy(&original);
@@ -1287,7 +1287,7 @@ fn legacy_arc_offer_releases_on_closed_root_and_denied_worker_service() {
 // does not retain the backing allocation while main and the child run.
 #[test]
 fn owned_task_arc_offer_has_one_transport_owner_and_releases_on_return() {
-    const FIXTURE: &str = include_str!("../../../../../tests/fixtures/ordinary-task-arc-handoff.wang");
+    const FIXTURE: &str = include_str!("../../../../../tests/fixtures/OrdinaryTaskArcHandoff.wang");
     let original = source(FIXTURE);
     let archive = cold(&original);
     let allowed = policy(&original);
@@ -1355,7 +1355,7 @@ fn owned_task_arc_offer_has_one_transport_owner_and_releases_on_return() {
 
 #[test]
 fn checked_task_two_distinct_arcs_keep_one_offer_each_and_aliases_fall_back() {
-    const FIXTURE: &str = include_str!("../../../../../tests/fixtures/ordinary-task-paired-arc-handoff.wang");
+    const FIXTURE: &str = include_str!("../../../../../tests/fixtures/OrdinaryTaskPairedArcHandoff.wang");
     let original = source(FIXTURE);
     let archive = cold(&original);
     let allowed = policy(&original);
@@ -1451,7 +1451,7 @@ fn successful_fresh_root_joins_owned_pool_after_join_delivery() {
     use crate::scheduler::ordinary_ownership::{Event, Origin, Route};
 
     let live = source(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fresh-success-owned-join.wang",
+        env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/FreshSuccessOwnedJoin.wang",
     )));
     let archive = cold(&live);
     let allowed = policy(&live);

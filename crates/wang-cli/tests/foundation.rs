@@ -282,7 +282,7 @@ fn ir_shows_folding_without_evaluating_partial_or_lazy_expressions() {
 
 #[test]
 fn ir_projects_only_nominal_task_join_awaits() {
-    let c = Case::new(include_str!("../../../tests/typed-task-await.test.wang"));
+    let c = Case::new(include_str!("../../../tests/TypedTaskAwait.test.wang"));
     let doc = c.query(&["ir", "main.wang"], true);
     let mut task = Vec::new();
     let mut other = Vec::new();

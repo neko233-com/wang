@@ -119,7 +119,7 @@ fn valid_reflection_and_explicit_initialization_run_in_vm_and_win64_pe() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/reflect-checked-defaults.test.wang"),
+        include_str!("../../../tests/ReflectCheckedDefaults.test.wang"),
     )
     .unwrap();
     let vm = wang(dir, &["run", "main.wang"]);

@@ -6,7 +6,7 @@ use cranelift_codegen::flowgraph::ControlFlowGraph;
 use cranelift_codegen::ir::{Block, ExternalName, Function, Inst, InstructionData, Opcode, ValueDef};
 use wang_core::types::{InlineVariant, IntTy, SumPayload};
 
-const CHECKOUT: &str = include_str!("../../../tests/fixtures/scoped-inline-result-checkout.wang");
+const CHECKOUT: &str = include_str!("../../../tests/fixtures/ScopedInlineResultCheckout.wang");
 
 fn def(f: &Function, value: Value) -> Inst {
     let ValueDef::Result(inst, _) = f.dfg.value_def(f.dfg.resolve_aliases(value)) else {

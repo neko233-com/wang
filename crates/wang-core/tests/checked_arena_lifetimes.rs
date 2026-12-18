@@ -132,7 +132,7 @@ fn independent_shadowed_and_fresh_iteration_frames_keep_working() {
         "main.wang",
         &[(
             "main.wang".into(),
-            include_str!("../../../tests/checked-arena-lifetimes.test.wang").into(),
+            include_str!("../../../tests/CheckedArenaLifetimes.test.wang").into(),
         )],
     )
     .unwrap();

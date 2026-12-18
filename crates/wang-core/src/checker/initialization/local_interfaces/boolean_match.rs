@@ -71,7 +71,7 @@ mod tests {
     use crate::ir::{executable_body, Statement};
 
     const SOURCE: &str =
-        include_str!("../../../../../../tests/fixtures/cold-bool-match-interface.wang");
+        include_str!("../../../../../../tests/fixtures/ColdBoolMatchInterface.wang");
 
     fn proven(source: &str) -> bool {
         let project = crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])

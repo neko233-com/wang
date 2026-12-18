@@ -33,7 +33,7 @@ fn run(project: Arc<CheckedProject>) -> String {
 
 #[test]
 fn write_window_runs_each_bound_once_and_borrows_again_after_return() {
-    let project = checked(include_str!("../../../tests/scoped-write-window.test.wang")).unwrap();
+    let project = checked(include_str!("../../../tests/ScopedWriteWindow.test.wang")).unwrap();
     let sites = project.resolutions.iter().filter(|r| {
         matches!(r, Res::WriteWindow { module, writer } if *module == project.entry && writer == "edit")
     }).count();

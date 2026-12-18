@@ -53,7 +53,7 @@ fn checked_inline_fields_report_exact_layout_and_run_in_vm_and_win64_pe() {
     let dir = &scratch.0;
     fs::write(
         dir.join("main.wang"),
-        include_str!("../../../tests/fixed-value-array-fields.test.wang"),
+        include_str!("../../../tests/FixedValueArrayFields.test.wang"),
     )
     .unwrap();
     let layout = wang(dir, &["layout", "main.wang", "--type", "Row", "--json"]);

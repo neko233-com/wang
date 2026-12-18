@@ -6,7 +6,7 @@ use wang_core::{
 
 #[test]
 fn weak_upgrade_uses_an_owning_inline_option() {
-    let source = include_str!("../../../tests/f2-weak-local-upgrade.test.wang");
+    let source = include_str!("../../../tests/F2WeakLocalUpgrade.test.wang");
     let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
     let typed = InlineSum::RcOptionI64;
     assert_eq!(typed.carrier(), SumCarrier::RcNiche);

@@ -3,7 +3,7 @@ use wang_core::{
     ownership::{check, E_BORROW_ESCAPE},
 };
 
-const GOOD: &str = include_str!("../../../tests/f2-borrow-retention.test.wang");
+const GOOD: &str = include_str!("../../../tests/F2BorrowRetention.test.wang");
 
 fn analyse(source: &str) -> Vec<wang_core::source::Diagnostic> {
     let files = [("main.wang".into(), source.to_string())];

@@ -323,7 +323,7 @@ mod tests {
         out
     }
 
-    const SOURCE: &str = include_str!("../../../../tests/f2-result-local-strong.test.wang");
+    const SOURCE: &str = include_str!("../../../../tests/F2ResultLocalStrong.test.wang");
 
     fn checked(build: &Build) -> Option<Box<Plan>> {
         let p = build.program.as_ref();

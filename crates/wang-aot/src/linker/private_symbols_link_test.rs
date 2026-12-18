@@ -8,7 +8,7 @@ use object::{read::pe::PeFile64, Architecture, BinaryFormat, LittleEndian, Objec
 use sha2::{Digest, Sha256};
 use std::{env, fs, io::Read, os::windows::fs::MetadataExt, path::{Path, PathBuf}};
 
-const SOURCE: &str = include_str!("../../../../tests/fixtures/private-symbol-public-parity.wang");
+const SOURCE: &str = include_str!("../../../../tests/fixtures/PrivateSymbolPublicParity.wang");
 const MAX_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024;
 const OLD: &str = "wang_m0__game_rule";
 const NEW: &str = "__wang_local_v1_00000000";

@@ -9,7 +9,7 @@ use std::{
     process::{Command, Output},
 };
 
-const FIXTURE: &str = include_str!("../../../tests/b05-private-named-payload-enums.test.wang");
+const FIXTURE: &str = include_str!("../../../tests/B05PrivateNamedPayloadEnums.test.wang");
 const EXPECTED: &[u8] = b"-1\n0\n1\n-2\n11212\n";
 
 struct Scratch(PathBuf);

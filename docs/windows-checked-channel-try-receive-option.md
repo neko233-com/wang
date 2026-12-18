@@ -21,7 +21,7 @@ method; they must reject it, not route through untagged `TryReceive()`.
 
 ## Validation boundary
 
-The ordinary `checked-channel-option-drain.wang` fixture checks open-empty,
+The ordinary `CheckedChannelOptionDrain.wang` fixture checks open-empty,
 one receiver trace, `Some(0)`, `Some(i64::MIN)`, `Some(i64::MAX)`
 and closed-empty, with every post-close dequeue before `Join`. The ordered
 payloads are produced by a real worker and the consumer observes actual close;

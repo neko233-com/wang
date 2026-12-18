@@ -6,7 +6,7 @@ use wang_core::{
     BufferHost, CheckedProject, Diagnostic, Span, Type, Value, Vm,
 };
 
-const PROGRAM: &str = include_str!("../../../tests/checked-uint32-value-words.test.wang");
+const PROGRAM: &str = include_str!("../../../tests/CheckedUint32ValueWords.test.wang");
 
 fn check(src: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources("main.wang", &[("main.wang".into(), src.into())])

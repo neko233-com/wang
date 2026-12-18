@@ -10,7 +10,7 @@ fn direct_strong_observers_balance_on_vm_cold_and_native() {
     let cli = Path::new(CLI);
     // Keep all observer definitions, clone checks, traces and branches from
     // the shared fixture. Vary only the number of constructor pairs in main.
-    let original = include_str!("../../../../tests/f2-direct-strong-temporaries.test.wang");
+    let original = include_str!("../../../../tests/F2DirectStrongTemporaries.test.wang");
     let source = original.replacen(
         "    direct_observers();",
         r#"    direct_observers();

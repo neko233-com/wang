@@ -9,7 +9,7 @@ use wang_core::{
     BufferHost, Vm,
 };
 
-const SOURCE: &str = include_str!("../../../tests/f2-direct-strong-temporaries.test.wang");
+const SOURCE: &str = include_str!("../../../tests/F2DirectStrongTemporaries.test.wang");
 
 fn checked(text: &str) -> std::sync::Arc<CheckedProject> {
     build_sources("main.wang", &[("main.wang".into(), text.into())]).unwrap()

@@ -435,7 +435,7 @@ fn main() {
 
 - 纯数据（POD）值结构可嵌套其他 POD 值结构，最多 16 层。可用 `int32`、`uint32`、`float32`、`uint64` 和下述固定数组，总大小（含对齐填充）为 4–16 字节；不接受循环或引用。构造时必须显式初始化每个字段且仅一次。初始化表达式按字段声明顺序求值，即使字面量中的顺序不同。
 - 仅有两种含强引用的局部值布局：私有、非泛型，两个字段依次是 `uint32` 和 `Arc<int64>`，或都是 `Arc<int64>`。二者大小 16、对齐 8、偏移 0 和 8，不是 POD，不能嵌入、装箱、跨函数传值或放入数组。每个强成员须直接来自 `Arc.New` 或由它初始化且不改绑的局部变量。仅可直接调用成员的 `Get()` 或用 `Downgrade()` 初始化局部弱引用。
-- 每份副本按字段分别持有强引用。若同一局部 `Arc` 初始化两个成员，构造后强引用数由 1 变 3，复制后变 5。整值替换先取得全部新成员再释放旧成员；第二个初始化表达式发生可恢复错误时，释放已取得的第一个成员，不发布半个值。正常离域和提前返回均按声明逆序释放当前强成员，不承诺进程致命终止时的清理。见[完整示例](../tests/owned-arc-pair.test.wang)。
+- 每份副本按字段分别持有强引用。若同一局部 `Arc` 初始化两个成员，构造后强引用数由 1 变 3，复制后变 5。整值替换先取得全部新成员再释放旧成员；第二个初始化表达式发生可恢复错误时，释放已取得的第一个成员，不发布半个值。正常离域和提前返回均按声明逆序释放当前强成员，不承诺进程致命终止时的清理。见[完整示例](../tests/OwnedArcPair.test.wang)。
 - 字段公开且只读。`var q` 可以整体重新赋值，不能写 `q.x = 2.0;`。按字段比较或打印；整值比较、打印、插值、装箱和反射构造不支持。
 - POD 结构可作局部值和普通同步非泛型函数的参数或返回值。不能声明方法、泛型结构或实现接口；不能存入类字段、全局、普通动态集合或泛型，也不能经入口、任务、接口、异步或外部函数签名传递。
 - 逻辑布局按声明顺序排布。32 位字段大小、对齐均为 4 字节，`uint64` 为 8 字节。内嵌结构使用自身的大小和对齐。字段向上对齐，结构按最大字段对齐补齐尾部，空隙与尾部填充均为零。`struct Header { tag: uint32; count: uint64; }` 偏移 0、8，大小 16，对齐 8；调换声明次序后偏移仍是 0、8，但填充改在尾部。`Vector3` 的三个字段偏移分别为 0、4、8，大小为 12 字节。嵌套 `Point { xy: Vec2; z: float32; }`（`Vec2` 有两个 `float32`）大小也是 12 字节，直接字段偏移为 0、8。`wang layout --json` 的嵌套字段带 `nested_layout_hash`，表示当前子布局；外层指纹随子布局改变，不受导入顺序影响。后端寄存器中未用字节不计入大小；这不是 C ABI 或序列化格式。
@@ -444,9 +444,9 @@ fn main() {
 
 固定数组字段可以写成 `xy: [float32; 2];`、`ids: [int32; 2];`、`bits: [uint32; 2];`、`words: [uint64; 2];` 或 `points: [Pair; 2];`（`Pair` 是两个 32 位字段组成的 POD 值结构）。元素数固定为 1–4，连同其他字段和填充仍不能超过 16 字节。用长度完全一致的字面量初始化，例如 `new Point { xy: [1.0, 2.0], z: 3.0 }`；按声明顺序初始化字段，数组元素从左到右各求值一次。可用 `point.xy[1]` 读取，字面量越界仍在检查时拒绝。也支持 `point.xy[axis]`，其中非字面量索引的类型必须恰为 `int32`。先对接收者、再对索引各求值一次，运行时只在索引位于 `0 <= axis < N` 时返回该元素的值副本，越界走紧密值数组索引错误。不能把整个字段单独传递、装箱或写入。普通 `[T]` 仍是原来的动态数组，不会参与此内联布局。
 
-例如由 `xy: [float32; 2]` 和 `z: float32` 组成的值结构大小为 12 字节、对齐 4、字段偏移 0 和 8，`wang layout --json` 中 `xy` 的 `type_id` 是 `fixed-array<float32,2>`。见 [Windows VM/原生回归用例](../tests/fixed-value-array-fields.test.wang)。
+例如由 `xy: [float32; 2]` 和 `z: float32` 组成的值结构大小为 12 字节、对齐 4、字段偏移 0 和 8，`wang layout --json` 中 `xy` 的 `type_id` 是 `fixed-array<float32,2>`。见 [Windows VM/原生回归用例](../tests/FixedValueArrayFields.test.wang)。
 
-数组对齐与单个元素相同。元素步幅是元素的完整大小，包含其自身的尾部填充。上面的 `words` 与 `points` 都占 16 字节，第二个元素均位于偏移 8；但 `words` 对齐 8，`points` 对齐 4。`edge.points[1]` 按值取出完整的 `Pair`，可以继续读 `.x`。另一个模块中同名同布局的声明不能混用。嵌套元素的 `nested_layout_hash` 是子结构指纹，不是身份凭证。见[多字元素用例](../tests/fixed-pod-stride.test.wang)。
+数组对齐与单个元素相同。元素步幅是元素的完整大小，包含其自身的尾部填充。上面的 `words` 与 `points` 都占 16 字节，第二个元素均位于偏移 8；但 `words` 对齐 8，`points` 对齐 4。`edge.points[1]` 按值取出完整的 `Pair`，可以继续读 `.x`。另一个模块中同名同布局的声明不能混用。嵌套元素的 `nested_layout_hash` 是子结构指纹，不是身份凭证。见[多字元素用例](../tests/FixedPodStride.test.wang)。
 
 普通同步、无注解、非泛型自由函数的最外层还能声明一个紧密记录数组，例如：
 
@@ -570,8 +570,8 @@ pub var shared: int = 0;     // 跨模块可见
 ```
 
 - `hot` 只能搭配 `var`；写成 `hot let` 报错：`` `hot` globals must be declared with `var` so their state can be restored ``。
-- **迁移：全局 `any` 不能再省略初值。** 例如，只有业务初值确实是零时才把 `var score: any;` 改为 `var score: any = 0;`。没有初值时报 `E_GLOBAL_INIT_REQUIRED`，之后在 `main` 中赋值不能代替初始化。冷启动的 `hot var` 也适用。初始化完成前，直接或通过同步函数读取自身或稍后的 `any` 全局会报 `E_GLOBAL_INIT_ORDER`；应先初始化依赖或把读取延后。空的 `List<any>` 和 `Map<string, any>` 仍有集合默认值，JSON null 和已有动态查询的缺失结果不变。参见[全局初始化顺序示例](../tests/initialized-any-globals.test.wang)。
-- **全局 `ptr` 必须显式初始化。** 零地址是合法值，写成 `Ptr.Null()`；省略初值报 `E_GLOBAL_INIT_REQUIRED`。冷初始化期间读取未就绪的 `ptr`（包括直接自读和读取声明较晚的全局）报 `E_GLOBAL_INIT_ORDER`。已就绪的 `ptr` 可以复制，`int32` 等类型的现有默认值不变。这条规则不提供解引用、FFI 或所有权保证。见[正常样本](../tests/fixtures/checked-global-pointer-initialization.wang)。
+- **迁移：全局 `any` 不能再省略初值。** 例如，只有业务初值确实是零时才把 `var score: any;` 改为 `var score: any = 0;`。没有初值时报 `E_GLOBAL_INIT_REQUIRED`，之后在 `main` 中赋值不能代替初始化。冷启动的 `hot var` 也适用。初始化完成前，直接或通过同步函数读取自身或稍后的 `any` 全局会报 `E_GLOBAL_INIT_ORDER`；应先初始化依赖或把读取延后。空的 `List<any>` 和 `Map<string, any>` 仍有集合默认值，JSON null 和已有动态查询的缺失结果不变。参见[全局初始化顺序示例](../tests/InitializedAnyGlobals.test.wang)。
+- **全局 `ptr` 必须显式初始化。** 零地址是合法值，写成 `Ptr.Null()`；省略初值报 `E_GLOBAL_INIT_REQUIRED`。冷初始化期间读取未就绪的 `ptr`（包括直接自读和读取声明较晚的全局）报 `E_GLOBAL_INIT_ORDER`。已就绪的 `ptr` 可以复制，`int32` 等类型的现有默认值不变。这条规则不提供解引用、FFI 或所有权保证。见[正常样本](../tests/fixtures/CheckedGlobalPointerInitialization.wang)。
 - hot 全局在热重载时保留旧值，机制与边界见 [`./hot-reload.md`](./hot-reload.md)。
 - 显式标量或集合类型的全局可以使用已有的类型默认值。`memview`、`Channel<T>`、`Task`、`Cancellation` 和显式所有权/arena 句柄没有合法默认实例，必须写初始化表达式，否则普通检查报 `E_GLOBAL_INIT_REQUIRED`。枚举和引用类的全局仍须按原规则初始化。局部 `let/val/var` 一直要求初始化表达式；普通 `new` 构造必须给出每个字段。这些类型声明规则不改变反射构造。
 
@@ -597,7 +597,7 @@ pub var shared: int = 0;     // 跨模块可见
 
 **无值不是缺失值。** `void` 描述一次调用没有结果。不能把它当作数组元素、普通容器的类型实参、接口参数，或通过 `any`、`as any`、泛型占位符、`Rc.New` / `Arc.New`、`Arena.Alloc` 或序列 `Map` 的回调结果存成一个值。检查器在原类型或表达式处报告 `E_VOID_VALUE`。已有直接类型不匹配、未推导局部初始化和 Option 诊断保留。例如，若 `touch()` 不返回值，直接写 `touch();`；不能写 `let data: any = touch();`、`[touch()]` 或让返回 `any` 的函数写 `return touch();`。
 
-需要表示“可能没有结果”时，可在受支持的普通同步函数里返回 `Option<int64>`，显式区分 `Option.Some(0)` 和 `Option.None()`，见[定向示例](../tests/f2-void-value-slots.test.wang)。这不改变 JSON 的 null、动态查询已有的空结果或指针哨兵。脚本隐式回显最后一条无值调用仍不额外打印；显式写出的 `return` 没有这条例外。
+需要表示“可能没有结果”时，可在受支持的普通同步函数里返回 `Option<int64>`，显式区分 `Option.Some(0)` 和 `Option.None()`，见[定向示例](../tests/F2VoidValueSlots.test.wang)。这不改变 JSON 的 null、动态查询已有的空结果或指针哨兵。脚本隐式回显最后一条无值调用仍不额外打印；显式写出的 `return` 没有这条例外。
 
 检查、VM 和原生复用同一装载计划：
 

@@ -50,7 +50,7 @@ fn checked_scalar_set_equality_links_an_ordinary_win64_image() {
         assert_eq!(owners, [1], "normal Types must be the sole owner of {key}");
     }
 
-    let source = include_str!("../../../../tests/fixtures/checked-scalar-set-equality.wang");
+    let source = include_str!("../../../../tests/fixtures/CheckedScalarSetEquality.wang");
     let build = crate::tests::in_memory_build(source);
     let compiled = crate::build_bin_with_plan(&build, Some(&dir), false, None, false).unwrap();
     assert_eq!(compiled.target, "x86_64-pc-windows-msvc");

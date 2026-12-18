@@ -89,7 +89,7 @@ mod tests {
     use super::*;
     use crate::ir::{Call, CallTarget};
 
-    const SOURCE: &str = include_str!("../../../../../tests/fixtures/cold-readonly-interface-field.wang");
+    const SOURCE: &str = include_str!("../../../../../tests/fixtures/ColdReadonlyInterfaceField.wang");
 
     fn has_exact_field_proof(text: &str) -> bool {
         let project = crate::driver::build_sources(

@@ -7,7 +7,7 @@ use cranelift_object::object::{self, Object};
 #[test]
 fn checked_within_copy_guards_one_directional_word_pair() {
     let build = crate::tests::in_memory_build(include_str!(
-        "../../../../tests/fixtures/packed-float32-copy-within.wang"
+        "../../../../tests/fixtures/PackedFloat32CopyWithin.wang"
     ));
     let compiler = AotCompiler::new(&build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false)
         .unwrap();

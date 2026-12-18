@@ -1,7 +1,7 @@
 //! Pure checking: never evaluate rejected global initializers.
 use wang_core::{driver::build_sources, Diagnostic};
 
-const BASE: &str = include_str!("../../../tests/f2-global-interface-read.test.wang");
+const BASE: &str = include_str!("../../../tests/F2GlobalInterfaceRead.test.wang");
 
 fn project(before_view: &str) -> String {
     let anchor = "let early = ready.sample(2);";

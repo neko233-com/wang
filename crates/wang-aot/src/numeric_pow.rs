@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn native_checked_dynamic_pow_retains_one_finite_fallback_site() {
-        let build = in_memory_build(include_str!("../../../tests/fixtures/checked-dynamic-float64-pow.wang"));
+        let build = in_memory_build(include_str!("../../../tests/fixtures/CheckedDynamicFloat64Pow.wang"));
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
         ).unwrap();

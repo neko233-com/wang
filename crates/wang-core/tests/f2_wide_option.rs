@@ -89,7 +89,7 @@ fn source_vm_executes_the_cross_module_split_option() {
 fn floating_options_keep_checked_payload_bits_and_ordinary_float_equality() {
     let program = build_sources(
         "main.wang",
-        &[("main.wang".into(), include_str!("../../../tests/f2-float-option.wang").into())],
+        &[("main.wang".into(), include_str!("../../../tests/F2FloatOption.wang").into())],
     ).expect("ordinary floating option fixture");
     let mut vm = Vm::new(BufferHost::new());
     vm.load(program, false).unwrap();
@@ -117,7 +117,7 @@ fn floating_options_keep_checked_payload_bits_and_ordinary_float_equality() {
 #[test]
 fn inferred_some_literals_keep_the_ordinary_scalar_width_and_payload_bits() {
     use wang_core::{checker::Res, ir::{executable_body, Statement}, types::FloatTy};
-    let text = include_str!("../../../tests/fixtures/checked-option-literal-layouts.wang");
+    let text = include_str!("../../../tests/fixtures/CheckedOptionLiteralLayouts.wang");
     let project = build_sources("main.wang", &[("main.wang".into(), text.into())]).unwrap();
     for (function, payload) in [
         ("small_upper", SumPayload::Signed(SumWidth::W32)),
