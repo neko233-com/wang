@@ -66,7 +66,7 @@ Os pacotes `datetime`, `cron`, `fs` e `io` já vêm incluídos. O suporte a JSON
 Salve o exemplo em `score.test.wang`. O caminho define o grupo. Use `-j 8` para limitar o paralelismo e `--strict` para detectar uma seleção sem testes executáveis.
 
 ```wang
-@test fn round_score() {
+@Test fn round_score() {
     var score: int = 0;
     for turn in 1..4 {
         score += turn * 10;

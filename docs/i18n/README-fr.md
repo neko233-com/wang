@@ -66,7 +66,7 @@ Les paquets `datetime`, `cron`, `fs` et `io` sont intégrés. La prise en charge
 Enregistrez cet exemple dans `score.test.wang`. Le chemin détermine le groupe. Limitez le parallélisme avec `-j 8` et utilisez `--strict` pour détecter une sélection vide.
 
 ```wang
-@test fn round_score() {
+@Test fn round_score() {
     var score: int = 0;
     for turn in 1..4 {
         score += turn * 10;

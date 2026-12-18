@@ -66,7 +66,7 @@ Paket `datetime`, `cron`, `fs`, dan `io` tersedia secara bawaan. Dukungan JSON, 
 Simpan contoh ini sebagai `score.test.wang`. Jalur berkas menentukan grup. Gunakan `-j 8` untuk membatasi jumlah tugas paralel dan `--strict` agar pemilihan tanpa pengujian dianggap gagal.
 
 ```wang
-@test fn round_score() {
+@Test fn round_score() {
     var score: int = 0;
     for turn in 1..4 {
         score += turn * 10;

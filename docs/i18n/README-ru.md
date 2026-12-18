@@ -66,7 +66,7 @@ fn main() {
 Сохраните пример в файле `score.test.wang`. Группа определяется путём к файлу. Параметр `-j 8` ограничивает число параллельных задач, а `--strict` считает пустую выборку ошибкой.
 
 ```wang
-@test fn round_score() {
+@Test fn round_score() {
     var score: int = 0;
     for turn in 1..4 {
         score += turn * 10;

@@ -66,7 +66,7 @@ Kurze Skripte brauchen keine Funktion `main`. Der letzte Ausdruck gibt seinen We
 Speichere das Beispiel als `score.test.wang`. Der Pfad bestimmt die Testgruppe. `-j 8` begrenzt die Parallelität. Mit `--strict` schlägt auch eine leere Auswahl fehl.
 
 ```wang
-@test fn round_score() {
+@Test fn round_score() {
     var score: int = 0;
     for turn in 1..4 {
         score += turn * 10;

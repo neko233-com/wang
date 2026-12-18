@@ -66,7 +66,7 @@ fn main() {
 यह कोड `score.test.wang` में सेव करें। फ़ाइल का पथ टेस्ट समूह तय करता है। एक साथ चलने वाले कामों की संख्या `-j 8` से सीमित करें। `--strict` का उपयोग करने पर एक भी टेस्ट न मिलने को विफलता माना जाता है।
 
 ```wang
-@test fn round_score() {
+@Test fn round_score() {
     var score: int = 0;
     for turn in 1..4 {
         score += turn * 10;

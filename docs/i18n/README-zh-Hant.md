@@ -66,7 +66,7 @@ fn main() {
 另存以下程式為 `score.test.wang`。測試依檔名和路徑分組，`-j 8` 限制並行度，`--strict` 可防止選到空的測試集。
 
 ```wang
-@test fn round_score() {
+@Test fn round_score() {
     var score: int = 0;
     for turn in 1..4 {
         score += turn * 10;

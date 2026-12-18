@@ -66,7 +66,7 @@ fn main() {
 다음 코드를 `score.test.wang`에 저장하세요. 경로로 그룹을 선택하고 `-j 8`로 병렬 작업 수를 제한합니다. `--strict`를 사용하면 실행할 테스트가 없을 때도 실패합니다.
 
 ```wang
-@test fn round_score() {
+@Test fn round_score() {
     var score: int = 0;
     for turn in 1..4 {
         score += turn * 10;

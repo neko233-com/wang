@@ -66,7 +66,7 @@ fn main() {
 次のコードを `score.test.wang` に保存します。パスでグループを選び、`-j 8` で並列数を制限します。`--strict` を付けると実行対象がゼロの場合も失敗します。
 
 ```wang
-@test fn round_score() {
+@Test fn round_score() {
     var score: int = 0;
     for turn in 1..4 {
         score += turn * 10;

@@ -257,7 +257,7 @@ wang add mathlib --git https://github.com/example/mathlib --tag v0.2.0
 
 ### 测试与 mock
 
-`wang test <dir>` 递归发现 `*.test.wang` 文件（跳过 `target`、`build`、`build-*`、`dist`、`node_modules`、`.git`、`.worktrees`），并行执行其中的 `@test` 函数；传单个文件保留历史单文件形态。`@skip` 可跳过测试且不算失败。当前断言面是 `assert`、`assert_eq`、`assert_ne`、`panic`。`mock.set/get/has/clear` 提供每个 VM 独立的值注册表；接口替换负责行为替身。自动 mock 生成仍为 `[planned]`，因为它需要函数值/闭包。
+`wang test <dir>` 递归发现 `*.test.wang` 文件（跳过 `target`、`build`、`build-*`、`dist`、`node_modules`、`.git`、`.worktrees`），并行执行其中的 `@Test` 函数；传单个文件保留历史单文件形态。`@Skip` 可跳过测试且不算失败。当前断言面是 `assert`、`assert_eq`、`assert_ne`、`panic`。`mock.set/get/has/clear` 提供每个 VM 独立的值注册表；接口替换负责行为替身。自动 mock 生成仍为 `[planned]`，因为它需要函数值/闭包。
 
 `wang test --native` 用 Cranelift 编译并运行同一批 `*.test.wang`。无法编译的文件计入 `unsupported`，不算通过，也不回退到解释器。
 
@@ -272,7 +272,7 @@ class FakeGreeter implements Greeter {
     fn greet(name: string) -> string { return "fake:{name}"; }
 }
 
-@test
+@Test
 fn mock_replaces_dependency() {
     let greeter: Greeter = new FakeGreeter {};
     assert_eq(greeter.greet("wang"), "fake:wang");
@@ -558,7 +558,7 @@ wang capabilities --json
 | `wang build-lib [PATH]` | `.wanglib` 归档；`--target server\|android\|ios` | `[implemented]` |
 | `wang pprof [PATH]` | 函数 profile；`--json` | `[implemented]` |
 | `wang analysis [PATH]` | 堆/栈/profile/错误；`--serve` | `[implemented]` |
-| `wang test [PATH] [FILTER]` | 递归 `*.test.wang` 发现；`@test` 函数；`-j`、`--all`、`--native`（不支持计入 unsupported，不回退 VM） | `[implemented]` |
+| `wang test [PATH] [FILTER]` | 递归 `*.test.wang` 发现；`@Test` 函数；`-j`、`--all`、`--native`（不支持计入 unsupported，不回退 VM） | `[implemented]` |
 | `wang task [NAME]` | `wang.tasks.toml` 运行器 | `[implemented]` |
 | `wang new PATH` | 脚手架包；`--template default/plugin`、`--lib` | `[implemented]` |
 | `wang new PATH --template extension` | [语言扩展插件](docs/language-extensions.md)，用 Wang 包添加类型方法，不依赖运行时热更宿主 | 已写待验 |
@@ -590,7 +590,7 @@ wang/
 │   │       ├── profiler.rs     # pprof 采样
 │   │       ├── analysis.rs     # 运行时分析
 │   │       ├── formatter.rs    # wang format
-│   │       ├── testing.rs      # 并行 @test
+│   │       ├── testing.rs      # 并行 @Test
 │   │       ├── tasks.rs        # wang.tasks.toml
 │   │       └── wasm_bundle.rs  # Wasm bundle
 │   ├── wang-cli/src/main.rs    # CLI 入口

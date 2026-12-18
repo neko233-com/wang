@@ -15,6 +15,18 @@ foreach ($path in $files) {
     if (!$doc.Contains("**$version**")) { throw "Version mismatch: $path" }
     $nav=$doc.Split([char]10)[2]
     $local=$path.StartsWith('docs/')
+    $testName=if ($local) { 'round_score' } else { 'mock_replaces_dependency' }
+    $testDecl="fn[ \t]+${testName}\("
+    $testExamples=@(
+        [regex]::Matches($doc,'(?ms)^\x60{3}wang\n(.*?)^\x60{3}$') |
+            ForEach-Object { $_.Groups[1].Value } |
+            Where-Object { $_ -cmatch "(?m)^[ \t]*(?:@[A-Za-z]+[ \t]+)?$testDecl" }
+    )
+    if ($testExamples.Count -ne 1 -or
+        $testExamples[0] -cnotmatch "(?m)^[ \t]*@Test(?:[ \t]+|[ \t]*\n[ \t]*)$testDecl" -or
+        $testExamples[0] -cmatch '(?m)^[ \t]*@(test|skip)\b') {
+        throw "Expected canonical @Test annotation in the runnable example: $path"
+    }
     $targets=@()
     $links=if ($local) { $doc } else { $nav }
     foreach ($m in [regex]::Matches($links,'\]\(([^)]+)\)')) {

@@ -66,7 +66,7 @@ Los paquetes `datetime`, `cron`, `fs` e `io` vienen integrados. El soporte de JS
 Guarda el ejemplo en `score.test.wang`. La ruta determina el grupo. Usa `-j 8` para limitar el paralelismo y `--strict` para detectar selecciones sin pruebas ejecutables.
 
 ```wang
-@test fn round_score() {
+@Test fn round_score() {
     var score: int = 0;
     for turn in 1..4 {
         score += turn * 10;

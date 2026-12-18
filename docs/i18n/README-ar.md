@@ -66,7 +66,7 @@ fn main() {
 احفظ المثال التالي في `score.test.wang`. يحدد مسار الملف مجموعة الاختبارات. يحد الخيار `-j 8` من عدد المهام المتوازية ويجعل `--strict` غياب الاختبارات القابلة للتنفيذ حالة فشل.
 
 ```wang
-@test fn round_score() {
+@Test fn round_score() {
     var score: int = 0;
     for turn in 1..4 {
         score += turn * 10;
