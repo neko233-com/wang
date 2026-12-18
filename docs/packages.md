@@ -21,7 +21,7 @@
 |---|---|---|---|---|
 | `name` | string | 是 | 无 | 包名 |
 | `stable_id` | string | 否 | 无 | 稳定符号查询的显式 namespace；不影响普通包解析 |
-| `version` | string | 否 | `"0.1.0"` | 语义版本号字符串，当前不做版本约束求解 |
+| `version` | string | 否 | `"0.1.0"` | 版本字符串；[本地成员版本约束](#22-校验本地工作区成员的版本)要求目标显式填写 |
 | `entry` | string | 否 | `"src/main.wang"` | 入口文件相对包根的路径；库包指向 `src/lib.wang` |
 | `description` | string | 否 | `""` | 描述文本 |
 | `authors` | string 数组 | 否 | `[]` | 作者列表 |
@@ -58,9 +58,9 @@ on_fail = "scripts/on_fail.wang"
 
 钩子脚本 `fn main()` 返回非零整数或运行时报错即失败，退出码透传。挂载点：`build`、`test`、`build-bin`、`build-lib`；`check` 不挂钩子。完整语义见 [`./project.md`](./project.md) §2。
 
-### 1.3 `[dependencies]` 四种形态
+### 1.3 `[dependencies]` 的常用形态
 
-每项依赖是一个内联表，字段 `git` / `tag` / `branch` / `path`。`path` 优先于 `git`，解析时走 `canonicalize`。
+下表是旧式 `git` / `tag` / `branch` / `path` 写法。旧式 `path` 优先于 `git`，解析时走 `canonicalize`。`git_package` 和 `local_package` 各有独立写法，不与旧式字段混用。
 
 | 形态 | 写法 | 说明 |
 |---|---|---|
@@ -141,6 +141,25 @@ wang build-bin apps/demo --profile offline --no-plugins -o native
 源码运行和 Windows x64 独立原生程序预期都打印 `42`。这里的 `offline` 是示例自定义的模块权限配置名，不是命令的网络开关。离线来自整个图只声明了 `path` 依赖，不调用 Git 或读取用户的 Git 凭据，也不生成 Git 锁。工作区的同名 profile 在各成员的清单里独立定义；应用在运行或构建自己的依赖图时，应用选中的 profile 要允许实际用到的传递包。已被另一个包导入、出现在成员清单里或加入允许列表，都不等于应用声明了对它的直接依赖。
 
 `path` 使用当前工作树源码（包括未提交更改），不锁定单独版本。同仓库的复现靠仓库自己的提交。路径必须指到库的实际包目录，不能只指到有上层清单的 `src/`；引入包请用 `import 包名;`，不要用跨包的源码文件导入替代依赖声明。普通 `path` 是对已信任本机路径的声明；工作区成员清单不是普通 CLI 的文件系统沙箱，也不承诺拦住所有包外路径或重解析点。需要从远程仓库直接选择其中某个子目录包时，不要把这个本机 `path` 写法当作远程包选择器。
+
+### 2.2 校验本地工作区成员的版本
+
+沿用上面的三成员工作区。在 `libs/workbench/wang.toml` 的 `[dependencies]` 中，把原 `tuning` 项替换为：
+
+```toml
+tuning = { local_package = { path = "../tuning", require = "^1.2.0" } }
+```
+
+在 `libs/tuning/wang.toml` 已有的 `[package]` 中显式写入 `version = "1.3.0"`。`path` 相对声明这条依赖的包，只能指向此工作区已声明的成员。`^1.2.0` 接受这个 `1.3.0`，拒绝 `2.0.0`；缺省版本不能代替填写。只接受稳定的规范 `大版本.小版本.补丁`，不接受预发布或构建元数据。该依赖项不能再写旧式 `path`、`git`、`tag`、`branch` 或 `git_package`。
+
+从工作区根运行：
+
+```text
+wang workspace-plan . --profile offline
+wang run . --workspace-member=apps/demo --profile=offline
+```
+
+第一个命令核对声明的成员图，第二个显式选择应用，预期打印 `42`。它们只核对当前本地成员，不扫描其他版本、不下载、不写锁。改用普通 `wang run apps/demo` 或 `wang get apps/demo` 不会自动启用这种依赖。
 
 ## 3. `wang.lock`
 
