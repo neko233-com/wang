@@ -10,9 +10,9 @@ function Test-WangRebuild {
         }
     }
     $sources = $projectSources + $toolSources + $caseSources + @(
-        'selfhost/gates/fixtures/contracts/shape.wang',
-        'selfhost/gates/fixtures/compiler/math.wang','selfhost/gates/fixtures/compiler/other.wang',
-        'selfhost/gates/fixtures/objects/model.wang','selfhost/gates/fixtures/state/dep.wang'
+        'selfhost/gates/fixtures/contracts/Shape.wang',
+        'selfhost/gates/fixtures/compiler/Math.wang','selfhost/gates/fixtures/compiler/Other.wang',
+        'selfhost/gates/fixtures/objects/Model.wang','selfhost/gates/fixtures/state/Dep.wang'
     ) + $samples + $packages + @($suites.Values) + @($arrayBounds,$domainErrors)
     foreach ($source in ($sources | Sort-Object -Unique)) {
         $dest = Join-Path $inputRoot $source
@@ -20,7 +20,7 @@ function Test-WangRebuild {
         Copy-Item -LiteralPath (Join-Path $root $source) -Destination $dest
     }
     Set-Content -LiteralPath "$inputRoot/error.wang" -Value 'fn main() { let x: bool = 7; }'
-    Set-Content -LiteralPath "$inputRoot/private.wang" -Value 'import "selfhost/gates/fixtures/objects/model.wang" as m; fn main() { m.create(0).hidden(); }'
+    Set-Content -LiteralPath "$inputRoot/private.wang" -Value 'import "selfhost/gates/fixtures/objects/Model.wang" as m; fn main() { m.create(0).hidden(); }'
     [IO.File]::WriteAllBytes("$inputRoot/bad-utf8.wang", [byte[]](0xf0,0x80,0x80,0x80))
     [void][IO.Directory]::CreateDirectory("$inputRoot/reject")
     Copy-Item -LiteralPath "$($work.FullName)/private.wang" -Destination "$inputRoot/reject/private.wang"
@@ -39,7 +39,7 @@ function Test-WangRebuild {
         $binary = "$log-stage$n.bin"
         Capture $c @($previous,'selfhost/project/wang.toml','c','--stdlib',$stdlib) -Isolated
         if ($n -eq 1) {
-            Capture "$log-entry.c" @($previous,'selfhost/compile.wang','c','--stdlib',$stdlib) -Isolated
+            Capture "$log-entry.c" @($previous,'selfhost/Compile.wang','c','--stdlib',$stdlib) -Isolated
             EqualBytes "$log-entry.c" $c
             $image = [IO.File]::ReadAllText($c)
             if ($image -notmatch 'static JNode \*hs_FsReadText\(' -or $image -notmatch 'static JNode \*hs_OsArgs\(' -or
@@ -85,10 +85,10 @@ function Test-WangRebuild {
     }
     "PASS stage 3 rejected $($arrayCases.Count) invalid array operations"
     # The compiler being tested, not the native seed, builds both tools.
-    Capture "$log-stage3-interpreter.c" @($previous,'selfhost/main.wang','c') -Isolated
+    Capture "$log-stage3-interpreter.c" @($previous,'selfhost/Main.wang','c') -Isolated
     Link "$log-stage3-interpreter.c"
     foreach ($caseDir in $goldens) {
-        $entry = "selfhost/cases/$($caseDir.Name)/input.wang"
+        $entry = "selfhost/cases/$($caseDir.Name)/Input.wang"
         Capture "$log-interpreted" @("$prefix/app$ext",$entry) -Isolated
         $expected = [IO.File]::ReadAllText((Join-Path $caseDir.FullName 'expected.txt')).Trim()
         if ([IO.File]::ReadAllText("$log-interpreted").Trim() -cne $expected) {
@@ -96,7 +96,7 @@ function Test-WangRebuild {
         }
     }
     "PASS stage 3 built subset interpreter: $($goldens.Count) golden cases including meta-interpreter"
-    Capture "$log-stage3-parser.c" @($previous,'selfhost/parse_only.wang','c') -Isolated
+    Capture "$log-stage3-parser.c" @($previous,'selfhost/ParseOnly.wang','c') -Isolated
     Link "$log-stage3-parser.c"
     Capture "$log-stage3-summary" (@("$prefix/app$ext") + $toolSources) -Isolated
     EqualBytes "$log-summary-ref" "$log-stage3-summary"
@@ -138,16 +138,16 @@ function Test-WangRebuild {
 
     # Change only an isolated copy. A replayed C file cannot propagate this nonce.
     $probe = 'changed-' + [guid]::NewGuid().ToString('N')
-    $main = Join-Path $inputRoot 'selfhost/compile.wang'
+    $main = Join-Path $inputRoot 'selfhost/Compile.wang'
     $new = [IO.File]::ReadAllText($main).Replace('unknown output format', $probe)
     if (!$new.Contains($probe)) { throw 'Compiler mutation target not found' }
     [IO.File]::WriteAllText($main, $new)
-    if ($remote) { docker --context kiri cp $main "${KiriId}:$prefix/inputs/selfhost/compile.wang" }
-    Capture "$log-mutant.c" @($previous,'selfhost/compile.wang','c','--stdlib',$stdlib) -Isolated
+    if ($remote) { docker --context kiri cp $main "${KiriId}:$prefix/inputs/selfhost/Compile.wang" }
+    Capture "$log-mutant.c" @($previous,'selfhost/Compile.wang','c','--stdlib',$stdlib) -Isolated
     if ((Get-FileHash "$log-mutant.c").Hash -ceq (Get-FileHash "$log-stage1.c").Hash) { throw 'Source change ignored' }
     Link "$log-mutant.c"
     Capture "$log-probe" @("$prefix/app$ext",'examples/Hello.wang','bad-mode') $probe -Isolated
-    Capture "$log-mutant-next.c" @("$prefix/app$ext",'selfhost/compile.wang','c','--stdlib',$stdlib) -Isolated
+    Capture "$log-mutant-next.c" @("$prefix/app$ext",'selfhost/Compile.wang','c','--stdlib',$stdlib) -Isolated
     EqualBytes "$log-mutant.c" "$log-mutant-next.c"
     'PASS changed compiler propagates a fresh diagnostic and rebuilds itself'
 }

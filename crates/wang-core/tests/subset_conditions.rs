@@ -10,11 +10,11 @@ fn parser() -> (Vm<BufferHost>, usize) {
         &[
             (
                 "parser.wang".into(),
-                include_str!("../../../selfhost/parser.wang").into(),
+                include_str!("../../../selfhost/Parser.wang").into(),
             ),
             (
                 "lexer.wang".into(),
-                include_str!("../../../selfhost/lexer.wang").into(),
+                include_str!("../../../selfhost/Lexer.wang").into(),
             ),
         ],
     )

@@ -1,6 +1,6 @@
 // Golden tests for the selfhost subset interpreter.
-import "../selfhost/parser.wang" as parser;
-import "../selfhost/eval.wang" as eval;
+import "../selfhost/Parser.wang" as parser;
+import "../selfhost/Eval.wang" as eval;
 
 fn runSrc(src: string) -> int64 {
     let stmts = parser.parse_program(src);

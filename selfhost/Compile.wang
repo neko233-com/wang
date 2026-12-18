@@ -1,10 +1,10 @@
 // Single-file or offline project compilation. Input options are explicit;
 // no package search, build scripts, network or executable on PATH is needed.
 import os;
-import "front/graph.wang" as graph;
-import "front/check.wang" as checker;
-import "front/ir.wang" as ir;
-import "back/c.wang" as backend;
+import "front/Graph.wang" as graph;
+import "front/Check.wang" as checker;
+import "front/Ir.wang" as ir;
+import "back/C.wang" as backend;
 
 fn main() {
     let args = os.args();

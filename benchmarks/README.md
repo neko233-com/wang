@@ -18,14 +18,14 @@ Numbers live in [`../docs/benchmarks.md`](../docs/benchmarks.md).
 benchmarks/
 ├── run.ps1            # one command: build everything, measure, print four markdown tables
 ├── wang/
-│   ├── compute.wang        # integer/float recurrence + modulo
-│   ├── strings.wang        # repeated concat + interpolation (naive)
-│   ├── collections.wang    # List push + Map set/get
-│   ├── recursion.wang      # recursive fib(30)
-│   ├── concurrency.wang    # one echo task, channel round trips
-│   ├── concurrency_p.wang  # P shared-channel workers (scaling, Table C)
-│   ├── json_rt.wang        # JSON stringify -> parse round trip
-│   └── alloc.wang          # short-lived string/List/Map churn
+│   ├── Compute.wang        # integer/float recurrence + modulo
+│   ├── Strings.wang        # repeated concat + interpolation (naive)
+│   ├── Collections.wang    # List push + Map set/get
+│   ├── Recursion.wang      # recursive fib(30)
+│   ├── Concurrency.wang    # one echo task, channel round trips
+│   ├── ConcurrencyP.wang  # P shared-channel workers (scaling, Table C)
+│   ├── JsonRt.wang        # JSON stringify -> parse round trip
+│   └── Alloc.wang          # short-lived string/List/Map churn
 ├── go/               # Go sources, semantic equivalents (bin/ generated)
 └── projects/         # packaging probe projects for Table D1/D2
     ├── m1/           # 1 module

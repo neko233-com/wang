@@ -1,10 +1,10 @@
 // Parse-only self-inspection tests. In-memory sources only so the native
 // runner (temp workdir) is safe. These assert the deterministic parse
 // summary, not eval behavior: eval still rejects the new parse-only tokens.
-import "../selfhost/lexer.wang" as lex;
-import "../selfhost/eval.wang" as eval;
-import "../selfhost/parser.wang" as parser;
-import "../selfhost/parse_only.wang" as po;
+import "../selfhost/Lexer.wang" as lex;
+import "../selfhost/Eval.wang" as eval;
+import "../selfhost/Parser.wang" as parser;
+import "../selfhost/ParseOnly.wang" as po;
 
 fn snippet() -> string {
     return "import os;\n" +

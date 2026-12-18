@@ -1,4 +1,4 @@
-import "process.wang" as process;
+import "Process.wang" as process;
 
 // Select by reachable typed operations, never by scanning the input source.
 pub fn include_op(needs: Map<string, bool>, op: string) {

@@ -202,7 +202,7 @@ pwsh -NoProfile -File scripts/verify-windows-particle-replay.ps1 -Wang ./target/
 
 ## Windows 帧内分配与用时观测
 
-[独立粒子样例](../benchmarks/wang/particle_frame/kernel.wang)用固定的 130 行整数 SoA，同一个更新函数走 32 个完整 SIMD 组和 2 行标量尾部。用闭式计算逐行核对两个位置和速度，不改上面的回放金值，也不加入日常门禁：
+[独立粒子样例](../benchmarks/wang/particle_frame/Kernel.wang)用固定的 130 行整数 SoA，同一个更新函数走 32 个完整 SIMD 组和 2 行标量尾部。用闭式计算逐行核对两个位置和速度，不改上面的回放金值，也不加入日常门禁：
 
 ```powershell
 pwsh -NoProfile -File scripts/verify-windows-particle-frame.ps1 -Wang ./target/debug/wang.exe -Measure

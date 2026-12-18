@@ -1,9 +1,9 @@
 // parse-only self-inspection entry point.
-// Usage: wang run selfhost/parse_only.wang -- <source.wang> [more.wang ...]
+// Usage: wang run selfhost/ParseOnly.wang -- <source.wang> [more.wang ...]
 //
 // PARSE-ONLY fixed point, not a compiler self-host: tokenize + parse each
 // source into the Wang-written Node AST and print a deterministic summary.
-// This tool only summarizes ASTs. The separate compile.wang builds it
+// This tool only summarizes ASTs. The separate Compile.wang builds it
 // during the third-generation compiler gate; see docs/selfhost-compiler.md.
 //
 // Summary fields: tokens (including trailing EOF), recursive statement count,
@@ -13,8 +13,8 @@
 
 import os;
 import fs;
-import "lexer.wang" as lex;
-import "parser.wang" as parser;
+import "Lexer.wang" as lex;
+import "Parser.wang" as parser;
 
 fn count_nodes(nodes: List<parser.Node>) -> int32 {
     var c: int32 = 0;
@@ -120,7 +120,7 @@ pub fn summarize(src: string) -> string {
 fn main() {
     let a = os.args();
     if (a.Len() < 1) {
-        Io.Println("usage: wang run selfhost/parse_only.wang -- <source.wang> [more.wang ...]");
+        Io.Println("usage: wang run selfhost/ParseOnly.wang -- <source.wang> [more.wang ...]");
         return;
     }
     var i: int32 = 0;

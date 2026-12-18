@@ -1,13 +1,13 @@
-import "mod01.wang" as mod01;
-import "mod02.wang" as mod02;
-import "mod03.wang" as mod03;
-import "mod04.wang" as mod04;
-import "mod05.wang" as mod05;
-import "mod06.wang" as mod06;
-import "mod07.wang" as mod07;
-import "mod08.wang" as mod08;
-import "mod09.wang" as mod09;
-import "mod10.wang" as mod10;
+import "Mod01.wang" as mod01;
+import "Mod02.wang" as mod02;
+import "Mod03.wang" as mod03;
+import "Mod04.wang" as mod04;
+import "Mod05.wang" as mod05;
+import "Mod06.wang" as mod06;
+import "Mod07.wang" as mod07;
+import "Mod08.wang" as mod08;
+import "Mod09.wang" as mod09;
+import "Mod10.wang" as mod10;
 
 fn main() {
     var total: int64 = 0;

@@ -91,7 +91,7 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 
 ### 3.2 支持边界
 
-早期的“不支持类和容器”结论已过期。具名类的构造、字段、方法，以及数组、列表和映射的实际覆盖见 `selfhost/gates/fixtures/arrays/main.wang`；只读别名、队列等见 §3.5 的集合回归。不据此推导任意接口、泛型、反射、异步或容器组合均可编译。使用 `--backend native` 防止工具链缺失时切换到 VM；以具体用例的构建与执行结果为准。
+早期的“不支持类和容器”结论已过期。具名类的构造、字段、方法，以及数组、列表和映射的实际覆盖见 `selfhost/gates/fixtures/arrays/Main.wang`；只读别名、队列等见 §3.5 的集合回归。不据此推导任意接口、泛型、反射、异步或容器组合均可编译。使用 `--backend native` 防止工具链缺失时切换到 VM；以具体用例的构建与执行结果为准。
 
 #### 3.2.1 GC 模型差异（by-design，不是 unsupported）
 

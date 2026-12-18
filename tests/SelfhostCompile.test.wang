@@ -1,10 +1,10 @@
 import fs;
-import "../selfhost/parser.wang" as parser;
-import "../selfhost/front/graph.wang" as graph;
-import "../selfhost/front/symbols.wang" as symbols;
-import "../selfhost/front/check.wang" as checker;
-import "../selfhost/front/ir.wang" as ir;
-import "../selfhost/back/c.wang" as backend;
+import "../selfhost/Parser.wang" as parser;
+import "../selfhost/front/Graph.wang" as graph;
+import "../selfhost/front/Symbols.wang" as symbols;
+import "../selfhost/front/Check.wang" as checker;
+import "../selfhost/front/Ir.wang" as ir;
+import "../selfhost/back/C.wang" as backend;
 
 fn remove_case(path: string) {
     fs.grant("delete");

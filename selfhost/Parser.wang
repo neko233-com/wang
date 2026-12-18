@@ -11,7 +11,7 @@
 // Token kinds: 5 call, 7 field, 8 struct field name, 9 struct ctor,
 // 10 builtin ctor, 11 method call, 12 index (parse-only; eval rejects).
 
-import "lexer.wang" as lex;
+import "Lexer.wang" as lex;
 
 pub class Node {
     kind: int32;

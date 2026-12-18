@@ -13,15 +13,15 @@ if ($remote) {
         throw 'Expected the disposable Wang Kiri container'
     }
     $wang = '/tmp/wang'
-    $front = '/tmp/suite/selfhost/compile.wang'
+    $front = '/tmp/suite/selfhost/Compile.wang'
 } else {
     $wang = (Resolve-Path -LiteralPath $WangBin).Path
-    $front = Join-Path $root 'selfhost/compile.wang'
+    $front = Join-Path $root 'selfhost/Compile.wang'
 }
 $work = [IO.Directory]::CreateTempSubdirectory('wang-compiler-')
 $prefix = if ($remote) { "/tmp/suite/$($work.Name)" } else { $work.FullName }
 $ext = if ($IsWindows -and !$remote) { '.exe' } else { '' }
-$compiler = "$prefix/compile$ext"
+$compiler = "$prefix/Compile$ext"
 
 function Capture([string]$Output, [string[]]$Command, [string]$Reject = '', [switch]$Isolated, [switch]$ChildFixture) {
     # Multiple assignment yields a scalar for a lone argument; splatting
@@ -141,8 +141,8 @@ try {
         @{ src = 'tests/bool_slot.test.wang'; stem = 'bool_slot_test' }
         @{ src = 'tests/string_alias.test.wang'; stem = 'string_alias_test' }
         @{ src = 'tests/eval_order.test.wang'; stem = 'eval_order_test' }
-        @{ src = 'selfhost/gates/fixtures/buffers/main.wang'; stem = 'main' }
-        @{ src = 'selfhost/gates/fixtures/arrays/main.wang'; stem = 'main' }
+        @{ src = 'selfhost/gates/fixtures/buffers/Main.wang'; stem = 'Main' }
+        @{ src = 'selfhost/gates/fixtures/arrays/Main.wang'; stem = 'Main' }
     )) {
         Capture "$log-ref" @($wang,'run',$case.src)
         Capture "$log-host-native-link" @($wang,'build-bin',$case.src,'--backend','native','--no-plugins','-o',"$prefix/host-native")
@@ -155,19 +155,19 @@ try {
     }
     . "$PSScriptRoot/json-input.ps1"
     Test-JsonInput
-    $bounds = 'selfhost/gates/fixtures/substr_bounds/main.wang'
+    $bounds = 'selfhost/gates/fixtures/substr_bounds/Main.wang'
     Capture "$log-bounds-native-link" @($wang,'build-bin',$bounds,'--backend','native','--no-plugins','-o',"$prefix/bounds-native")
     Capture "$log-bounds-default-link" @($wang,'build',$bounds,'-o',"$prefix/bounds-default")
     foreach ($mode in 'start','length','past') {
         $reason = if ($mode -eq 'past') { 'substr start is out of bounds' } else { 'substr start and length must be non-negative' }
         Capture "$log-bounds-vm" @($wang,'run',$bounds,'--',$mode) $reason
         foreach ($backend in 'native','default') {
-            Capture "$log-bounds-$backend" @("$prefix/bounds-$backend/main$ext",$mode) $reason
+            Capture "$log-bounds-$backend" @("$prefix/bounds-$backend/Main$ext",$mode) $reason
         }
         "PASS VM/explicit native/default build rejected Substr: $mode"
     }
     Capture "$log-build" @($wang, 'build-bin', $front, '--backend', 'native', '--no-plugins', '-o', $prefix)
-    $arrayBounds = 'selfhost/gates/fixtures/array_bounds/main.wang'
+    $arrayBounds = 'selfhost/gates/fixtures/array_bounds/Main.wang'
     Capture "$log-array-native-link" @($wang,'build-bin',$arrayBounds,'--backend','native','--no-plugins','-o',"$prefix/array-native")
     Capture "$log-array-default-link" @($wang,'build',$arrayBounds,'-o',"$prefix/array-default")
     Capture "$log-array-bounds.c" @($compiler,$arrayBounds,'c')
@@ -177,7 +177,7 @@ try {
         $reason = if ($mode -eq 'pop') { 'pop from empty list' } else { 'out of bounds' }
         Capture "$log-array-vm" @($wang,'run',$arrayBounds,'--',$mode) $reason
         foreach ($backend in 'native','default') {
-            Capture "$log-array-$backend" @("$prefix/array-$backend/main$ext",$mode) $reason
+            Capture "$log-array-$backend" @("$prefix/array-$backend/Main$ext",$mode) $reason
         }
         Capture "$log-array-run" @("$prefix/app$ext",$mode) $reason
         "PASS VM/explicit native/default build/bootstrap rejected array: $mode"
@@ -190,7 +190,7 @@ try {
     $stdLinks = @('--stdlib',$stdlib)
     $suites = [ordered]@{}
     $catalog = Get-Content -LiteralPath (Join-Path $root 'libraries/libraries.json') -Raw | ConvertFrom-Json
-    $bootstrapMap = [IO.File]::ReadAllLines((Join-Path $root 'selfhost/front/graph.wang'))
+    $bootstrapMap = [IO.File]::ReadAllLines((Join-Path $root 'selfhost/front/Graph.wang'))
     foreach ($pkg in 'binary','stopwatch','cli','cron','datetime','server','sync','fs','os','io') {
         $rows = @($catalog.builtin_packages | Where-Object name -CEQ $pkg)
         if ($rows.Count -ne 1 -or $rows[0].source -cnotmatch '^crates/wang-core/stdlib/[A-Z][A-Za-z0-9]*\.wang$' -or
@@ -221,11 +221,11 @@ try {
     $suites['log'] = "$stdlib/tests/Log.test.wang"
     $suites['ownership'] = "$stdlib/tests/Ownership.test.wang"
     $suites['ownership-arc'] = "$stdlib/tests/OwnershipArc.test.wang"
-    $suites['ownership-scope'] = 'tests/selfhost_ownership_scope.test.wang'
+    $suites['ownership-scope'] = 'tests/SelfhostOwnershipScope.test.wang'
     $suites['ptr'] = "$stdlib/tests/Ptr.test.wang"
     $suites['ptr-call'] = "$stdlib/tests/PtrCall.test.wang"
     $suites['native-pointer'] = 'tests/native-pointer.test.wang'
-    $suites['pointer-text'] = 'tests/selfhost_pointer_text.test.wang'
+    $suites['pointer-text'] = 'tests/SelfhostPointerText.test.wang'
     $suites['native-log'] = 'tests/native-log.test.wang'
     $suites['player-math'] = 'tests/player-math.test.wang'
     $suites['native-fs'] = 'tests/native-fs.test.wang'
@@ -233,8 +233,8 @@ try {
     $suites['collections'] = 'tests/collection_parity.test.wang'
     $suites['eval-order'] = 'tests/eval_order.test.wang'
     $suites['integers'] = 'tests/integer-boundaries.test.wang'
-    $suites['selfhost-compile'] = 'tests/selfhost_compile.test.wang'
-    $suites['selfhost-graph'] = 'tests/selfhost_graph.test.wang'
+    $suites['selfhost-compile'] = 'tests/SelfhostCompile.test.wang'
+    $suites['selfhost-graph'] = 'tests/SelfhostGraph.test.wang'
     $suites['task'] = 'crates/wang-core/stdlib/tests/Task.test.wang'
     $suites['sync-notify'] = 'tests/sync-notify.test.wang'
     $suites['channel-try'] = 'tests/channel_try.test.wang'
@@ -245,13 +245,13 @@ try {
     $suites['json-paths'] = 'tests/json_paths.test.wang'
     $suites['replace-unicode'] = 'tests/replace_unicode.test.wang'
     if ($Conformance) { Add-ConformanceSuites }
-    $samples = 'selfhost/gates/fixtures/contracts/main.wang','examples/Interface.wang',
-        'selfhost/gates/fixtures/state/main.wang','selfhost/gates/fixtures/structured/main.wang',
-        'selfhost/gates/fixtures/generic/main.wang','selfhost/gates/fixtures/host/main.wang','examples/Generics.wang',
-        'selfhost/gates/fixtures/parallel/main.wang','selfhost/gates/fixtures/json/main.wang','selfhost/gates/fixtures/domain/main.wang',
-        'examples/Hello.wang','selfhost/gates/fixtures/compiler/main.wang','selfhost/gates/fixtures/objects/main.wang',
-        'selfhost/gates/fixtures/buffers/main.wang','selfhost/gates/fixtures/sourceprune/main.wang',
-        'selfhost/gates/fixtures/arrays/main.wang','crates/wang-core/stdlib/tests/Binary.test.wang'
+    $samples = 'selfhost/gates/fixtures/contracts/Main.wang','examples/Interface.wang',
+        'selfhost/gates/fixtures/state/Main.wang','selfhost/gates/fixtures/structured/Main.wang',
+        'selfhost/gates/fixtures/generic/Main.wang','selfhost/gates/fixtures/host/Main.wang','examples/Generics.wang',
+        'selfhost/gates/fixtures/parallel/Main.wang','selfhost/gates/fixtures/json/Main.wang','selfhost/gates/fixtures/domain/Main.wang',
+        'examples/Hello.wang','selfhost/gates/fixtures/compiler/Main.wang','selfhost/gates/fixtures/objects/Main.wang',
+        'selfhost/gates/fixtures/buffers/Main.wang','selfhost/gates/fixtures/sourceprune/Main.wang',
+        'selfhost/gates/fixtures/arrays/Main.wang','crates/wang-core/stdlib/tests/Binary.test.wang'
     $arguments = 'first', 'two words', '', '末尾'
     foreach ($entry in $samples) {
         $sampleLinks = if ($entry -match '/(host|sourceprune)/') { $stdLinks } else { $links }
@@ -348,11 +348,11 @@ try {
         "PASS test discovery: $key ($expected)"
     }
     . "$PSScriptRoot/projects.ps1"
-    $toolSources = 'lexer','parser','eval','modules','main','parse_only','compile','front/graph',
-        'front/symbols','front/ir','front/check','back/c','front/intrinsics','back/runtime','front/manifest','back/json','back/codec','back/network','back/server','back/parallel','back/host','back/process','back/logging','back/foreign','back/ownership' |
+    $toolSources = 'Lexer','Parser','Eval','Modules','Main','ParseOnly','Compile','front/Graph',
+        'front/Symbols','front/Ir','front/Check','back/C','front/Intrinsics','back/Runtime','front/Manifest','back/Json','back/Codec','back/Network','back/Server','back/Parallel','back/Host','back/Process','back/Logging','back/Foreign','back/Ownership' |
         ForEach-Object { "selfhost/$_.wang" }
-    Capture "$log-build-parser" @($wang,'build-bin','selfhost/parse_only.wang','--backend','native','--no-plugins','-o',"$prefix/parse-ref")
-    Capture "$log-summary-ref" (@("$prefix/parse-ref/parse_only$ext") + $toolSources)
+    Capture "$log-build-parser" @($wang,'build-bin','selfhost/ParseOnly.wang','--backend','native','--no-plugins','-o',"$prefix/parse-ref")
+    Capture "$log-summary-ref" (@("$prefix/parse-ref/ParseOnly$ext") + $toolSources)
     if ([IO.File]::ReadAllLines("$log-summary-ref").Length -ne $toolSources.Count) { throw 'Incomplete parse reference' }
     # The file reader is sandboxed at the compiler process working directory.
     if (!$remote) { Set-Location -LiteralPath $work.FullName }

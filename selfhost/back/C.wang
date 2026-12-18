@@ -1,16 +1,16 @@
 // Standalone C11 emitter. No source identifier or user-supplied string is
 // copied to a C token. A call's arguments are evaluated before the call.
-import "../front/ir.wang" as ir;
-import "runtime.wang" as rt;
-import "host.wang" as host;
-import "logging.wang" as logging;
-import "foreign.wang" as ffi;
-import "ownership.wang" as own;
-import "json.wang" as json_rt;
-import "codec.wang" as codec;
-import "network.wang" as network;
-import "server.wang" as rpc_rt;
-import "parallel.wang" as parallel;
+import "../front/Ir.wang" as ir;
+import "Runtime.wang" as rt;
+import "Host.wang" as host;
+import "Logging.wang" as logging;
+import "Foreign.wang" as ffi;
+import "Ownership.wang" as own;
+import "Json.wang" as json_rt;
+import "Codec.wang" as codec;
+import "Network.wang" as network;
+import "Server.wang" as rpc_rt;
+import "Parallel.wang" as parallel;
 
 class Writer {
     scoped: bool;

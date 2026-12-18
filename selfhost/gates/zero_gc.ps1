@@ -26,10 +26,10 @@ foreach ($f in Get-ChildItem (Join-Path $selfhostDir "*.wang") -File | Sort-Obje
 Report ($bad.Count -eq 0) "no top-level var/let in selfhost/*.wang ($($bad -join '; '))"
 
 # 2. check + both Wang test suites.
-$check = & $WangBin check selfhost\main.wang 2>&1
-Report ($LASTEXITCODE -eq 0) "wang check selfhost/main.wang [$check]"
+$check = & $WangBin check selfhost\Main.wang 2>&1
+Report ($LASTEXITCODE -eq 0) "wang check selfhost/Main.wang [$check]"
 
-foreach ($suite in @("tests\selfhost_gate.test.wang", "tests\selfhost_extended.test.wang")) {
+foreach ($suite in @("tests\SelfhostGate.test.wang", "tests\SelfhostExtended.test.wang")) {
     foreach ($mode in @(@(), @("--native"))) {
         $out = & $WangBin test $suite -j 1 @mode 2>&1
         $code = $LASTEXITCODE
@@ -44,20 +44,20 @@ foreach ($suite in @("tests\selfhost_gate.test.wang", "tests\selfhost_extended.t
 $outDir = Join-Path $env:TEMP "selfhost-zero-gc-aot"
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $outDir
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-$build = & $WangBin build-bin selfhost\main.wang -o $outDir --backend native --no-plugins 2>&1
-Report ($LASTEXITCODE -eq 0) "build-bin selfhost/main.wang --backend native --no-plugins [$($build -join ' | ')]"
+$build = & $WangBin build-bin selfhost\Main.wang -o $outDir --backend native --no-plugins 2>&1
+Report ($LASTEXITCODE -eq 0) "build-bin selfhost/Main.wang --backend native --no-plugins [$($build -join ' | ')]"
 
-$exe = Join-Path $outDir "main.exe"
+$exe = Join-Path $outDir "Main.exe"
 $cases = @("case1_arith", "case5_ifelse", "case6_while", "case7_func", "case8_nested_call", "case9_module")
 foreach ($c in $cases) {
-    $inputRel = "selfhost/cases/$c/input.wang"
+    $inputRel = "selfhost/cases/$c/Input.wang"
     $expected = (Get-Content (Join-Path $repo "selfhost\cases\$c\expected.txt") -Raw).Trim()
     $runs = @()
     for ($k = 0; $k -lt 3; $k++) {
         $r = & $exe $inputRel 2>&1
         $runs += (($r -join "`n").Trim())
     }
-    $interp = ((& $WangBin run selfhost\main.wang -- $inputRel 2>&1) -join "`n").Trim()
+    $interp = ((& $WangBin run selfhost\Main.wang -- $inputRel 2>&1) -join "`n").Trim()
     $stable = ($runs[0] -eq $expected) -and ($runs[1] -eq $expected) -and ($runs[2] -eq $expected) -and ($interp -eq $expected)
     Report $stable "native x3 + interp agree on $c (expected=$expected native=$($runs[0]) interp=$interp)"
 }

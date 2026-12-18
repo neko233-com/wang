@@ -3,12 +3,12 @@
 状态：**parse-only fixed point（22 文件跨后端一致），不是编译器自举。**
 
 本文件定义并实测一个可验证的“解析层自举固定点”：纯 Wang 写的
-`selfhost/lexer.wang` + `selfhost/parser.wang` 能对 `selfhost/` 下选定的 22 个
-源文件做 tokenize + parse，并由 `selfhost/parse_only.wang` 输出确定性
+`selfhost/Lexer.wang` + `selfhost/Parser.wang` 能对 `selfhost/` 下选定的 22 个
+源文件做 tokenize + parse，并由 `selfhost/ParseOnly.wang` 输出确定性
 AST 摘要。**它不 eval，不产出可执行文件，不产生 bit-identical 的编译器
 重建。** [子集编译器的重建](selfhost-compiler.md)另有门禁。
 
-Owner lane：`selfhost/**`、`tests/selfhost_selfparse.test.wang`、
+Owner lane：`selfhost/**`、`tests/SelfhostSelfparse.test.wang`、
 `docs/selfhost-parse-bootstrap.md`。未改 `crates/`，未改 `main.rs`。
 
 ## 1. “解析固定点”的准确定义
@@ -74,13 +74,13 @@ Windows 门禁比较 17 个求值样例、元解释器重复运行、求值与�
 
 ### 3.1 自举前端文件图
 
-`selfhost/front/graph.wang` 使用 Wang 解析器生成的顶层 import 节点，不扫描文本，也不执行导入文件。文件名默认取 stem，可用 `as` 覆盖。当前支持 ASCII 别名；`resolve` 对单一 `.wang` 入口只记录命名包绑定。`resolve_project` 可从清单或目录读取本地 path 依赖，按包根解析别名并继承根模块策略，见[离线工程](selfhost-compiler.md#离线工程与依赖)。`resolve_linked` 可将显式映射的包作为普通 Wang 源文件纳入同一图，不下载依赖，也不根据包名搜索磁盘。以 `fs` 沙箱规范路径为键，显式栈按声明顺序遍历，先依赖后使用者。各节点保留原 AST、文件和包的别名表，重复文件只解析一次；循环、重复或无效别名、文件缺失均以非零退出，图完成前不打印路径。
+`selfhost/front/Graph.wang` 使用 Wang 解析器生成的顶层 import 节点，不扫描文本，也不执行导入文件。文件名默认取 stem，可用 `as` 覆盖。当前支持 ASCII 别名；`resolve` 对单一 `.wang` 入口只记录命名包绑定。`resolve_project` 可从清单或目录读取本地 path 依赖，按包根解析别名并继承根模块策略，见[离线工程](selfhost-compiler.md#离线工程与依赖)。`resolve_linked` 可将显式映射的包作为普通 Wang 源文件纳入同一图，不下载依赖，也不根据包名搜索磁盘。以 `fs` 沙箱规范路径为键，显式栈按声明顺序遍历，先依赖后使用者。各节点保留原 AST、文件和包的别名表，重复文件只解析一次；循环、重复或无效别名、文件缺失均以非零退出，图完成前不打印路径。
 
 ```powershell
 $w = (Resolve-Path target/debug/wang.exe).Path
-& $w run selfhost/front/graph.wang -- selfhost/main.wang
-& $w test tests/selfhost_graph.test.wang --strict
-& $w test tests/selfhost_graph.test.wang --strict --native
+& $w run selfhost/front/Graph.wang -- selfhost/Main.wang
+& $w test tests/SelfhostGraph.test.wang --strict
+& $w test tests/SelfhostGraph.test.wang --strict --native
 ```
 
 Windows x64 与 Linux x86_64 的解释器及原生产物都按 `lexer → parser → eval → modules → main` 输出。本次在 Windows 上以图构建器本身为输入得到 `modules → lexer → parser → manifest → graph`。这验证了依赖边和顺序，不是导出符号解析、类型检查或自编译。

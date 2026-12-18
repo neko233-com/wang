@@ -1,4 +1,4 @@
-import "shape.wang" as shapes;
+import "Shape.wang" as shapes;
 
 class Counter implements shapes.Scored {
     total: int64;

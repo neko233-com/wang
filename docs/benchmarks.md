@@ -172,7 +172,7 @@ measure fairly.
 `wang pprof` produces profile data on the interpreter path:
 
 ```powershell
-.\target\release\wang.exe pprof benchmarks\wang\recursion.wang --json
+.\target\release\wang.exe pprof benchmarks\wang\Recursion.wang --json
 ```
 
 Output this round:
@@ -271,7 +271,7 @@ Per-table rerun:
 Observation checks:
 
 ```powershell
-.\target\release\wang.exe pprof benchmarks\wang\recursion.wang --top 8
-.\target\release\wang.exe pprof benchmarks\wang\recursion.wang --json
-.\target\release\wang.exe pprof benchmarks\wang\concurrency.wang --json
+.\target\release\wang.exe pprof benchmarks\wang\Recursion.wang --top 8
+.\target\release\wang.exe pprof benchmarks\wang\Recursion.wang --json
+.\target\release\wang.exe pprof benchmarks\wang\Concurrency.wang --json
 ```

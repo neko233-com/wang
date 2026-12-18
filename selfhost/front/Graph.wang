@@ -1,9 +1,9 @@
 // File graph for the bootstrap front end. Never execute imported code.
 import fs;
 import os;
-import "../modules.wang" as modules;
-import "../parser.wang" as parser;
-import "manifest.wang" as manifest;
+import "../Modules.wang" as modules;
+import "../Parser.wang" as parser;
+import "Manifest.wang" as manifest;
 
 pub class SourceUnit {
     path: string;

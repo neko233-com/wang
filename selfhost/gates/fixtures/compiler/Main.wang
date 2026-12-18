@@ -1,9 +1,9 @@
-import "math.wang" as math;
-import "other.wang";
+import "Math.wang" as math;
+import "Other.wang" as Other;
 
 fn main() {
     let a = math.sum(5);
-    let b = other.Scale(3);
+    let b = Other.Scale(3);
     Io.Println(add(trace(a), trace(b)));
     if (false && side()) {
         Io.Println("unexpected");

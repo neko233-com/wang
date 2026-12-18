@@ -1,6 +1,6 @@
 // Detect handle-bearing routines before emitting their first possible exit.
 // No cleanup stack, lock, or task support for programs without live handles.
-import "../front/ir.wang" as ir;
+import "../front/Ir.wang" as ir;
 
 fn uses_handle(e: ir.Expr) -> bool {
     if (e.ty.StartsWith("own:")) { return true; }

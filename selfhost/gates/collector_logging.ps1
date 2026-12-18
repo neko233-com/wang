@@ -36,7 +36,7 @@ foreach ($mode in @(@(), @("--native"))) {
 
 # Actual logging acceptance: a real program, pinned clock, json format, two
 # interpreter runs + one native AOT run must be byte-identical (SHA256).
-$fixture = "selfhost\gates\fixtures\log_accept.wang"
+$fixture = "selfhost\gates\fixtures\LogAccept.wang"
 $tmpA = Join-Path $env:TEMP "opencode\log-accept-a.log"
 $tmpB = Join-Path $env:TEMP "opencode\log-accept-b.log"
 $tmpC = Join-Path $env:TEMP "opencode\log-accept-native.log"

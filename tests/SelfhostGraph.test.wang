@@ -1,5 +1,5 @@
 import fs;
-import "../selfhost/front/graph.wang" as graph;
+import "../selfhost/front/Graph.wang" as graph;
 
 @Test
 fn file_import_diamond_and_package_aliases() {

@@ -23,7 +23,7 @@ function Report($ok, $msg) {
 # Build stage 2 (native AOT of the interpreter) into a fresh temp directory.
 $stage2Dir = [IO.Directory]::CreateTempSubdirectory("wang-selfhost-").FullName
 try {
-$build = & $WangBin build-bin "selfhost\main.wang" --backend native --no-plugins -o $stage2Dir 2>&1
+$build = & $WangBin build-bin "selfhost\Main.wang" --backend native --no-plugins -o $stage2Dir 2>&1
 $exe = @(Get-ChildItem -Path $stage2Dir -Recurse -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 1)
 Report ($LASTEXITCODE -eq 0 -and $exe.Count -eq 1) "stage2 native AOT build [$($build -join ' | ')]"
 if ($exe.Count -ne 1) { Write-Output "stage_fixedpoint gate: FAIL (no native binary)"; exit 1 }
@@ -35,10 +35,10 @@ $fp1 = 0
 $metaOk = $false
 foreach ($d in $dirs) {
     $expected = (Get-Content (Join-Path $d.FullName "expected.txt") -Raw).Trim()
-    $inputRel = "selfhost/cases/$($d.Name)/input.wang"
-    $hostRel  = "selfhost/cases/$($d.Name)/host.wang"
+    $inputRel = "selfhost/cases/$($d.Name)/Input.wang"
+    $hostRel  = "selfhost/cases/$($d.Name)/Host.wang"
 
-    $s1Out = & $WangBin run "selfhost\main.wang" -- $inputRel 2>&1
+    $s1Out = & $WangBin run "selfhost\Main.wang" -- $inputRel 2>&1
     $s1Code = $LASTEXITCODE
     $s2Out = & $stage2 $inputRel 2>&1
     $s2Code = $LASTEXITCODE
@@ -64,7 +64,7 @@ Report ($fp1 -eq $dirs.Count) "FP-1 bootstrap identity: $fp1/$($dirs.Count) case
 # FP-2: one extra interpretation layer must not change the observable result.
 # case10_meta_interp is a subset program that decodes and executes a tape of
 # core instructions; both stages must agree on its value (14).
-$metaIn = "selfhost/cases/case10_meta_interp/input.wang"
+$metaIn = "selfhost/cases/case10_meta_interp/Input.wang"
 $a = & $stage2 $metaIn 2>&1
 $b = & $stage2 $metaIn 2>&1
 Report ($metaOk -and (($a -join "`n").Trim() -eq ($b -join "`n").Trim()) -and (($a -join "`n").Trim() -eq "14")) "FP-2 meta-interpretation identity + double run [$(($a -join '|').Trim())]"
@@ -81,20 +81,20 @@ foreach ($case in @(
         Set-Content -LiteralPath invalid.wang -Value $case.source
         $message = & $stage2 invalid.wang 2>&1
         $nativeOk = $LASTEXITCODE -eq 1 -and ($message -join ' ') -match $case.error
-        $message = & $WangBin run (Join-Path $repo 'selfhost/main.wang') -- invalid.wang 2>&1
+        $message = & $WangBin run (Join-Path $repo 'selfhost/Main.wang') -- invalid.wang 2>&1
         $vmOk = $LASTEXITCODE -eq 1 -and ($message -join ' ') -match $case.error
         Report ($nativeOk -and $vmOk) "rejected: $($case.source)"
     } finally { Pop-Location }
 }
 
 $parseDir = Join-Path $stage2Dir 'parse'
-$files = 'lexer','parser','eval','modules','main','parse_only','compile','front/graph','front/symbols','front/ir','front/check','back/c','front/intrinsics','back/runtime','front/manifest','back/json','back/codec','back/network','back/server','back/parallel','back/host','back/process','back/logging','back/foreign','back/ownership' |
+$files = 'Lexer','Parser','Eval','Modules','Main','ParseOnly','Compile','front/Graph','front/Symbols','front/Ir','front/Check','back/C','front/Intrinsics','back/Runtime','front/Manifest','back/Json','back/Codec','back/Network','back/Server','back/Parallel','back/Host','back/Process','back/Logging','back/Foreign','back/Ownership' |
     ForEach-Object { "selfhost/$_.wang" }
-& $WangBin build-bin selfhost/parse_only.wang --backend native --no-plugins -o $parseDir
+& $WangBin build-bin selfhost/ParseOnly.wang --backend native --no-plugins -o $parseDir
 if ($LASTEXITCODE) { throw 'native self-parser build failed' }
-& $WangBin run selfhost/parse_only.wang -- @files >"$stage2Dir/vm.txt"
+& $WangBin run selfhost/ParseOnly.wang -- @files >"$stage2Dir/vm.txt"
 $vmOk = $LASTEXITCODE -eq 0
-& "$parseDir/parse_only.exe" @files >"$stage2Dir/native.txt"
+& "$parseDir/ParseOnly.exe" @files >"$stage2Dir/native.txt"
 $nativeOk = $LASTEXITCODE -eq 0
 $lines = @(Get-Content -LiteralPath "$stage2Dir/vm.txt")
 $same = (Get-FileHash "$stage2Dir/vm.txt").Hash -eq (Get-FileHash "$stage2Dir/native.txt").Hash
@@ -105,15 +105,15 @@ for ($i = 0; $i -lt $files.Count -and $matched; $i++) {
 Report ($vmOk -and $nativeOk -and $same -and $matched) "$($files.Count) self-parse summaries match byte for byte"
 Write-Output "Self-parse SHA256: $((Get-FileHash "$stage2Dir/vm.txt").Hash)"
 
-$graph = Join-Path $repo 'selfhost/front/graph.wang'
+$graph = Join-Path $repo 'selfhost/front/Graph.wang'
 & $WangBin build-bin $graph --backend native --no-plugins -o $stage2Dir
 if ($LASTEXITCODE) { throw 'native module graph build failed' }
-$graphBin = Join-Path $stage2Dir 'graph.exe'
-$expectedGraph = 'lexer','parser','eval','modules','main' | ForEach-Object { Join-Path $repo "selfhost/$_.wang" }
-$vmGraph = & $WangBin run $graph -- selfhost/main.wang
+$graphBin = Join-Path $stage2Dir 'Graph.exe'
+$expectedGraph = 'Lexer','Parser','Eval','Modules','Main' | ForEach-Object { Join-Path $repo "selfhost/$_.wang" }
+$vmGraph = & $WangBin run $graph -- selfhost/Main.wang
 $vmOk = $LASTEXITCODE -eq 0 -and ($vmGraph -join '|') -ceq ($expectedGraph -join '|')
-$nativeGraph = & $graphBin selfhost/main.wang
-Report ($vmOk -and $LASTEXITCODE -eq 0 -and ($nativeGraph -join '|') -ceq ($expectedGraph -join '|')) 'dependency-first graph of selfhost/main.wang'
+$nativeGraph = & $graphBin selfhost/Main.wang
+Report ($vmOk -and $LASTEXITCODE -eq 0 -and ($nativeGraph -join '|') -ceq ($expectedGraph -join '|')) 'dependency-first graph of selfhost/Main.wang'
 Push-Location $stage2Dir
 try {
     Set-Content -LiteralPath other.wang -Value 'import "./entry.wang";'

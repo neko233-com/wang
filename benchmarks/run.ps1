@@ -114,13 +114,13 @@ New-Item -ItemType Directory -Force $goBinDir, $aotRoot, $scaleDir | Out-Null
 
 # Key, Wang source, Go source, default n, interpreter-scaled n, label.
 $workloads = @(
-    @{ Key = "compute";     Wang = "compute.wang";     Go = "compute.go";     DefaultN = 100000000; InterpN = 10000000;  Label = "integer/float loop, accumulate + modulo" },
-    @{ Key = "strings";     Wang = "strings.wang";     Go = "strings.go";     DefaultN = 100000;    InterpN = 10000;      Label = "string concat + interpolation (naive)" },
-    @{ Key = "collections"; Wang = "collections.wang"; Go = "collections.go"; DefaultN = 1000000;   InterpN = 100000;     Label = "List/Map insert + lookup" },
-    @{ Key = "recursion";   Wang = "recursion.wang";   Go = "recursion.go";   DefaultN = 30;        InterpN = 30;         Label = "recursive fib(30), call density" },
-    @{ Key = "concurrency";  Wang = "concurrency.wang";  Go = "concurrency.go";  DefaultN = 100000;   InterpN = 10000;      Label = "channel round trips, one echo task" },
-    @{ Key = "json_rt";      Wang = "json_rt.wang";      Go = "json_rt.go";      DefaultN = 10000;    InterpN = 1000;       Label = "JSON marshal/parse round trip" },
-    @{ Key = "alloc";        Wang = "alloc.wang";        Go = "alloc.go";        DefaultN = 200000;   InterpN = 20000;      Label = "alloc churn: short-lived string/List/Map" }
+    @{ Key = "compute";     Wang = "Compute.wang";     Go = "compute.go";     DefaultN = 100000000; InterpN = 10000000;  Label = "integer/float loop, accumulate + modulo" },
+    @{ Key = "strings";     Wang = "Strings.wang";     Go = "strings.go";     DefaultN = 100000;    InterpN = 10000;      Label = "string concat + interpolation (naive)" },
+    @{ Key = "collections"; Wang = "Collections.wang"; Go = "collections.go"; DefaultN = 1000000;   InterpN = 100000;     Label = "List/Map insert + lookup" },
+    @{ Key = "recursion";   Wang = "Recursion.wang";   Go = "recursion.go";   DefaultN = 30;        InterpN = 30;         Label = "recursive fib(30), call density" },
+    @{ Key = "concurrency";  Wang = "Concurrency.wang";  Go = "concurrency.go";  DefaultN = 100000;   InterpN = 10000;      Label = "channel round trips, one echo task" },
+    @{ Key = "json_rt";      Wang = "JsonRt.wang";      Go = "json_rt.go";      DefaultN = 10000;    InterpN = 1000;       Label = "JSON marshal/parse round trip" },
+    @{ Key = "alloc";        Wang = "Alloc.wang";        Go = "alloc.go";        DefaultN = 200000;   InterpN = 20000;      Label = "alloc churn: short-lived string/List/Map" }
 )
 
 $results = @()
@@ -145,7 +145,7 @@ foreach ($w in $workloads) {
         }
 
         $aotDir = Join-Path $aotRoot $key
-        $aotExe = Join-Path $aotDir "$key.exe"
+        $aotExe = Join-Path $aotDir "$([IO.Path]::GetFileNameWithoutExtension($wangSrc)).exe"
         $buildOut = (& $Wang build-bin $wangSrc -o $aotDir --backend native --no-plugins 2>&1 | Out-String)
         if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $aotExe)) {
             $aotStatus = "ok"
@@ -226,7 +226,7 @@ if (-not $InterpreterOnly) {
 $levels = @(2, 4, 8, 16)
 $M = 5000
 $concGoSrc = Join-Path $root "benchmarks\go\concurrency_p.go"
-$concWangSrc = Join-Path $root "benchmarks\wang\concurrency_p.wang"
+$concWangSrc = Join-Path $root "benchmarks\wang\ConcurrencyP.wang"
 $concGoExe = Join-Path $goBinDir "concurrency_p.exe"
 & $Go build -trimpath -ldflags "-s -w" -o $concGoExe $concGoSrc
 if ($LASTEXITCODE -ne 0) { throw "go build failed: concurrency_p" }
@@ -292,7 +292,7 @@ Write-Host ""
 Write-Host "| Modules | CLI wall ms (median) | min–max ms |"
 Write-Host "|---:|---:|---:|"
 foreach ($count in 1, 10, 50) {
-    $proj = Join-Path $root "benchmarks\projects\m$count\main.wang"
+    $proj = Join-Path $root "benchmarks\projects\m$count\Main.wang"
     $vals = @()
     for ($i = 0; $i -lt $BuildRuns; $i++) {
         $dir = Join-Path $root "build\bench-proj\m$count"
@@ -307,13 +307,13 @@ Write-Host ""
 # D2: check cold / warm / touched (m10 copy)
 Write-Host '### D2. `wang check` cold vs warm vs touched (10-module project)'
 Write-Host ""
-$checkSrc = Join-Path $root "benchmarks\projects\m10\main.wang"
+$checkSrc = Join-Path $root "benchmarks\projects\m10\Main.wang"
 $checkCopyDir = Join-Path $root "build\bench-check\m10"
 Copy-Item -Recurse -Force (Join-Path $root "benchmarks\projects\m10") $checkCopyDir
-$checkCopy = Join-Path $checkCopyDir "main.wang"
+$checkCopy = Join-Path $checkCopyDir "Main.wang"
 $cold = (Measure-Command { & $Wang check $checkCopy 2>&1 | Out-Null }).TotalMilliseconds
 $warm = (Measure-Command { & $Wang check $checkCopy 2>&1 | Out-Null }).TotalMilliseconds
-$touchFile = Join-Path $checkCopyDir "mod05.wang"
+$touchFile = Join-Path $checkCopyDir "Mod05.wang"
 Add-Content -LiteralPath $touchFile -Value "// touch"
 $touched = (Measure-Command { & $Wang check $checkCopy 2>&1 | Out-Null }).TotalMilliseconds
 Write-Host "| Run | ms |"

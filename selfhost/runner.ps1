@@ -25,10 +25,10 @@ if ($dirs.Count -eq 0) {
 $failed = 0
 foreach ($d in $dirs) {
     $expected = (Get-Content (Join-Path $d.FullName "expected.txt") -Raw).Trim()
-    $inputRel = "selfhost/cases/$($d.Name)/input.wang"
-    $hostRel = "selfhost/cases/$($d.Name)/host.wang"
+    $inputRel = "selfhost/cases/$($d.Name)/Input.wang"
+    $hostRel = "selfhost/cases/$($d.Name)/Host.wang"
 
-    $shOut = & $WangBin run "selfhost/main.wang" -- $inputRel 2>&1
+    $shOut = & $WangBin run "selfhost/Main.wang" -- $inputRel 2>&1
     $shCode = $LASTEXITCODE
     $hostOut = & $WangBin run $hostRel 2>&1
     $hostCode = $LASTEXITCODE

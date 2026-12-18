@@ -1,4 +1,4 @@
-import "dep.wang" as dep;
+import "Dep.wang" as dep;
 
 var counter: int64 = dep.next();
 let snapshot = dep.counter;

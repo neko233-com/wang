@@ -1,9 +1,9 @@
 # Dot-sourced by compile.ps1. Feed the same runtime arguments to the interpreter
 # and native execution instead of relying on a compile-time JSON constant.
 function Test-JsonInput {
-    $source = 'selfhost/gates/fixtures/json_input/main.wang'
+    $source = 'selfhost/gates/fixtures/json_input/Main.wang'
     Capture "$log-json-link" @($wang,'build',$source,'-o',"$prefix/json-input")
-    $exe = "$prefix/json-input/main$ext"
+    $exe = "$prefix/json-input/Main$ext"
     foreach ($params in @(
         @{args=@('{"x":["\u4e2d\ud83d\ude42",null],"z":1}','x[1]')}
         @{args=@('{"inner":{"b":3,"z":null}}','inner.b')}

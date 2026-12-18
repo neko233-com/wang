@@ -4,7 +4,7 @@
 
 > 当前开发版本尚未运行构建或测试。下方三代自举数字和哈希来自上一个候选，不能证明新实现可用。全局状态、数值扩展、日志、接口及 Mock、指针/外部函数和整数所有权句柄目前均为已写待验，统一验收顺序见 [总计划](../PLAN.md)。
 
-`selfhost/compile.wang` 和 `selfhost/main.wang` 是两个不同的入口。前者静态检查多文件程序，输出有类型 IR 或 C11；后者执行历史求值样例。前者不调用后者，不将被编译的源码交给 Rust 前端，也不生成需要 Wang VM 的启动器。**该子集编译器已能从自己的 Wang 源码重建自身。** 这不表示 Rust 实现的完整 `wang` CLI 已经移植。初始种子由宿主 native 后端生成；后续每一代由上一代生成 C11，再由外部 C 工具链编译链接。
+`selfhost/Compile.wang` 和 `selfhost/Main.wang` 是两个不同的入口。前者静态检查多文件程序，输出有类型 IR 或 C11；后者执行历史求值样例。前者不调用后者，不将被编译的源码交给 Rust 前端，也不生成需要 Wang VM 的启动器。**该子集编译器已能从自己的 Wang 源码重建自身。** 这不表示 Rust 实现的完整 `wang` CLI 已经移植。初始种子由宿主 native 后端生成；后续每一代由上一代生成 C11，再由外部 C 工具链编译链接。
 
 ## 本轮自举扩展（已写待验）
 
@@ -18,10 +18,10 @@
 
 ```powershell
 $w = (Resolve-Path target/debug/wang.exe).Path
-& $w run selfhost/compile.wang -- examples/Hello.wang ir
-& $w build-bin selfhost/compile.wang --backend native --no-plugins -o target/bootstrap
+& $w run selfhost/Compile.wang -- examples/Hello.wang ir
+& $w build-bin selfhost/Compile.wang --backend native --no-plugins -o target/bootstrap
 if ($LASTEXITCODE) { throw 'stage 0 failed' }
-& ./target/bootstrap/compile.exe examples/Hello.wang c > target/bootstrap/hello.c
+& ./target/bootstrap/Compile.exe examples/Hello.wang c > target/bootstrap/hello.c
 if ($LASTEXITCODE) { throw 'compilation failed' }
 cl /nologo /std:c11 /O2 /TC /Fo:target/bootstrap/hello.obj /Fe:target/bootstrap/hello.exe target/bootstrap/hello.c
 if ($LASTEXITCODE) { throw 'C build failed' }
@@ -33,7 +33,7 @@ if ($LASTEXITCODE) { throw 'C build failed' }
 ## 离线工程与依赖
 
 ```powershell
-$compiler = (Resolve-Path ./target/bootstrap/compile.exe).Path
+$compiler = (Resolve-Path ./target/bootstrap/Compile.exe).Path
 & $compiler selfhost/project/wang.toml c --stdlib crates/wang-core/stdlib > target/bootstrap/next.c
 & $compiler selfhost/gates/fixtures/project check --profile small --stdlib crates/wang-core/stdlib
 # 以下两条需要独立的 wang-cache 工作树
@@ -51,7 +51,7 @@ $compiler = (Resolve-Path ./target/bootstrap/compile.exe).Path
 以下命令使用上面构建的种子，输入是仓库中已有的标准库和测试文件，不做源码拼接或替换。使用 PowerShell 7.5+ 的原生重定向，保留 stdout 的字节：
 
 ```powershell
-$compiler = (Resolve-Path target/bootstrap/compile.exe).Path
+$compiler = (Resolve-Path target/bootstrap/Compile.exe).Path
 $links = @('--package', 'binary', 'crates/wang-core/stdlib/Binary.wang',
            '--package', 'stopwatch', 'crates/wang-core/stdlib/Stopwatch.wang')
 & $compiler crates/wang-core/stdlib/tests/Binary.test.wang c @links > target/bootstrap/binary.c
@@ -71,14 +71,14 @@ if ($LASTEXITCODE) { throw 'link failed' }
 
 ## 模块、类型与执行顺序
 
-1. `front/graph.wang` 加载文件，`front/symbols.wang` 按依赖优先、文件内声明顺序登记签名。编号不取决于机器路径或 Map 遍历顺序。支持显式 `pub` 和 ASCII 大写首字母导出，跨文件同名私有函数隔离。类身份使用声明模块的唯一标签，方法按接收者查找；不同模块同名类互不兼容。
-2. `front/check.wang` 把后缀表达式转为有类型的有序树，给每个词法绑定分配独立槽位。检查所有函数，包括不可达代码。再从无参数、无返回值的 `main` 出发计算调用闭包。支持直接递归、前向引用和带文件别名的调用。
-3. `front/ir.wang` 导出 `wang-ir/1`。头部给出入口标签；函数记录参数个数、返回类型和槽表（前 N 项为参数）；语句使用嵌套块，表达式是带类型的前缀树，字符串用 UTF-8 十六进制表示。它是可检查的文本输出，不是已稳定的字节码或加载协议。
-4. `back/c.wang` 直接使用同一 IR。函数先声明后定义；有副作用的实参依源序生成临时量；逻辑运算以分支保护右侧；半开区间的上界只取一次。字符串带长度，字面量用逐字节转义，生成的标识符不引用用户输入。`back/runtime.wang`、`back/json.wang`、`back/codec.wang` 以原始字符串提供 C 片段。按可达调用选择片段，不需要外部模板。对象和动态缓冲区使用进程级分配区，退出时统一释放，不适合长期运行服务。
+1. `front/Graph.wang` 加载文件，`front/Symbols.wang` 按依赖优先、文件内声明顺序登记签名。编号不取决于机器路径或 Map 遍历顺序。支持显式 `pub` 和 ASCII 大写首字母导出，跨文件同名私有函数隔离。类身份使用声明模块的唯一标签，方法按接收者查找；不同模块同名类互不兼容。
+2. `front/Check.wang` 把后缀表达式转为有类型的有序树，给每个词法绑定分配独立槽位。检查所有函数，包括不可达代码。再从无参数、无返回值的 `main` 出发计算调用闭包。支持直接递归、前向引用和带文件别名的调用。
+3. `front/Ir.wang` 导出 `wang-ir/1`。头部给出入口标签；函数记录参数个数、返回类型和槽表（前 N 项为参数）；语句使用嵌套块，表达式是带类型的前缀树，字符串用 UTF-8 十六进制表示。它是可检查的文本输出，不是已稳定的字节码或加载协议。
+4. `back/C.wang` 直接使用同一 IR。函数先声明后定义；有副作用的实参依源序生成临时量；逻辑运算以分支保护右侧；半开区间的上界只取一次。字符串带长度，字面量用逐字节转义，生成的标识符不引用用户输入。`back/Runtime.wang`、`back/Json.wang`、`back/Codec.wang` 以原始字符串提供 C 片段。按可达调用选择片段，不需要外部模板。对象和动态缓冲区使用进程级分配区，退出时统一释放，不适合长期运行服务。
 
 支持 `int8/int16/int32/int64/int`（int 为 64 位）、bool、string、void 返回、显式有符号整数转换、整数回绕和除零错误。未指定上下文且可容纳的小整数字面量采用 int32。支持 let/var、复合赋值、if/else、while、半开整数 for、break/continue、return、单参数 Io.Println、ToString 和简单局部名插值。沿用自举词法子集，不接受任意插值表达式或同一字符串中混用转义和插值花括号。
 
-引用类型支持具名全字段初始化、读写字段、方法和隐式 `self`；支持嵌套 `[T]`、`List<T>`、`Map<K,T>`、`Bytes.FromString` 与字节索引。`bytes` 和 `byte[]` 解析为同一类型，包括集合元素；使用显式源码包链接可编译 `binary`。可使用原始字符串、字符长度、子串、分割、拼接等操作。仅实现编译器所需的签名，见 `front/intrinsics.wang`。
+引用类型支持具名全字段初始化、读写字段、方法和隐式 `self`；支持嵌套 `[T]`、`List<T>`、`Map<K,T>`、`Bytes.FromString` 与字节索引。`bytes` 和 `byte[]` 解析为同一类型，包括集合元素；使用显式源码包链接可编译 `binary`。可使用原始字符串、字符长度、子串、分割、拼接等操作。仅实现编译器所需的签名，见 `front/Intrinsics.wang`。
 
 ### 数组与标准库
 
@@ -156,7 +156,7 @@ pwsh -NoProfile -File ./scripts/verify-hosted-linux.ps1 -Full -Conformance
 入口门禁还用宿主 VM 和 Cranelift 分别执行 `tests/json_paths.test.wang`、`tests/replace_unicode.test.wang`、`tests/eval_order.test.wang`、`tests/channel_try.test.wang`、`tests/bool_slot.test.wang`、`tests/string_alias.test.wang`、`selfhost/gates/fixtures/buffers/main.wang` 和 `selfhost/gates/fixtures/arrays/main.wang`，比对 stdout 原始字节。`fixtures/array_bounds` 的七例在两个宿主后端及种子、第三代生成的程序上分别验证，覆盖大下标读写、Get、Set、Insert、Remove 和空 Pop。`fixtures/substr_bounds/main.wang` 覆盖负起点、负长度和起点越界，均要求退出 1、诊断原因正确且 stdout 为空。`fixtures/json_input` 的验收范围为运行时 JSON 参数：转义、控制字符、路径删除、9 种非法文档及 2 个非法删除操作。
 
 1. `compile.ps1` 在 VM 和 native 下分别运行编译器，核对十三个样例的 IR、C 和最终标准输出，再检查 71 个编译负例的退出码、诊断与空 stdout、5 个链接与入口错误以及 16 个生成程序运行时错误。
-2. `rebuild.ps1` 复制编译器、解释器、自解析工具、十个包和测试输入源码到独立工作目录，不复制宿主程序或预生成 C。编译器运行时禁用工具搜索路径，C 编译和链接由外层脚本执行。以 `selfhost/project/wang.toml` 驱动三代，第一代的 C 还要和直接指定 `selfhost/compile.wang` 时一致。种子生成第一代，第一代生成第二代，第二代生成第三代。每轮使用相同工具、选项及编译路径，比较 C 和本机二进制的字节。
+2. `rebuild.ps1` 复制编译器、解释器、自解析工具、十个包和测试输入源码到独立工作目录，不复制宿主程序或预生成 C。编译器运行时禁用工具搜索路径，C 编译和链接由外层脚本执行。以 `selfhost/project/wang.toml` 驱动三代，第一代的 C 还要和直接指定 `selfhost/Compile.wang` 时一致。种子生成第一代，第一代生成第二代，第二代生成第三代。每轮使用相同工具、选项及编译路径，比较 C 和本机二进制的字节。
 3. 第三代重新编译十三个样例，再构建子集解释器和自解析工具。解释器核对 17 个求值样例，自解析工具核对 22 份摘要。重跑 71 个编译负例，另拒绝类型不符、私有方法越权、越界路径和非法 UTF-8。
 4. 独立运行 29 份标准库测试文件：binary 4 项、stopwatch 260 项、cli 771 项、cron 773 项、datetime 519 项、server 772 项、Net 3 项、sync 522 项、task 1 项、fs 274 项、io 74 项、os 12 项和 bytes 9 项，共 3,994 项。另核对通知、通道、布尔传参、字符串别名、网络、文件和进程、只读集合、求值顺序、整数边界与编译器前端的定向回归。Linux 另跑 `tests/hosted-posix.test.wang`。每份测试都用种子和第三代对照生成的 C，再运行第三代产物。计数与宿主比对，不额外加入仓库总数。将临时包副本的 `read_le` 改成固定返回 0，第三代重新编译测试并确认 `field_vectors` 实际失败。
 5. 默认用同名依赖工程验证输出 42，检查 20 个清单、策略和链接错误。若本地有两个独立库，Windows 编译门禁加 `-WithLibraries`，Linux 完整门禁加 `-Libraries 'wang-cache,wang-guava'`。组合程序应输出 `actor_id`，生成代码有集合操作但没有时钟读取。第三代还会检查两个库，逐个编译执行原始测试文件（cache 9 项、guava 6 项）。加 `-WithProtocolLibraries` 检查 mysql 8 项、redis 6 项；Linux 同时选择 `wang-mysql,wang-redis` 时启用。离线协议测试与连接真实服务端的 `tests/live.wang` 分开验收。

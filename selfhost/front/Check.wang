@@ -1,11 +1,11 @@
 // Resolve the parser's postfix expressions into an ordered, typed tree.
 // This pass never invokes either the evaluator or the host compiler.
-import "../lexer.wang" as lex;
-import "../parser.wang" as parser;
-import "graph.wang" as graph;
-import "symbols.wang" as symbols;
-import "ir.wang" as ir;
-import "intrinsics.wang" as intrinsics;
+import "../Lexer.wang" as lex;
+import "../Parser.wang" as parser;
+import "Graph.wang" as graph;
+import "Symbols.wang" as symbols;
+import "Ir.wang" as ir;
+import "Intrinsics.wang" as intrinsics;
 
 class Binding {
     name: string;

@@ -60,7 +60,7 @@ checks the generated runner IDs, order and target uniqueness against the origina
 source, compiles with the native seed and generation 3, compares C
 bytes, then links and executes generation 3 output. These large suites use
 `/Od` or `-O0`; compiler rebuilds and focused fixtures remain optimized.
-The digest fragments in `selfhost/back/codec.wang` must match the C runtime
+The digest fragments in `selfhost/back/Codec.wang` must match the C runtime
 in `crates/wang-aot/src/runtime_types.c`; the gate rejects stale fragments.
 
 The compiler gate needs a VS developer pwsh 7.5+ on Windows. It calls `rebuild.ps1` for three compiler generations, builds the subset interpreter and parser with generation 3, compares real standard-library tests with the host, and mutates isolated compiler and package sources to rule out replay. See [results and limits](../../docs/selfhost-compiler.md). The interpreter and self-parse checks are separate.

@@ -1,4 +1,4 @@
-import "model.wang" as m;
+import "Model.wang" as m;
 import os as system;
 import fs;
 
@@ -29,6 +29,6 @@ fn main() {
     bits.Set(1, "改");
     Io.Println(bits.Join("/"));
     Io.Println(system.args().Join("|"));
-    let path = fs.join("selfhost/gates/fixtures/objects", "model.wang");
+    let path = fs.join("selfhost/gates/fixtures/objects", "Model.wang");
     Io.Println(fs.read_text(path).Contains("pub class Box"));
 }

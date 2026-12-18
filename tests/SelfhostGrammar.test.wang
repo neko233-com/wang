@@ -1,9 +1,9 @@
 // Grammar-extension tests for the selfhost subset interpreter.
-// Interpreter: wang test tests/selfhost_grammar.test.wang -j 1
-// Native:      wang test tests/selfhost_grammar.test.wang -j 1 --native
+// Interpreter: wang test tests/SelfhostGrammar.test.wang -j 1
+// Native:      wang test tests/SelfhostGrammar.test.wang -j 1 --native
 // All sources are in-memory strings so the native runner (temp workdir) is safe.
-import "../selfhost/parser.wang" as parser;
-import "../selfhost/eval.wang" as eval;
+import "../selfhost/Parser.wang" as parser;
+import "../selfhost/Eval.wang" as eval;
 
 fn runSrc(src: string) -> int64 {
     let stmts = parser.parse_program(src);

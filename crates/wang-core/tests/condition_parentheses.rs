@@ -216,14 +216,14 @@ fn shipped_sources_have_no_stranded_bare_conditions() {
     let manifest = match std::env::var_os("WANG_CONDITION_INVENTORY") {
         Some(path) => std::fs::read_to_string(path).unwrap(),
         None => [
-            "benchmarks/projects/m1/main.wang",
+            "benchmarks/projects/m1/Main.wang",
             "crates/wang-cli/templates/extension/lib.wang.in",
             "crates/wang-core/stdlib/BigInt.wang",
             "crates/wang-core/tests/support/checked_arena_aliases.wang.txt",
             "ergonomics/newcomer/gizmo_drag.wang",
             "examples/Async.wang",
             "scripts/json-field.script.wang",
-            "selfhost/back/c.wang",
+            "selfhost/back/C.wang",
             "tests/parenthesized-conditions.test.wang",
             "tools/progress/src/Main.wang",
         ]

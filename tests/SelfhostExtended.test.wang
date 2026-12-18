@@ -1,10 +1,10 @@
 // Extended golden tests for the selfhost subset interpreter.
-// Interpreter: wang test tests/selfhost_extended.test.wang -j 1
-// Native:      wang test tests/selfhost_extended.test.wang -j 1 --native
+// Interpreter: wang test tests/SelfhostExtended.test.wang -j 1
+// Native:      wang test tests/SelfhostExtended.test.wang -j 1 --native
 // All inputs stay in-memory so the native runner (temp workdir) is safe.
-import "../selfhost/parser.wang" as parser;
-import "../selfhost/eval.wang" as eval;
-import "../selfhost/modules.wang" as modules;
+import "../selfhost/Parser.wang" as parser;
+import "../selfhost/Eval.wang" as eval;
+import "../selfhost/Modules.wang" as modules;
 
 fn runSrc(src: string) -> int64 {
     let stmts = parser.parse_program(src);

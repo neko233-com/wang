@@ -11,8 +11,8 @@ bootstrap identity (stage 1 interpreted == stage 2 native AOT == full-Wang
 host, 17/17 goldens) and a stage-3 meta-interpretation identity (case10).
 These interpreter results are separate from the compiler rebuild gate.
 
-Owner lane: `selfhost/**`, `tests/selfhost_gate.test.wang`,
-`tests/selfhost_extended.test.wang`, `docs/selfhost.md`. No `crates/` edits.
+Owner lane: `selfhost/**`, `tests/SelfhostGate.test.wang`,
+`tests/SelfhostExtended.test.wang`, `docs/selfhost.md`. No `crates/` edits.
 
 ## Subset grammar
 
@@ -76,7 +76,7 @@ Wang front end. It loads quoted local imports once, records package aliases
 and rejects cycles. It does not resolve exported symbols. The rules below
 apply only to the subset evaluator, not to this graph builder.
 
-- `wang run selfhost/main.wang -- <a.wang> [<b.wang> ...]` reads every path
+- `wang run selfhost/Main.wang -- <a.wang> [<b.wang> ...]` reads every path
   explicitly and concatenates sources in argument order via
   `modules.merge_sources`. No package root, no dependency graph, no symbol
   resolution, no namespace — one flat program. Duplicate declarations are
@@ -94,15 +94,15 @@ apply only to the subset evaluator, not to this graph builder.
 
 | File | Role |
 |---|---|
-| `selfhost/lexer.wang` | tokens, symbols, `//` comments |
-| `selfhost/parser.wang` | `Node` AST, recursive descent, RPN expressions |
-| `selfhost/eval.wang` | `Flow`, bounded pure eval, explicit env/func Maps |
-| `selfhost/modules.wang` | merge, `use` include expansion, path loading |
-| `selfhost/main.wang` | CLI entry (`Os.Args()` → load → parse → eval → print) |
+| `selfhost/Lexer.wang` | tokens, symbols, `//` comments |
+| `selfhost/Parser.wang` | `Node` AST, recursive descent, RPN expressions |
+| `selfhost/Eval.wang` | `Flow`, bounded pure eval, explicit env/func Maps |
+| `selfhost/Modules.wang` | merge, `use` include expansion, path loading |
+| `selfhost/Main.wang` | CLI entry (`Os.Args()` → load → parse → eval → print) |
 | `selfhost/cases/case1..9` | golden corpus (input / host / expected) |
 | `selfhost/runner.ps1` | selfhost == host == expected comparator |
-| `tests/selfhost_gate.test.wang` | original 4 in-memory tests |
-| `tests/selfhost_extended.test.wang` | 8 in-memory tests for new features |
+| `tests/SelfhostGate.test.wang` | original 4 in-memory tests |
+| `tests/SelfhostExtended.test.wang` | 8 in-memory tests for new features |
 | `selfhost/gates/` | acceptance scripts + read-only survey |
 
 ## Verification (2026-12-11, `target/debug/wang.exe`)
@@ -110,17 +110,17 @@ apply only to the subset evaluator, not to this graph builder.
 ```powershell
 $w = ".\target\debug\wang.exe"
 
-& $w check selfhost\main.wang
+& $w check selfhost\Main.wang
 # ok: 7 module(s), 99 function(s), 7 struct(s)   [exit 0]
 
-& $w test tests\selfhost_gate.test.wang -j 1
+& $w test tests\SelfhostGate.test.wang -j 1
 # result: 4 passed, 0 skipped, 0 failed, 4 total
-& $w test tests\selfhost_gate.test.wang -j 1 --native
+& $w test tests\SelfhostGate.test.wang -j 1 --native
 # native: 4 passed, 0 failed, 0 unsupported, 1 file(s)
 
-& $w test tests\selfhost_extended.test.wang -j 1
+& $w test tests\SelfhostExtended.test.wang -j 1
 # result: 8 passed, 0 skipped, 0 failed, 8 total
-& $w test tests\selfhost_extended.test.wang -j 1 --native
+& $w test tests\SelfhostExtended.test.wang -j 1 --native
 # native: 8 passed, 0 failed, 0 unsupported, 1 file(s)
 
 pwsh -NoProfile -File ".\selfhost\runner.ps1"
@@ -139,11 +139,11 @@ cannot be a golden).
 ### AOT / 0-GC evidence
 
 ```powershell
-& $w build-bin selfhost\main.wang -o $env:TEMP\selfhost-aot `
+& $w build-bin selfhost\Main.wang -o $env:TEMP\selfhost-aot `
     --backend native --no-plugins
-# wang-aot: wrote ...\main.exe (7 module(s), plugins off)
+# wang-aot: wrote ...\Main.exe (7 module(s), plugins off)
 
-& "$env:TEMP\selfhost-aot\main.exe" selfhost\cases\case9_module\input.wang
+& "$env:TEMP\selfhost-aot\Main.exe" selfhost\cases\case9_module\Input.wang
 # 21
 ```
 
@@ -157,13 +157,13 @@ fresh native processes plus one interpreter run agree on six cases. Script:
 
 `selfhost/gates/prune_modules.ps1` → PASS:
 
-- `os_user.wang` (references `os`) builds with `2 module(s)`;
-  `main.wang` with `--prune=os` builds with `1 module(s)`.
-- `os_user.wang --prune=os` fails at build time:
+- `OsUser.wang` (references `os`) builds with `2 module(s)`;
+  `Main.wang` with `--prune=os` builds with `1 module(s)`.
+- `OsUser.wang --prune=os` fails at build time:
   `AOT: module 'os' is pruned ... reachable function 'm1::args' cannot be linked`.
-- `json_user.wang --prune=json` fails:
+- `JsonUser.wang --prune=json` fails:
   `builtin module 'json' is pruned ... reference to 'Json.Parse' cannot be compiled`.
-- `check json_user.wang --profile nojson` → `[E_MODULE_DENIED]` with span.
+- `check JsonUser.wang --profile nojson` → `[E_MODULE_DENIED]` with span.
 - Artifact sizes: keep 126,976 B vs pruned 125,952 B (delta 1,024 B).
 
 Symbol-level artifact proof is **未验证**: the final Cranelift PE exposes no

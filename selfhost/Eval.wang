@@ -8,8 +8,8 @@
 // maps and struct instances are heap objects reached by reference, so
 // push/set mutate the value held by every binding that points at them.
 
-import "lexer.wang" as lex;
-import "parser.wang" as parser;
+import "Lexer.wang" as lex;
+import "Parser.wang" as parser;
 
 pub class Value {
     // 1 = int, 2 = string, 3 = list, 4 = map, 5 = struct instance,

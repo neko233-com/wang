@@ -1,7 +1,7 @@
 # selfhost — Wang-in-Wang compiler and interpreter
 
 Status: **self-rebuilding subset compiler, not the complete Wang CLI.**
-[`compile.wang`](../docs/selfhost-compiler.md) emits typed IR or C11. After the
+[`Compile.wang`](../docs/selfhost-compiler.md) emits typed IR or C11. After the
 initial native seed, three generations rebuild using only the previous
 compiler and a C toolchain. C matches across Windows x64 and Linux x86_64;
 binaries match within each platform. Run
@@ -37,27 +37,27 @@ identity; typed arrays are copied across thread boundaries. The generated
 sync runtime selects primitive families by reachability. Link with
 `-pthread` on POSIX. See the [compiler limits](../docs/selfhost-compiler.md).
 
-The separate interpreter entry `main.wang` has 17 golden cases and a
+The separate interpreter entry `Main.wang` has 17 golden cases and a
 meta-interpretation check (case10). Full contract:
 [`docs/selfhost.md`](../docs/selfhost.md).
 
 ## What it implements
 
-- `lexer.wang` — integers, string literals (subset escapes), identifiers,
+- `Lexer.wang` — integers, string literals (subset escapes), identifiers,
   `+ - * / % ( ) { } = ; , < > <= >= == != ! : . ->`, `//` comments; explicit error
   on unsupported characters.
-- `parser.wang` — `let`/`var` (optional type annotation), `return`, `if`/`else`,
+- `Parser.wang` — `let`/`var` (optional type annotation), `return`, `if`/`else`,
   bounded `while`, typed `fn` params/return, `struct` definitions, `new` literals,
   field access, `list.new()/map.new()` and method calls, strings, comparisons,
   precedence, parentheses → `Node` tree with flat RPN expressions.
-- `eval.wang` — pure `(program, env) -> value` evaluation over a tagged `Value`
+- `Eval.wang` — pure `(program, env) -> value` evaluation over a tagged `Value`
   (int64/string/list/map/struct); only local `Map`/`List`, step budget (100,000
   default), call depth cap 8, no globals, no clock, no randomness. Public
   `eval_program` still returns `int64`; `Flow` adds `val: Value`.
-- `modules.wang` — explicit-path source merge and `use "relative.wang";`
+- `Modules.wang` — explicit-path source merge and `use "relative.wang";`
   text-level includes (depth cap 8). Not Wang's real import semantics.
-- `main.wang` — `os.args()` → load/merge → parse → eval → one result line.
-- `front/graph.wang` — separate AST-based file graph with per-module aliases,
+- `Main.wang` — `os.args()` → load/merge → parse → eval → one result line.
+- `front/Graph.wang` — separate AST-based file graph with per-module aliases,
   cycle checks and dependency-first order. The separate evaluator does not load named packages; the compiler resolves linked and project packages.
   See [graph verification](../docs/selfhost-parse-bootstrap.md#31-自举前端文件图).
 
@@ -75,9 +75,9 @@ From the Wang repository root (`target/debug/wang.exe` required):
 
 ```powershell
 $w = ".\target\debug\wang.exe"
-& $w check selfhost\main.wang
-& $w run selfhost\main.wang -- selfhost\cases\case7_func\input.wang   # 14
-& $w run selfhost\main.wang -- selfhost\cases\case9_module\input.wang # 21
+& $w check selfhost\Main.wang
+& $w run selfhost\Main.wang -- selfhost\cases\case7_func\Input.wang   # 14
+& $w run selfhost\Main.wang -- selfhost\cases\case9_module\Input.wang # 21
 pwsh -NoProfile -File ".\selfhost\runner.ps1"
 ```
 
@@ -92,7 +92,7 @@ pwsh -NoProfile -File ".\selfhost\gates\compile.ps1"
 pwsh -NoProfile -File ".\selfhost\gates\collector_logging.ps1"
 ```
 
-`stage_fixedpoint.ps1` builds native AOT of `main.wang` and asserts, for every
+`stage_fixedpoint.ps1` builds native AOT of `Main.wang` and asserts, for every
 golden case, `stage1 (Rust-hosted) == stage2 (native AOT) == host == expected`,
 then re-runs the meta case for stage-3 identity. `collector_logging.ps1` runs a
 real pinned-clock logging fixture in both backends and byte-compares SHA256,
@@ -100,7 +100,7 @@ plus repeated `gc.wang` runs.
 
 ## Golden corpus
 
-Each `selfhost/cases/<name>/` has `input.wang` (subset), `host.wang`
+Each `selfhost/cases/<name>/` has `Input.wang` (subset), `Host.wang`
 (equivalent full Wang program), `expected.txt`. `runner.ps1` requires
 `selfhost == host == expected` and exit 0 on both sides.
 
@@ -129,12 +129,12 @@ in-memory tests instead (a non-terminating host program cannot be a golden).
 ## Test suites
 
 ```powershell
-& $w test tests\selfhost_gate.test.wang -j 1
-& $w test tests\selfhost_gate.test.wang -j 1 --native
-& $w test tests\selfhost_extended.test.wang -j 1
-& $w test tests\selfhost_extended.test.wang -j 1 --native
-& $w test tests\selfhost_grammar.test.wang -j 1
-& $w test tests\selfhost_grammar.test.wang -j 1 --native
+& $w test tests\SelfhostGate.test.wang -j 1
+& $w test tests\SelfhostGate.test.wang -j 1 --native
+& $w test tests\SelfhostExtended.test.wang -j 1
+& $w test tests\SelfhostExtended.test.wang -j 1 --native
+& $w test tests\SelfhostGrammar.test.wang -j 1
+& $w test tests\SelfhostGrammar.test.wang -j 1 --native
 ```
 
 Result: 4 + 8 + 8 tests PASS in both interpreter and native (2026-12-11).

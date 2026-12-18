@@ -1,5 +1,5 @@
 import os;
-import "kernel.wang" as kernel;
+import "Kernel.wang" as kernel;
 
 // All three modes run in the same image with a one-character argument.
 // No output or clock reads contribute to the arena counters.

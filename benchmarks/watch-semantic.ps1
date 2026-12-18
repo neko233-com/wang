@@ -18,7 +18,7 @@ $wangHome = [IO.Directory]::CreateDirectory((Join-Path $run 'wang-home')).FullNa
 $utf8 = [Text.UTF8Encoding]::new($false)
 $nl = [string][char]10
 $timeoutMs = 15000
-$editPath = Join-Path $root 'mod50.wang'
+$editPath = Join-Path $root 'Mod50.wang'
 $pendingPath = Join-Path $root '.new-module'
 $seedReturn = 'return (a + b) as int64;'
 $stopOffset = 9999
@@ -179,7 +179,7 @@ $leaf = $null
 foreach ($sourceFile in $files) {
     $source = [IO.File]::ReadAllText($sourceFile.FullName).Replace(([string][char]13 + $nl), $nl)
     [void]$seedIdentity.Append("$($sourceFile.Name)$nl$source$nl")
-    if ($sourceFile.Name -ceq 'main.wang') {
+    if ($sourceFile.Name -ceq 'Main.wang') {
         $source = Replace-Once $source 'fn main() {' "hot var visits: int = 0;$nl fn main(args: [string]) {"
         $output = '    Io.Println("total={total} modules=50");'
         $keepAlive = @(
@@ -190,7 +190,7 @@ foreach ($sourceFile in $files) {
     } else {
         $source += $nl + $padding.ToString()
     }
-    if ($sourceFile.Name -ceq 'mod50.wang') {
+    if ($sourceFile.Name -ceq 'Mod50.wang') {
         $leaf = $source
         $source = Replace-Once $source $seedReturn 'return (a + b + 1000) as int64;'
     }
@@ -200,7 +200,7 @@ foreach ($sourceFile in $files) {
     [IO.File]::WriteAllText((Join-Path $root $sourceFile.Name), $source, $utf8)
 }
 if ($null -eq $leaf) { throw 'The m50 edit target is missing.' }
-$manifest = @('[package]', 'name = "wang-watch-semantic-bench"', 'entry = "main.wang"', '') -join $nl
+$manifest = @('[package]', 'name = "wang-watch-semantic-bench"', 'entry = "Main.wang"', '') -join $nl
 [IO.File]::WriteAllText((Join-Path $root 'wang.toml'), $manifest, $utf8)
 [IO.File]::WriteAllText((Join-Path $root 'wang.lock'), "version = 1$nl", $utf8)
 [void]$fixtureIdentity.Append("wang.toml$nl$manifest$nl")
@@ -276,7 +276,7 @@ $receipt = [ordered]@{
         project_sha256 = Digest $fixtureIdentity.ToString()
         source_files = 51; source_lines = $lineCount; source_bytes = $byteCount
         checked_padding_functions_per_leaf = 8; assignments_per_padding_function = 12
-        edited_source_file = 'mod50.wang'
+        edited_source_file = 'Mod50.wang'
     }
     measurement = [ordered]@{
         clocks = [ordered]@{

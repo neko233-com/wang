@@ -1,4 +1,4 @@
-import "../selfhost/front/manifest.wang" as manifest;
+import "../selfhost/front/Manifest.wang" as manifest;
 
 @Test
 fn offline_manifest_paths() {

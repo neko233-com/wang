@@ -1,5 +1,5 @@
 # Dot-sourced by compile.ps1. Inputs are identical on the host and in Kiri.
-$domainErrors = 'selfhost/gates/fixtures/domain_errors/main.wang'
+$domainErrors = 'selfhost/gates/fixtures/domain_errors/Main.wang'
 $domainCases = [ordered]@{
     decimal='invalid int32'; badaddr='invalid socket port'; stale='unknown network handle 1'
     wrong='handle 1 is not a TCP stream'; listener='handle 1 does not support timeouts'
@@ -32,7 +32,7 @@ function Test-DomainErrors([string]$Program, [switch]$Isolated) {
 
 # Embedding is required for standalone rebuilds. Fail if the two copies drift.
 $native = [IO.File]::ReadAllText("$root/crates/wang-aot/src/runtime_types.c").Replace("`r","")
-$embedded = [IO.File]::ReadAllText("$root/selfhost/back/codec.wang").Replace("`r","")
+$embedded = [IO.File]::ReadAllText("$root/selfhost/back/Codec.wang").Replace("`r","")
 foreach ($part in @(
     @{start='static uint32_t t_rotr('; end='static void t_sha1_compress('}
     @{start='static void t_sha1_compress('; end='static void t_hmac_sha256('}

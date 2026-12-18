@@ -12,6 +12,7 @@ $root = Split-Path $PSScriptRoot
 $fixture = "$root/benchmarks/wang/particle_frame"
 $work = [IO.Directory]::CreateDirectory("$root/build/particle-frame/$([guid]::NewGuid().ToString('N'))").FullName
 $cli = (Get-Item -LiteralPath $Wang).FullName
+$fixtureLeaf = @{ clock = 'Clock.wang'; allocation = 'Allocation.wang'; timing = 'Timing.wang' }
 
 function Invoke-Hidden([string]$Exe, [string[]]$Arguments, [string]$Name,
                        [switch]$Arena, [switch]$Hosted) {
@@ -49,8 +50,11 @@ function Invoke-Hidden([string]$Exe, [string[]]$Arguments, [string]$Name,
 function Require-Success($Run, [switch]$Quiet, [switch]$Arena, [string]$Archive) {
     $stderrOk = !$Run.Stderr -or $Arena
     if ($Archive) {
-        $name = [regex]::Escape($Archive)
-        $stderrOk = $Run.Stderr -cmatch "\A\[wanglib\] installed $name v[^\r\n ]+ \(\d+ module\(s\), entry $name\.wang\)\r?\n\z"
+        $sourceLeaf = $fixtureLeaf[$Archive]
+        if (!$sourceLeaf) { throw 'Unknown archive fixture role' }
+        $name = [regex]::Escape([IO.Path]::GetFileNameWithoutExtension($sourceLeaf))
+        $entry = [regex]::Escape($sourceLeaf)
+        $stderrOk = $Run.Stderr -cmatch "\A\[wanglib\] installed $name v[^\r\n ]+ \(\d+ module\(s\), entry $entry\)\r?\n\z"
     }
     if ($Run.ExitCode -or !$stderrOk -or ($Quiet -and (Get-Item -LiteralPath $Run.Stdout).Length)) {
         throw "Unexpected result $($Run.ExitCode) ($($Run.Stdout)): $($Run.Stderr)"
@@ -59,7 +63,7 @@ function Require-Success($Run, [switch]$Quiet, [switch]$Arena, [string]$Archive)
 
 function Build-DefaultPe([string]$Name, [bool]$UsesClock) {
     $dir = "$work/$Name"
-    $result = Invoke-Hidden $cli @('build', "$fixture/$Name.wang", '--no-plugins', '-o', $dir) "$Name-build"
+    $result = Invoke-Hidden $cli @('build', "$fixture/$($fixtureLeaf[$Name])", '--no-plugins', '-o', $dir) "$Name-build"
     Require-Success $result
     $pack = Get-Content -LiteralPath "$dir/wang.pack.json" -Raw | ConvertFrom-Json
     $image = $pack.retention.image
@@ -82,7 +86,7 @@ function Build-DefaultPe([string]$Name, [bool]$UsesClock) {
 
 function Build-Archive([string]$Name) {
     $archive = "$work/$Name.wanglib"
-    $result = Invoke-Hidden $cli @('build-lib', "$fixture/$Name.wang", '-o', $archive) "$Name-archive-build"
+    $result = Invoke-Hidden $cli @('build-lib', "$fixture/$($fixtureLeaf[$Name])", '-o', $archive) "$Name-archive-build"
     Require-Success $result
     return $archive
 }
@@ -99,13 +103,13 @@ function Arena-Counts($run) {
 }
 
 $clock = Build-DefaultPe 'clock' $true
-Require-Success (Invoke-Hidden $cli @('run', "$fixture/clock.wang") 'clock-source') -Quiet
+Require-Success (Invoke-Hidden $cli @('run', "$fixture/Clock.wang") 'clock-source') -Quiet
 $clockArchive = Build-Archive 'clock'
 Require-Success (Invoke-Hidden $cli @('run', $clockArchive) 'clock-archive') -Quiet -Archive 'clock'
 $clockStats = Arena-Counts (Invoke-Hidden $clock @() 'clock-native' -Arena)
 if ($clockStats.alloc_n -or $clockStats.free_n) { throw 'Clock-only native run touched the Wang arena' }
 
-$hosted = Invoke-Hidden $cli @('build', "$fixture/clock.wang", '--no-plugins', '-o', "$work/hosted") 'clock-hosted' -Hosted
+$hosted = Invoke-Hidden $cli @('build', "$fixture/Clock.wang", '--no-plugins', '-o', "$work/hosted") 'clock-hosted' -Hosted
 if ($hosted.ExitCode -ne 1 -or $hosted.Stderr -cnotmatch 'Time\.NowUs requires the default Windows x64 MSVC native backend' -or
     (Test-Path -LiteralPath "$work/hosted/wang.pack.json")) {
     throw 'Expected explicit checked refusal for the unsupported hosted override'
@@ -120,7 +124,7 @@ if ($denied.ExitCode -ne 1 -or $diagnostics.ok -or 'E_EFFECT_UNPROVEN' -cnotin $
 }
 
 $alloc = Build-DefaultPe 'allocation' $false
-Require-Success (Invoke-Hidden $cli @('run', "$fixture/allocation.wang", '--', '1') 'allocation-source') -Quiet
+Require-Success (Invoke-Hidden $cli @('run', "$fixture/Allocation.wang", '--', '1') 'allocation-source') -Quiet
 $allocArchive = Build-Archive 'allocation'
 Require-Success (Invoke-Hidden $cli @('run', $allocArchive, '--', '1') 'allocation-archive') -Quiet -Archive 'allocation'
 $setup = Arena-Counts (Invoke-Hidden $alloc @('0') 'allocation-native-setup' -Arena)
@@ -161,7 +165,7 @@ if ($Measure) {
     $timing = Build-DefaultPe 'timing' $true
     $timingArchive = Build-Archive 'timing'
     $report = [ordered]@{
-        source_vm = Read-Timing (Invoke-Hidden $cli @('run', "$fixture/timing.wang") 'timing-source')
+        source_vm = Read-Timing (Invoke-Hidden $cli @('run', "$fixture/Timing.wang") 'timing-source')
         archive_vm = Read-Timing (Invoke-Hidden $cli @('run', $timingArchive) 'timing-archive') -Archive 'timing'
         default_pe = Read-Timing (Invoke-Hidden $timing @() 'timing-native')
     }

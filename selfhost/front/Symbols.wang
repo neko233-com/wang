@@ -1,8 +1,8 @@
 // Declaration pass. Each file owns a namespace. Function numbers use DFS
 // postorder and source order, never absolute paths or map iteration order.
 import os;
-import "graph.wang" as graph;
-import "../parser.wang" as parser;
+import "Graph.wang" as graph;
+import "../Parser.wang" as parser;
 
 pub class Symbol {
     owner: graph.SourceUnit;

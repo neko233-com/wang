@@ -1,5 +1,6 @@
 [package]
 name = "scoped-app"
+entry = "src/Main.wang"
 description = "offline #1, punctuation = [ok]"
 authors = [
   "Wang", # a trailing comma is valid

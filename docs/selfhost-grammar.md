@@ -1,7 +1,7 @@
 # selfhost 语法子集扩展（Wang-in-Wang）
 
 > **历史研究原型，不是正式工具链。** 本页描述的是可选的 Wang 子集解释器。
-> 它和[独立的子集编译器](selfhost-compiler.md)共用 [Wang 解析器](../selfhost/parser.wang)，
+> 它和[独立的子集编译器](selfhost-compiler.md)共用 [Wang 解析器](../selfhost/Parser.wang)，
 > 不代替[正式的 Rust 编译器](implementation-policy.md)，也不要求编译器自举。
 
 输入给该解析器的文本也要把 `if`、`else if`、`while` 的**完整条件**放在圆括号内。
@@ -85,7 +85,7 @@
 - **无泛型**：`<...>` 只被词法跳过，不实例化、不检查。
 - **仅简单变量可赋值**：`var` 支持 `= += -= *= /= %=`，不支持字段赋值。`let` 和函数参数不可写。分支透传 `break`/`continue`，由最近一层循环消费，不能跨函数。
 - **无字符串关系比较、无数组索引语法 `xs[i]`**：用 `xs.get(i)`。
-- **无 AOT 自举**：`build-bin selfhost/main.wang` 只是把解释器编译成 exe，
+- **无 AOT 自举**：`build-bin selfhost/Main.wang` 只是把解释器编译成 exe，
   不是把编译器自身编译成 exe。独立编译器的三代重建和由第三代构建本解释器的证据见 [编译器门禁](selfhost-compiler.md)。
 - **无类型检查、无 span 诊断、无 `.wanglib` / Wasm / 热重载**。
 
@@ -107,26 +107,26 @@
 
 ```powershell
 $w = ".\target\debug\wang.exe"
-& $w check selfhost\main.wang
+& $w check selfhost\Main.wang
 # ok: 7 module(s), 121 function(s), 8 struct(s)
 
-& $w test tests\selfhost_gate.test.wang -j 1
-& $w test tests\selfhost_gate.test.wang -j 1 --native
+& $w test tests\SelfhostGate.test.wang -j 1
+& $w test tests\SelfhostGate.test.wang -j 1 --native
 # 4 passed / native: 4 passed
 
-& $w test tests\selfhost_extended.test.wang -j 1
-& $w test tests\selfhost_extended.test.wang -j 1 --native
+& $w test tests\SelfhostExtended.test.wang -j 1
+& $w test tests\SelfhostExtended.test.wang -j 1 --native
 # 10 passed / native: 10 passed
 
-& $w test tests\selfhost_grammar.test.wang -j 1
-& $w test tests\selfhost_grammar.test.wang -j 1 --native
+& $w test tests\SelfhostGrammar.test.wang -j 1
+& $w test tests\SelfhostGrammar.test.wang -j 1 --native
 # 8 passed / native: 8 passed
 
 pwsh -NoProfile -File .\selfhost\runner.ps1
 # result: 17 passed, 0 failed, 17 total
 
-& $w build-bin selfhost\main.wang --backend native --no-plugins -o <temp>
-# wrote <temp>\main.exe (7 module(s), plugins off)
+& $w build-bin selfhost\Main.wang --backend native --no-plugins -o <temp>
+# wrote <temp>\Main.exe (7 module(s), plugins off)
 ```
 
 native exe 对全部 16 个 case 的输出与解释器逐字节一致：`native-parity: 16 passed`。
