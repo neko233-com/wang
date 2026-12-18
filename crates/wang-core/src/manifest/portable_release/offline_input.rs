@@ -41,9 +41,9 @@ fn refused() -> io::Error {
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct Id { volume: u32, file: u64 }
 
-struct Held { file: File, path: PathBuf, id: Id, directory: bool }
+struct Held { file: File, path: PathBuf, id: Id, directory: bool, max_path_units: usize }
 
-fn checked_identity(file: &File, path: &Path, directory: bool) -> io::Result<Id> {
+fn checked_identity(file: &File, path: &Path, directory: bool, max_path_units: usize) -> io::Result<Id> {
     let mut stat = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: borrowed live handle and correctly sized writable output.
     if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK
@@ -56,7 +56,9 @@ fn checked_identity(file: &File, path: &Path, directory: bool) -> io::Result<Id>
     }
     let id = (u64::from(stat.nFileIndexHigh) << 32) | u64::from(stat.nFileIndexLow);
     if id == 0 { return Err(refused()); }
-    let mut name = [0u16; MAX_PATH_UNITS + 1];
+    let units = path.as_os_str().encode_wide().take(max_path_units + 1).count();
+    if units > max_path_units { return Err(refused()); }
+    let mut name = vec![0u16; units + 1];
     // SAFETY: borrowed live handle and bounded writable UTF-16 buffer.
     // Zero requests the complete normalized DOS-volume name.
     let n = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(),
@@ -69,16 +71,23 @@ fn checked_identity(file: &File, path: &Path, directory: bool) -> io::Result<Id>
 
 impl Held {
     fn open(path: PathBuf, directory: bool) -> io::Result<Self> {
+        Self::open_at(path, directory, MAX_PATH_UNITS)
+    }
+
+    fn open_at(path: PathBuf, directory: bool, max_path_units: usize) -> io::Result<Self> {
+        if path.as_os_str().encode_wide().take(max_path_units + 1).count() > max_path_units {
+            return Err(refused());
+        }
         let flags = FILE_FLAG_OPEN_REPARSE_POINT | OPEN_NO_RECALL
             | if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 };
         let file = File::options().read(true).share_mode(FILE_SHARE_READ)
             .custom_flags(flags).open(&path)?;
-        let id = checked_identity(&file, &path, directory)?;
-        Ok(Self { file, path, id, directory })
+        let id = checked_identity(&file, &path, directory, max_path_units)?;
+        Ok(Self { file, path, id, directory, max_path_units })
     }
 
     fn check(&self) -> io::Result<()> {
-        if checked_identity(&self.file, &self.path, self.directory)? != self.id {
+        if checked_identity(&self.file, &self.path, self.directory, self.max_path_units)? != self.id {
             return Err(refused());
         }
         Ok(())
@@ -462,14 +471,85 @@ fn with_navigation_held_package<T>(
     Ok(result)
 }
 
+/// A capability to read only already-authorized affected-check sources below
+/// the live workspace marker's directory. No cache or ordinary path fallback.
+pub(crate) struct AffectedWorkspaceRoot<'a>(&'a Held);
+
+impl AffectedWorkspaceRoot<'_> {
+    pub(crate) fn path(&self) -> &Path { &self.0.path }
+
+    pub(crate) fn read_source(
+        &self, members: &crate::project::local_plan::ExplicitMembers,
+        owner: &Path, path: &Path, cap: usize,
+    ) -> io::Result<String> {
+        if self.path() != members.root.path() || cap > 1024 * 1024 {
+            return Err(refused());
+        }
+        members.validate_source(owner, path, path).map_err(io::Error::other)?;
+        self.with_source_file(owner, path, |source| {
+            let raw = read_navigation_file(source, cap as u64)?;
+            // The descriptor's owner is frozen; the leaf identity is fresh.
+            members.validate_source(owner, path, path).map_err(io::Error::other)?;
+            String::from_utf8(raw).map_err(|_| refused())
+        })
+    }
+
+    /// Confirm the already selected declaration owner and exact file name,
+    /// without a path canonicalize or reading any source payload.
+    pub(crate) fn prove_source_file(&self, owner: &Path, path: &Path) -> io::Result<()> {
+        self.with_source_file(owner, path, |_| Ok(()))
+    }
+
+    fn with_source_file<T>(
+        &self, owner: &Path, path: &Path, inspect: impl FnOnce(&mut Held) -> io::Result<T>,
+    ) -> io::Result<T> {
+        // Retain the explicit plan's 2048-byte relative path and 64-component
+        // bounds rather than applying the archive leaf grammar or path cap.
+        const MAX_SOURCE_PATH_UNITS: usize = MAX_PATH_UNITS + 1 + 2048;
+        const MAX_SOURCE_DEPTH: usize = 64;
+        if path.extension().and_then(|ext| ext.to_str()) != Some("wang") {
+            return Err(refused());
+        }
+        let relative = path.strip_prefix(self.path()).map_err(|_| refused())?;
+        let parts = relative.components().take(MAX_SOURCE_DEPTH + 1).collect::<Vec<_>>();
+        if parts.is_empty() || parts.len() > MAX_SOURCE_DEPTH { return Err(refused()); }
+
+        self.0.check()?;
+        let mut at = self.path().to_owned();
+        let mut directories = Vec::with_capacity(parts.len() - 1);
+        let mut parts = parts.into_iter();
+        let leaf = parts.next_back().ok_or_else(refused)?;
+        for part in parts {
+            let Component::Normal(name) = part else { return Err(refused()); };
+            at.push(name);
+            let dir = Held::open_at(at.clone(), true, MAX_SOURCE_PATH_UNITS)?;
+            if dir.id.volume != self.0.id.volume { return Err(refused()); }
+            directories.push(dir);
+        }
+        if owner != self.path() && !directories.iter().any(|dir| dir.path == owner) {
+            return Err(refused());
+        }
+        let Component::Normal(name) = leaf else { return Err(refused()); };
+        at.push(name);
+        if at != path { return Err(refused()); }
+        let mut source = Held::open_at(at, false, MAX_SOURCE_PATH_UNITS)?;
+        if source.id.volume != self.0.id.volume { return Err(refused()); }
+        let result = inspect(&mut source)?;
+        source.check()?;
+        for directory in &directories { directory.check()?; }
+        self.0.check()?;
+        Ok(result)
+    }
+}
+
 /// Held fixed-local-drive workspace marker for the opt-in affected check.
 pub(crate) fn with_affected_workspace_root<T>(
-    request: &Path, inspect: impl FnOnce(&Path, &[u8]) -> T,
+    request: &Path, inspect: impl FnOnce(AffectedWorkspaceRoot<'_>, &[u8]) -> T,
 ) -> io::Result<T> {
     let path = fixed_local_config_request(request, "\\wang.project.toml")?;
     let mut marker = HeldBundleFile::open_bounded(&path, 1, NAVIGATION_CONFIG_BYTES)?;
     let raw = read_navigation_file(&mut marker.held, NAVIGATION_CONFIG_BYTES)?;
-    let result = inspect(&marker.parent()?.path, &raw);
+    let result = inspect(AffectedWorkspaceRoot(marker.parent()?), &raw);
     marker.check()?;
     Ok(result)
 }

@@ -140,6 +140,71 @@ fn only_error(capture: &Capture) -> serde_json::Value {
 }
 
 #[test]
+fn stock_affected_check_reads_the_fresh_ordinary_selected_source() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const GOOD: &str = "pub fn Value() -> int32 { return 7; }\n";
+    const REPLACEMENT: &str = "pub fn Value() -> bool { return true; }\n";
+    const RESTORED: &str = "pub fn Value() -> int32 { return 9; }\n";
+    const INPUTS: &[(&str, &str)] = &[
+        ("wang.project.toml", "[workspace]\nrecursive=false\nmembers=['server','shared']\n"),
+        ("server/wang.toml", concat!(
+            "[package]\nname='server'\nentry='src/main.wang'\n",
+            "[dependencies]\nshared={local_package={path='../shared', require='^1.0.0'}}\n",
+            "[modules]\nallow=['shared']\n",
+        )),
+        ("server/src/main.wang", "import shared; fn main() -> int32 { return shared.Value(); }\n"),
+        ("shared/wang.toml", "[package]\nname='shared'\nversion='1.0.0'\nentry='src/Value Source.wang'\n"),
+        ("shared/src/Value Source.wang", GOOD),
+        ("shared/src/Value Pending.wang", REPLACEMENT),
+        ("shared/src/Value Ready.wang", RESTORED),
+    ];
+    let scratch = Scratch::from_files(INPUTS);
+    let check_named = |changed: &str, want| {
+        let capture = scratch.cli(".", &format!("check . --affected --changed \"{changed}\""), want);
+        assert!(capture.stderr.is_empty(), "{:?}", capture.stderr);
+        let row: serde_json::Value = serde_json::from_slice(&capture.stdout).unwrap();
+        assert_eq!(row["format"], "wang-workspace-affected-check/1");
+        assert_eq!(row["ok"], want == 0);
+        assert_eq!(row["may_skip_unlisted"], false);
+        assert_eq!(row["production_full_gate"], false);
+        row
+    };
+
+    assert_eq!(check_named("shared/src/Value Source.wang", 0)["checked"],
+        serde_json::json!(["shared", "server"]));
+    let check = |want| check_named("server/src/main.wang", want);
+    let leaf = scratch.path("shared/src/Value Source.wang");
+    // Replace the directory entry rather than rewriting the incumbent file.
+    fs::rename(scratch.path("shared/src/Value Pending.wang"), &leaf).unwrap();
+    let checked_new_bytes = check(1);
+    assert_eq!(checked_new_bytes["failed"], "server");
+    assert!(checked_new_bytes["diagnostics"]["items"].as_array().unwrap().iter().any(|item|
+        item["location"]["file"] == "server/src/main.wang" &&
+        item["code"] != "E_WORKSPACE_AFFECTED_SOURCE"), "{checked_new_bytes}");
+    assert_eq!(fs::read(&leaf).unwrap(), REPLACEMENT.as_bytes());
+    fs::rename(scratch.path("shared/src/Value Ready.wang"), &leaf).unwrap();
+    assert_eq!(check(0)["checked"], serde_json::json!(["server"]));
+
+    // Keep a harmless write-capable handle open on that exact fixture file.
+    // It allows conventional readers; the affected checker must not borrow
+    // bytes while a writer can still mutate them. This is the reached import,
+    // not the named changed file, so the check exercises compiler ingress.
+    const SHARE_READ_WRITE_DELETE: u32 = 7;
+    let writer = fs::OpenOptions::new().write(true)
+        .share_mode(SHARE_READ_WRITE_DELETE).open(&leaf).unwrap();
+    assert_eq!(fs::read(&leaf).unwrap(), RESTORED.as_bytes());
+    let refused = check(1);
+    drop(writer);
+    assert_eq!(refused["checked"], serde_json::json!([]));
+    assert_eq!(refused["failed"], "server");
+    assert_eq!(refused["diagnostics"]["items"][0]["code"], "E_WORKSPACE_AFFECTED_SOURCE");
+    assert_eq!(fs::read(&leaf).unwrap(), RESTORED.as_bytes());
+    assert!(fs::read_dir(scratch.path("home")).unwrap().next().is_none());
+    assert!(!scratch.path("server/wang.lock").exists());
+    assert!(!scratch.path("shared/wang.lock").exists());
+}
+
+#[test]
 fn stock_affected_check_checks_one_declared_consumer_and_keeps_skip_authority_false() {
     const MARKER: &str = "[workspace]\nrecursive=false\nmembers=['asset-tool','server','shared']\n";
     const PROVIDER: &str = "pub fn Value() -> int32 { return 7; }\n";

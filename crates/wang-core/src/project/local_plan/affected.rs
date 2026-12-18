@@ -46,11 +46,14 @@ pub(super) fn changed_paths(changed: &[PathBuf]) -> Result<BTreeSet<&str>, Issue
 pub fn affected(path: &Path, profile: Option<&str>, changed: &[PathBuf]) -> Result<Affected, Issue> {
     let exact = changed_paths(changed)?;
     let (root, plan, has_hooks) = plan_inner(path, profile).map_err(redact_issue)?;
-    affected_observed(&root, &plan, has_hooks, exact)
+    affected_observed(&root, &plan, has_hooks, exact, None)
 }
+
+type SourceFileProof<'a> = dyn Fn(&Path, &Path) -> std::io::Result<()> + 'a;
 
 pub(super) fn affected_observed(
     root: &super::LocalWorkspaceRoot, plan: &Plan, has_hooks: bool, exact: BTreeSet<&str>,
+    held_source: Option<&SourceFileProof<'_>>,
 ) -> Result<Affected, Issue> {
     let mut members = BTreeMap::<PathBuf, &str>::new();
     let mut folded_members = BTreeSet::new();
@@ -73,7 +76,13 @@ pub(super) fn affected_observed(
         if !ordinary_metadata(&file).map_err(|_| bad_input())?.is_some_and(|entry| entry.is_file()) {
             return Err(bad_input());
         }
-        let actual = file.canonicalize().map_err(|_| bad_input())?;
+        let source_proof = held_source.filter(|_| file.extension().and_then(|ext| ext.to_str()) == Some("wang"));
+        // Only the held affected check may defer this exact spelling proof;
+        // its observed owner is determined before opening the source handle.
+        // Config changes and the advisory planner keep their existing path.
+        let actual = if source_proof.is_some() { file } else {
+            file.canonicalize().map_err(|_| bad_input())?
+        };
         if relative_id(root, &actual).as_deref() != Some(relative) { return Err(bad_input()); }
 
         if relative == "wang.project.toml" {
@@ -98,6 +107,7 @@ pub(super) fn affected_observed(
             if actual.parent() != Some(owner.as_path()) { return Err(bad_owner()); }
             full_reasons.insert("member-configuration-changed");
         } else if actual.extension().and_then(|ext| ext.to_str()) == Some("wang") {
+            if let Some(prove) = source_proof { prove(owner, &actual).map_err(|_| bad_input())?; }
             seeds.insert(*label);
         } else {
             return Err(Issue::new("E_WORKSPACE_AFFECTED_KIND", "unknown change kind; request a full workspace check instead"));

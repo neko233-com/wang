@@ -8,10 +8,10 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use super::{check_admitted_workspace_entry, load_admitted_workspace_entry, workspace_check_error};
+use super::{check_admitted_workspace_entry, workspace_check_error};
 use crate::{
-    loader::{read_refactor_text, LoadedProject, REFACTOR_SOURCE_BYTES},
-    manifest::portable_release::offline_input::with_affected_workspace_root,
+    loader::{load_affected_workspace_member, LoadedProject, REFACTOR_SOURCE_BYTES},
+    manifest::portable_release::offline_input::{with_affected_workspace_root, AffectedWorkspaceRoot},
     project::local_plan::{Affected, ExplicitMembers},
     source::Diagnostic,
 };
@@ -22,6 +22,7 @@ const MAX_ROWS: usize = 4096;
 const STALE: &str = "E_WORKSPACE_CHECK_STALE: a selected source or observed workspace input changed";
 const LIMIT: &str = "E_WORKSPACE_AFFECTED_LIMIT: the selected checked source witness exceeds its budget";
 const UNCONSUMED: &str = "E_WORKSPACE_AFFECTED_UNCONSUMED: a reported change is not in the selected checked entry readset";
+const SOURCE: &str = "E_WORKSPACE_AFFECTED_SOURCE: expected a bounded ordinary selected source under its exact workspace owner";
 
 pub struct AffectedMemberFailure {
     pub member: String,
@@ -72,15 +73,17 @@ impl Readset {
         Ok(())
     }
 
-    fn seed_changes(&mut self, members: &ExplicitMembers, impact: &Affected) -> Result<(), &'static str> {
+    fn seed_changes(&mut self, custody: &AffectedWorkspaceRoot<'_>,
+        members: &ExplicitMembers, impact: &Affected,
+    ) -> Result<(), &'static str> {
         for changed in impact.changed.iter().filter(|path| path.ends_with(".wang")) {
             // Already classified and resolved as an exact changed relative
             // file against this same observed declared workspace graph.
             let path = members.root.path().join(changed);
             let owner = path.ancestors().skip(1).find(|parent| members.manifests.contains_key(*parent))
                 .ok_or(STALE)?;
-            members.validate_source(owner, &path, &path)?;
-            let raw = read_refactor_text(&path, REFACTOR_SOURCE_BYTES).map_err(|_| STALE)?;
+            let raw = custody.read_source(members, owner, &path, REFACTOR_SOURCE_BYTES)
+                .map_err(|_| SOURCE)?;
             self.note(owner, &path, raw.as_bytes(), false)?;
         }
         Ok(())
@@ -97,17 +100,15 @@ impl Readset {
         Ok(())
     }
 
-    fn recheck(&self, members: &ExplicitMembers, require_consumed: bool) -> Result<(), &'static str> {
+    fn recheck(&self, custody: &AffectedWorkspaceRoot<'_>,
+        members: &ExplicitMembers, require_consumed: bool,
+    ) -> Result<(), &'static str> {
         for (path, seen) in &self.paths {
             if require_consumed && !seen.consumed { return Err(UNCONSUMED); }
-            members.validate_source(&seen.owner, path, path)?;
-            // The loader records the exact canonical PathBuf. Re-observe its
-            // physical spelling, rather than accepting a case-only move with
-            // matching bytes on a case-insensitive filesystem.
-            if path.canonicalize().ok().as_deref() != Some(path.as_path()) {
-                return Err(STALE);
-            }
-            let raw = read_refactor_text(path, seen.length).map_err(|_| STALE)?;
+            // Same hold and byte bounds as admission, but acquire fresh
+            // identities; readset authority is the checked owner/path/bytes.
+            let raw = custody.read_source(members, &seen.owner, path, seen.length)
+                .map_err(|_| STALE)?;
             let now: [u8; 32] = Sha256::digest(raw.as_bytes()).into();
             if raw.len() != seen.length || now != seen.digest { return Err(STALE); }
         }
@@ -116,15 +117,16 @@ impl Readset {
 }
 
 fn check_held(
-    path: &Path, marker: &[u8], changed: &[PathBuf],
+    custody: AffectedWorkspaceRoot<'_>, marker: &[u8], changed: &[PathBuf],
 ) -> Result<WorkspaceAffectedCheck, Vec<Diagnostic>> {
-    let (mut members, impact, unselected) = ExplicitMembers::open_affected(path, changed)
+    let path = custody.path();
+    let (mut members, impact, unselected) = ExplicitMembers::open_affected(path, changed, &custody)
         .map_err(|message| workspace_check_error(&message))?;
     if members.root.path() != path || !members.observed_workspace_marker_is(marker) {
         return Err(workspace_check_error(STALE));
     }
     let mut readset = Readset::default();
-    readset.seed_changes(&members, &impact).map_err(workspace_check_error)?;
+    readset.seed_changes(&custody, &members, &impact).map_err(workspace_check_error)?;
     let selected = impact.ready_batches.iter().flatten().cloned().collect::<Vec<_>>();
     let mut checked = Vec::new();
     let mut failure = None;
@@ -132,7 +134,12 @@ fn check_held(
         // Reselect against exactly the same stored roots, manifests, aliases
         // and edges; in particular there is no per-member plan reconstruction.
         members.select_member(label).map_err(|message| workspace_check_error(&message))?;
-        let (project, loaded) = match load_admitted_workspace_entry(&members, None) {
+        let (project, loaded) = match members.entry_project().map_err(workspace_check_error)
+            .and_then(|project| {
+                let loaded = load_affected_workspace_member(&project, &members, &custody)?;
+                Ok((project, loaded))
+            })
+        {
             Ok(pair) => pair,
             Err(diagnostics) => {
                 failure = Some(AffectedMemberFailure { member: label.clone(), diagnostics });
@@ -148,7 +155,7 @@ fn check_held(
             }
         }
     }
-    readset.recheck(&members, failure.is_none()).map_err(workspace_check_error)?;
+    readset.recheck(&custody, &members, failure.is_none()).map_err(workspace_check_error)?;
     members.require_current_config().map_err(|message| workspace_check_error(&message))?;
     let not_attempted = selected.into_iter().skip(checked.len() + (failure.is_some() as usize)).collect();
     Ok(WorkspaceAffectedCheck { root: path.to_owned(), impact, checked, unselected, not_attempted, failure })

@@ -51,13 +51,17 @@ impl ExplicitMembers {
     }
 
     #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
-    pub(crate) fn open_affected(path: &Path, changed: &[PathBuf])
-        -> Result<(Self, Affected, Vec<String>), String>
+    pub(crate) fn open_affected(
+        path: &Path, changed: &[PathBuf],
+        custody: &crate::manifest::portable_release::offline_input::AffectedWorkspaceRoot<'_>,
+    ) -> Result<(Self, Affected, Vec<String>), String>
     {
         let issue = |error: Issue| format!("{}: {}", error.code, error.message);
         let exact = changed_paths(changed).map_err(issue)?;
         let (members, (impact, unselected)) = Self::open_observed(path, None, true, |root, plan| {
-            let impact = affected_observed(root, plan, false, exact).map_err(issue)?;
+            if custody.path() != root.path() { return Err(CHECK_OWNER.into()); }
+            let confirm = |owner: &Path, file: &Path| custody.prove_source_file(owner, file);
+            let impact = affected_observed(root, plan, false, exact, Some(&confirm)).map_err(issue)?;
             if impact.changed.iter().any(|path| path.rsplit('/').next()
                 .is_some_and(|leaf| matches!(leaf, "wang.lock" | "wang.tasks.toml")))
             {

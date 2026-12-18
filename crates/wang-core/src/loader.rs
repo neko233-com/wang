@@ -145,6 +145,18 @@ pub(crate) fn load_explicit_workspace_member(
         None, Some(&members.root), Some(members), None)
 }
 
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn load_affected_workspace_member(
+    project: &Project,
+    members: &crate::project::local_plan::ExplicitMembers,
+    custody: &crate::manifest::portable_release::offline_input::AffectedWorkspaceRoot<'_>,
+) -> Result<LoadedProject, Vec<Diagnostic>> {
+    let read = |owner: &Path, file: &Path, cap|
+        custody.read_source(members, owner, file, cap);
+    load_mode_with_workspace_reader(project, None, None, None, LoadMode::LocalOnly,
+        None, Some(&members.root), Some(members), None, Some(&read))
+}
+
 /// This lane cannot resolve package dependencies. Bounds apply at each
 /// actual plain-file read, not after allocating arbitrary input.
 pub(crate) fn load_refactor_snapshot(
@@ -241,6 +253,24 @@ fn load_mode_with_workspace(
     explicit_members: Option<&crate::project::local_plan::ExplicitMembers>,
     offline_leaf: Option<&OfflineLeafInput>,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
+    load_mode_with_workspace_reader(project, profile, script, cache, mode, failed_watch,
+        workspace, explicit_members, offline_leaf, None)
+}
+
+type AffectedSourceRead<'a> = dyn Fn(&Path, &Path, usize) -> std::io::Result<String> + 'a;
+
+fn load_mode_with_workspace_reader(
+    project: &Project,
+    profile: Option<&str>,
+    script: Option<(Arc<SourceFile>, ModuleAst)>,
+    cache: Option<&mut ParseCache>,
+    mode: LoadMode,
+    failed_watch: Option<&mut FailedWatchLoad>,
+    workspace: Option<&crate::project::LocalWorkspaceRoot>,
+    explicit_members: Option<&crate::project::local_plan::ExplicitMembers>,
+    offline_leaf: Option<&OfflineLeafInput>,
+    affected_source_read: Option<&AffectedSourceRead<'_>>,
+) -> Result<LoadedProject, Vec<Diagnostic>> {
     // An explicitly requested profile is authority, not a hint. Reject an
     // unknown root profile before touching locks, dependencies, source or the
     // parse cache; otherwise the policy helpers use the broader base settings.
@@ -273,6 +303,7 @@ fn load_mode_with_workspace(
         workspace,
         explicit_members,
         offline_leaf,
+        affected_source_read,
         explicit_member_remaining: explicit_members.map(|_| EXPLICIT_MEMBER_INPUT_BYTES),
         project,
         modules: Vec::new(),
@@ -373,6 +404,7 @@ fn load_mode_with_workspace(
 struct Loader<'a> {
     workspace: Option<&'a crate::project::LocalWorkspaceRoot>,
     explicit_members: Option<&'a crate::project::local_plan::ExplicitMembers>,
+    affected_source_read: Option<&'a AffectedSourceRead<'a>>,
     offline_leaf: Option<&'a OfflineLeafInput>,
     explicit_member_remaining: Option<usize>,
     project: &'a Project,
@@ -509,8 +541,11 @@ impl<'a> Loader<'a> {
             let message = self.explicit_members.expect("bounded explicit workspace").read_limit_error();
             let deny = || std::io::Error::new(std::io::ErrorKind::InvalidData, message);
             if self.modules.len() >= EXPLICIT_MEMBER_INPUT_FILES { return Err(deny()); }
-            let text = read_refactor_text(canonical, (*remaining).min(EXPLICIT_MEMBER_SOURCE_BYTES))
-                .map_err(|_| deny())?;
+            let cap = (*remaining).min(EXPLICIT_MEMBER_SOURCE_BYTES);
+            let text = match self.affected_source_read {
+                Some(read) => read(package_root, canonical, cap),
+                None => read_refactor_text(canonical, cap),
+            }.map_err(|_| deny())?;
             *remaining -= text.len();
             return Ok(text);
         }
@@ -606,7 +641,14 @@ impl<'a> Loader<'a> {
             },
             None => None,
         };
-        let canonical = match std::fs::canonicalize(file) {
+        // The affected reader proves the exact final handle path and
+        // ordinary ancestry before reading. Do not follow a pathname here
+        // to infer that identity from a different filesystem operation.
+        let canonical = match if self.affected_source_read.is_some() {
+            Ok(file.to_path_buf())
+        } else {
+            std::fs::canonicalize(file)
+        } {
             Ok(path) => path,
             Err(e) => {
                 if e.kind() == std::io::ErrorKind::NotFound && depth < MAX_IMPORT_DEPTH {
@@ -738,6 +780,14 @@ impl<'a> Loader<'a> {
         } else {
             match self.read_module_text(package_root, file, &canonical, imported_from) {
                 Ok(text) => text,
+                Err(_) if self.affected_source_read.is_some() => {
+                    let (source, span) = imported_from.map_or((None, Span::default()), |site|
+                        (Some(Arc::clone(site.source)), site.span));
+                    self.diagnostics.push(Diagnostic::error_code(source, span,
+                        "E_WORKSPACE_AFFECTED_SOURCE",
+                        "expected a bounded ordinary selected source under its exact workspace owner"));
+                    return None;
+                }
                 Err(e) => {
                     self.diagnostics.push(io_diagnostic(format!(
                         "cannot read {}: {}",
