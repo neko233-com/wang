@@ -8,6 +8,7 @@ mod windows_job;
 
 use object::{Architecture, BinaryFormat, Object};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
@@ -169,6 +170,24 @@ impl Generation {
         assert_eq!(retained["image"]["bytes"], self.image.len());
         assert_eq!(retained["object"]["bytes"], self.object.len());
     }
+
+    fn check_artifact_digests(&self, marker: &[u8], other: &[u8]) {
+        assert_eq!(marker.len(), other.len());
+        let report: Value = serde_json::from_slice(&self.pack).unwrap();
+        for (role, bytes) in [("image", &self.image), ("object", &self.object)] {
+            let recorded = report["retention"][role]["sha256"].as_str().unwrap();
+            assert_eq!(recorded, format!("{:x}", Sha256::digest(bytes)));
+            let start = bytes.windows(marker.len()).position(|part| part == marker).unwrap();
+
+            // Model a same-size artifact mix-up in memory, never by changing
+            // a published generation or launching a modified artifact.
+            let mut mixed = Sha256::new();
+            mixed.update(&bytes[..start]);
+            mixed.update(other);
+            mixed.update(&bytes[start + marker.len()..]);
+            assert_ne!(recorded, format!("{:x}", mixed.finalize()));
+        }
+    }
 }
 
 #[test]
@@ -184,6 +203,7 @@ fn native_publish_new_generations_are_complete_and_never_replace_the_previous_re
     assert!(String::from_utf8(first.stdout).unwrap().trim_end().ends_with("release-v1"));
     let observed = Generation::read(&old);
     observed.validate("server", b"terrain generation 31", b"terrain generation 53");
+    observed.check_artifact_digests(b"terrain generation 31", b"terrain generation 53");
 
     fs::write(f.0.join("main.wang"), V2).unwrap();
     let occupied = f.publish("occupied", "build-bin . --publish-new --no-plugins -o release-v1", 1);
@@ -197,6 +217,7 @@ fn native_publish_new_generations_are_complete_and_never_replace_the_previous_re
     assert!(String::from_utf8(second.stdout).unwrap().trim_end().ends_with("release-v2"));
     let updated = Generation::read(&new);
     updated.validate("server", b"terrain generation 53", b"terrain generation 31");
+    updated.check_artifact_digests(b"terrain generation 53", b"terrain generation 31");
     assert_ne!(updated.image, observed.image);
     assert_ne!(updated.object, observed.object);
     assert_eq!(Generation::read(&old), observed);

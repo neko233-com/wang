@@ -378,7 +378,7 @@ mod win64 {
                 PublicationMode::Server => "server",
                 PublicationMode::App => "app",
             };
-            let evidence = retention::describe(&build, &product, false)?;
+            let evidence = retention::describe_published_generation(&build, &product)?;
             let pack = pack_manifest(&build, pack_mode, "bin-aot", Some(evidence))?;
             let mut file = File::create_new(&stage.pack).map_err(|e| format!("cannot create staged pack: {e}"))?;
             file.write_all(&pack).and_then(|()| file.sync_all())

@@ -124,6 +124,18 @@ mod tests {
 }
 
 pub(super) fn describe(build: &Build, product: &NativeBuild, plugins: bool) -> Result<Value, String> {
+    describe_inner(build, product, plugins, false)
+}
+
+/// Explicit ordinary generation publication self-links without a plugin tail.
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(super) fn describe_published_generation(build: &Build, product: &NativeBuild) -> Result<Value, String> {
+    describe_inner(build, product, false, true)
+}
+
+fn describe_inner(
+    build: &Build, product: &NativeBuild, plugins: bool, artifact_sha256: bool,
+) -> Result<Value, String> {
     let obj_bytes = fs::read(&product.object).map_err(|e| format!("cannot read native object: {e}"))?;
     let obj = File::parse(obj_bytes.as_slice()).map_err(|e| format!("invalid native object: {e}"))?;
     let details = std::env::var("WANG_RETENTION_DETAILS").as_deref() == Ok("1");
@@ -131,6 +143,11 @@ pub(super) fn describe(build: &Build, product: &NativeBuild, plugins: bool) -> R
     let exe = fs::File::open(&product.executable).map_err(|e| format!("cannot read native image: {e}"))?;
     let size = exe.metadata().map_err(|e| e.to_string())?.len();
     let appended = size.checked_sub(product.linked_bytes).ok_or("native image shrank after link")?;
+    if artifact_sha256 && appended != 0 {
+        // The staged no-plugin builder does not append anything. Never
+        // describe a linked prefix as the digest of the complete executable.
+        return Err("published native image differs in size from the complete self-linked image".into());
+    }
     // Do not read or try to parse an appended plugin host as part of the image.
     let mut bytes = Vec::new();
     exe.take(product.linked_bytes).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
@@ -192,6 +209,11 @@ pub(super) fn describe(build: &Build, product: &NativeBuild, plugins: bool) -> R
             "has_symbol_table": image.symbol_table().is_some(),
         },
     });
+    if artifact_sha256 {
+        use sha2::{Digest, Sha256};
+        report["image"]["sha256"] = json!(format!("{:x}", Sha256::digest(&bytes)));
+        report["object"]["sha256"] = json!(format!("{:x}", Sha256::digest(&obj_bytes)));
+    }
     if !details { return Ok(report); }
 
     // Opt-in only: no symbol walk, relocation scan or per-function JSON on
