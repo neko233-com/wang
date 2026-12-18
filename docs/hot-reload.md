@@ -3,6 +3,10 @@
 > 状态口径：`[implemented]` 的部分有源码依据且可复现；`[planned]` 的部分是目标设计，不得当作已有能力。
 > 嵌入 API 见 [`./embedding.md`](./embedding.md)；规格目录约定见 `../openspec/specs/hot-reload-modules/spec.md`（规划路径）。
 
+**开发热重载（`wang run -w`）。** 只在支持的安全点接收通过检查且兼容的编辑，保留受支持的 `hot var`。编译失败、不兼容或无法证明安全时，报告原因，最后一次可用的代码和状态继续运行。遇到未支持的布局或依赖拓扑变化，修正后重试或显式重启；不会静默冷启。不承诺任意状态或初始化器都能热换。
+
+**发布热更新。** 不把开发监听作为发布机制。受支持的 App／ABI／VM 路径须验证受信发布者签名和递增发布序号，再有界装载、兼容检查后提交；拒绝时旧代继续服务，不接受重放或降级。目前的证据仅为 Win64/MSVC 上显式启用 `publisher-archives` 的有限 SDK 夹具，签名方和已登记的激活提供者由调用方供给；不是普通 CLI 的发布入口，生产信任提供者、持久防降级、完整游戏流程和平台验收仍待。不承诺任意原生模块可热更。
+
 ## 1. 已实现机制 [implemented]
 
 源码依据：`crates/wang-core/src/interp.rs`（`Vm::load`、`reload_count`）、`crates/wang-core/src/parser.rs` 与 `checker.rs`（hot 约束）、`crates/wang-cli/src/main.rs`（`wang run -w` 轮询与重装循环）。
@@ -83,7 +87,7 @@ Rust 宿主若从 `Vm::globals()` 保留了可变容器或普通 class 的引用
 
 ### 1.5 `.wanglib` 整模块热替换 [implemented]
 
-`wang run app.wanglib --watch` 使用同一套安全点机制，区别只在加载源：
+`wang run app.wanglib --watch` 是本地归档监听，不验证发布者签名或递增发布序号。它使用同一套安全点机制，区别只在加载源：
 
 1. 启动读取归档、校验 ABI 并重建 `CheckedProject`；首次安装成功后，VM 才记下本次解码的确切内容摘要。
 2. CLI watcher 每 200ms 检查归档内容。仅修改时间或暂时缺失，不会把最后观测到的相同字节再次入槽；内容真的变更时，把实际校验的工程和该次解码字节的摘要一起入槽。即使复制保留了长度与时间戳，合法新版也可生效。推荐用同目录临时归档原子替换；不保证观察到两次轮询之间的中间版本。
