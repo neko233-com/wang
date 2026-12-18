@@ -169,7 +169,9 @@ for ($i = 0; $i -lt 1024; $i++) {
 $total = 0
 foreach ($group in $groups.Keys) {
     $name = $group.Replace('/', '_')
-    $file = Join-Path $root "$group.test.wang"
+    $pathParts = $group.Split('/')
+    $fileStem = (($pathParts[1].Split('_') | ForEach-Object { $_.Substring(0, 1).ToUpperInvariant() + $_.Substring(1) }) -join '')
+    $file = Join-Path $root "$($pathParts[0])/$fileStem.test.wang"
     $bodies = $groups[$group]
     $distinct = [Collections.Generic.HashSet[string]]::new($bodies,[StringComparer]::Ordinal)
     if ($distinct.Count -ne $bodies.Count) { throw "duplicate vector in $group" }

@@ -313,7 +313,7 @@ try {
         }
         $testCode = [IO.File]::ReadAllText("$log-$key-suite.c")
         if ($key -like 'conformance-*') { Test-VectorIdentities $suite $testCode }
-        if ($key -like 'conformance-*' -and $suite -like '*/codec/json.test.wang' -and
+        if ($key -like 'conformance-*' -and $suite -clike '*/codec/Json.test.wang' -and
             ($testCode -notmatch 'json_parse\(' -or $testCode -match 'json_remove\(|json_set\(|order_set\(|t_k256')) {
             throw 'Unexpected JSON decoder dependencies'
         }
