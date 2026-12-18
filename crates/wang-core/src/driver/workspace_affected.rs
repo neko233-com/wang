@@ -117,12 +117,12 @@ impl Readset {
 }
 
 fn check_held(
-    custody: AffectedWorkspaceRoot<'_>, marker: &[u8], changed: &[PathBuf],
+    custody: AffectedWorkspaceRoot<'_>, changed: &[PathBuf],
 ) -> Result<WorkspaceAffectedCheck, Vec<Diagnostic>> {
     let path = custody.path();
     let (mut members, impact, unselected) = ExplicitMembers::open_affected(path, changed, &custody)
         .map_err(|message| workspace_check_error(&message))?;
-    if members.root.path() != path || !members.observed_workspace_marker_is(marker) {
+    if members.root.path() != path || !members.observed_workspace_marker_is(custody.marker()) {
         return Err(workspace_check_error(STALE));
     }
     let mut readset = Readset::default();
@@ -156,7 +156,8 @@ fn check_held(
         }
     }
     readset.recheck(&custody, &members, failure.is_none()).map_err(workspace_check_error)?;
-    members.require_current_config().map_err(|message| workspace_check_error(&message))?;
+    members.require_current_affected_config(&custody)
+        .map_err(|message| workspace_check_error(&message))?;
     let not_attempted = selected.into_iter().skip(checked.len() + (failure.is_some() as usize)).collect();
     Ok(WorkspaceAffectedCheck { root: path.to_owned(), impact, checked, unselected, not_attempted, failure })
 }
@@ -164,6 +165,6 @@ fn check_held(
 pub fn check_workspace_affected(
     path: &Path, changed: &[PathBuf],
 ) -> Result<WorkspaceAffectedCheck, Vec<Diagnostic>> {
-    with_affected_workspace_root(path, |root, raw| check_held(root, raw, changed))
+    with_affected_workspace_root(path, |root| check_held(root, changed))
         .map_err(|_| workspace_check_error("E_WORKSPACE_AFFECTED_ROOT: expected a fixed local workspace with an ordinary descriptor"))?
 }

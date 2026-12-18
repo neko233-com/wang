@@ -1,5 +1,5 @@
 //! Only for explicit, locally owned and quiescent workspaces. No hooks or acquisition.
-use super::{canonical_dir, ordinary_metadata, plan_observed, read_manifest, relative_id, Issue, Plan, PROJECT_FILE};
+use super::{canonical_dir, ordinary_metadata, plan_observed_with, read_manifest, relative_id, Issue, Plan, PROJECT_FILE};
 use super::affected::input_path;
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 use super::{Affected, affected::{affected_observed, changed_paths}};
@@ -22,6 +22,8 @@ const CHECK_STALE: &str = "E_WORKSPACE_CHECK_STALE: workspace declaration or mem
 const CHECK_SOURCE_STALE: &str = "E_WORKSPACE_CHECK_STALE: consumed source changed during preparation";
 const CHECK_ALIAS: &str = "E_WORKSPACE_CHECK_ALIAS: declared local dependency key matches a built-in package";
 const TEST_SOURCE_STALE: &str = "E_WORKSPACE_TEST_STALE: selected files or checked source changed during preparation";
+
+type PlanConfigRead<'a> = dyn Fn(&LocalWorkspaceRoot, &Path) -> Result<String, ()> + 'a;
 
 pub(crate) struct ExplicitMembers {
     pub(crate) root: LocalWorkspaceRoot,
@@ -46,7 +48,7 @@ impl ExplicitMembers {
     }
 
     fn open_admitted(path: &Path, id: &str, profile: Option<&str>, checking_entry: bool) -> Result<Self, String> {
-        Self::open_observed(path, profile, checking_entry, |_, _| Ok((id.to_owned(), ())))
+        Self::open_observed(path, profile, checking_entry, None, |_, _| Ok((id.to_owned(), ())))
             .map(|(members, ())| members)
     }
 
@@ -58,7 +60,9 @@ impl ExplicitMembers {
     {
         let issue = |error: Issue| format!("{}: {}", error.code, error.message);
         let exact = changed_paths(changed).map_err(issue)?;
-        let (members, (impact, unselected)) = Self::open_observed(path, None, true, |root, plan| {
+        let read = |root: &LocalWorkspaceRoot, file: &Path|
+            read_affected_config(custody, root, file);
+        let (members, (impact, unselected)) = Self::open_observed(path, None, true, Some(&read), |root, plan| {
             if custody.path() != root.path() { return Err(CHECK_OWNER.into()); }
             let confirm = |owner: &Path, file: &Path| custody.prove_source_file(owner, file);
             let impact = affected_observed(root, plan, false, exact, Some(&confirm)).map_err(issue)?;
@@ -81,12 +85,17 @@ impl ExplicitMembers {
 
     fn open_observed<T>(
         path: &Path, profile: Option<&str>, checking_entry: bool,
+        read: Option<&PlanConfigRead<'_>>,
         choose: impl FnOnce(&LocalWorkspaceRoot, &Plan) -> Result<(String, T), String>,
     ) -> Result<(Self, T), String> {
         let owner = if checking_entry { CHECK_OWNER } else { OWNER };
         let mut configs = BTreeMap::new();
         let mut manifests = BTreeMap::new();
-        let (root, plan, has_hooks) = plan_observed(path, profile, |file, text, manifest| {
+        let read_plan = |root: &LocalWorkspaceRoot, file: &Path| match read {
+            Some(read) => read(root, file),
+            None => read_manifest(root, file),
+        };
+        let (root, plan, has_hooks) = plan_observed_with(path, profile, read_plan, |file, text, manifest| {
             configs.insert(file.to_owned(), text.to_owned());
             if let Some(manifest) = manifest {
                 manifests.insert(file.parent().expect("direct member manifest").to_owned(), manifest.clone());
@@ -126,7 +135,7 @@ impl ExplicitMembers {
             root, configs, manifests, edges, labels, selected: PathBuf::new(), checking_entry,
         };
         admitted.select_member(&id)?;
-        admitted.require_current_config()?;
+        admitted.require_current_config_with(read)?;
         Ok((admitted, selection))
     }
 
@@ -299,14 +308,43 @@ impl ExplicitMembers {
     }
 
     pub(crate) fn require_current_config(&self) -> Result<(), String> {
+        self.require_current_config_with(None)
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn require_current_affected_config(
+        &self,
+        custody: &crate::manifest::portable_release::offline_input::AffectedWorkspaceRoot<'_>,
+    ) -> Result<(), String> {
+        self.require_current_config_with(Some(&|root, path| read_affected_config(custody, root, path)))
+    }
+
+    fn require_current_config_with(&self, read: Option<&PlanConfigRead<'_>>) -> Result<(), String> {
         for (path, expected) in &self.configs {
-            if self.root.admit_file(path).ok().as_ref() != Some(path)
-                || path.canonicalize().ok().as_ref() != Some(path)
-                || read_manifest(&self.root, path).ok().as_ref() != Some(expected)
-            {
+            let current = match read {
+                Some(read) => read(&self.root, path).ok(),
+                None if self.root.admit_file(path).ok().as_ref() == Some(path)
+                    && path.canonicalize().ok().as_ref() == Some(path) =>
+                    read_manifest(&self.root, path).ok(),
+                None => None,
+            };
+            if current.as_ref() != Some(expected) {
                 return Err((if self.checking_entry { CHECK_STALE } else { STALE }).into());
             }
         }
         Ok(())
     }
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+fn read_affected_config(
+    custody: &crate::manifest::portable_release::offline_input::AffectedWorkspaceRoot<'_>,
+    root: &LocalWorkspaceRoot, path: &Path,
+) -> Result<String, ()> {
+    if root.path() != custody.path() { return Err(()); }
+    if path == root.path().join(PROJECT_FILE) {
+        // Already held by the caller across this entire check.
+        return std::str::from_utf8(custody.marker()).map(str::to_owned).map_err(|_| ());
+    }
+    custody.read_member_config(path).map_err(|_| ())
 }

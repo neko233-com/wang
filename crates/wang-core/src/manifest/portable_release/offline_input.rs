@@ -471,12 +471,16 @@ fn with_navigation_held_package<T>(
     Ok(result)
 }
 
-/// A capability to read only already-authorized affected-check sources below
+/// A capability to read only already-authorized affected-check inputs below
 /// the live workspace marker's directory. No cache or ordinary path fallback.
-pub(crate) struct AffectedWorkspaceRoot<'a>(&'a Held);
+pub(crate) struct AffectedWorkspaceRoot<'a> {
+    root: &'a Held,
+    marker: &'a [u8],
+}
 
 impl AffectedWorkspaceRoot<'_> {
-    pub(crate) fn path(&self) -> &Path { &self.0.path }
+    pub(crate) fn path(&self) -> &Path { &self.root.path }
+    pub(crate) fn marker(&self) -> &[u8] { self.marker }
 
     pub(crate) fn read_source(
         &self, members: &crate::project::local_plan::ExplicitMembers,
@@ -500,21 +504,41 @@ impl AffectedWorkspaceRoot<'_> {
         self.with_source_file(owner, path, |_| Ok(()))
     }
 
+    /// The explicit plan supplies only its already admitted member's direct
+    /// manifest path. Freeze bytes for the plan; reopen fresh on resampling.
+    pub(crate) fn read_member_config(&self, path: &Path) -> io::Result<String> {
+        const DIRECT_CONFIG: &str = "wang.toml";
+        let owner = path.parent().ok_or_else(refused)?;
+        if path.file_name().and_then(|leaf| leaf.to_str()) != Some(DIRECT_CONFIG) {
+            return Err(refused());
+        }
+        // The admitted 64-component/2048-byte member path excludes its
+        // direct descriptor name; source limits remain exactly as before.
+        self.with_selected_file(owner, path, 65, MAX_PATH_UNITS + 1 + 2048 + 1 + DIRECT_CONFIG.len(),
+            |input| {
+                let raw = read_navigation_file(input, NAVIGATION_CONFIG_BYTES)?;
+                String::from_utf8(raw).map_err(|_| refused())
+            })
+    }
+
     fn with_source_file<T>(
         &self, owner: &Path, path: &Path, inspect: impl FnOnce(&mut Held) -> io::Result<T>,
     ) -> io::Result<T> {
-        // Retain the explicit plan's 2048-byte relative path and 64-component
-        // bounds rather than applying the archive leaf grammar or path cap.
-        const MAX_SOURCE_PATH_UNITS: usize = MAX_PATH_UNITS + 1 + 2048;
-        const MAX_SOURCE_DEPTH: usize = 64;
         if path.extension().and_then(|ext| ext.to_str()) != Some("wang") {
             return Err(refused());
         }
-        let relative = path.strip_prefix(self.path()).map_err(|_| refused())?;
-        let parts = relative.components().take(MAX_SOURCE_DEPTH + 1).collect::<Vec<_>>();
-        if parts.is_empty() || parts.len() > MAX_SOURCE_DEPTH { return Err(refused()); }
+        self.with_selected_file(owner, path, 64, MAX_PATH_UNITS + 1 + 2048, inspect)
+    }
 
-        self.0.check()?;
+    fn with_selected_file<T>(
+        &self, owner: &Path, path: &Path, max_depth: usize, max_path_units: usize,
+        inspect: impl FnOnce(&mut Held) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let relative = path.strip_prefix(self.path()).map_err(|_| refused())?;
+        let parts = relative.components().take(max_depth + 1).collect::<Vec<_>>();
+        if parts.is_empty() || parts.len() > max_depth { return Err(refused()); }
+
+        self.root.check()?;
         let mut at = self.path().to_owned();
         let mut directories = Vec::with_capacity(parts.len() - 1);
         let mut parts = parts.into_iter();
@@ -522,8 +546,8 @@ impl AffectedWorkspaceRoot<'_> {
         for part in parts {
             let Component::Normal(name) = part else { return Err(refused()); };
             at.push(name);
-            let dir = Held::open_at(at.clone(), true, MAX_SOURCE_PATH_UNITS)?;
-            if dir.id.volume != self.0.id.volume { return Err(refused()); }
+            let dir = Held::open_at(at.clone(), true, max_path_units)?;
+            if dir.id.volume != self.root.id.volume { return Err(refused()); }
             directories.push(dir);
         }
         if owner != self.path() && !directories.iter().any(|dir| dir.path == owner) {
@@ -532,24 +556,24 @@ impl AffectedWorkspaceRoot<'_> {
         let Component::Normal(name) = leaf else { return Err(refused()); };
         at.push(name);
         if at != path { return Err(refused()); }
-        let mut source = Held::open_at(at, false, MAX_SOURCE_PATH_UNITS)?;
-        if source.id.volume != self.0.id.volume { return Err(refused()); }
+        let mut source = Held::open_at(at, false, max_path_units)?;
+        if source.id.volume != self.root.id.volume { return Err(refused()); }
         let result = inspect(&mut source)?;
         source.check()?;
         for directory in &directories { directory.check()?; }
-        self.0.check()?;
+        self.root.check()?;
         Ok(result)
     }
 }
 
 /// Held fixed-local-drive workspace marker for the opt-in affected check.
 pub(crate) fn with_affected_workspace_root<T>(
-    request: &Path, inspect: impl FnOnce(AffectedWorkspaceRoot<'_>, &[u8]) -> T,
+    request: &Path, inspect: impl FnOnce(AffectedWorkspaceRoot<'_>) -> T,
 ) -> io::Result<T> {
     let path = fixed_local_config_request(request, "\\wang.project.toml")?;
     let mut marker = HeldBundleFile::open_bounded(&path, 1, NAVIGATION_CONFIG_BYTES)?;
     let raw = read_navigation_file(&mut marker.held, NAVIGATION_CONFIG_BYTES)?;
-    let result = inspect(AffectedWorkspaceRoot(marker.parent()?), &raw);
+    let result = inspect(AffectedWorkspaceRoot { root: marker.parent()?, marker: &raw });
     marker.check()?;
     Ok(result)
 }

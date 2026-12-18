@@ -92,13 +92,21 @@ fn plan_inner(path: &Path, profile: Option<&str>) -> Result<(LocalWorkspaceRoot,
 }
 
 fn plan_observed(
-    path: &Path, profile: Option<&str>, mut observe: impl FnMut(&Path, &str, Option<&Manifest>),
+    path: &Path, profile: Option<&str>, observe: impl FnMut(&Path, &str, Option<&Manifest>),
+) -> Result<(LocalWorkspaceRoot, Plan, bool), Issue> {
+    plan_observed_with(path, profile, read_manifest, observe)
+}
+
+fn plan_observed_with(
+    path: &Path, profile: Option<&str>,
+    mut read: impl FnMut(&LocalWorkspaceRoot, &Path) -> Result<String, ()>,
+    mut observe: impl FnMut(&Path, &str, Option<&Manifest>),
 ) -> Result<(LocalWorkspaceRoot, Plan, bool), Issue> {
     let bad_root = || Issue::new("E_WORKSPACE_PLAN_ROOT", "expected an explicit ordinary local workspace directory");
     let bad_workspace = || Issue::new("E_WORKSPACE_PLAN_DECLARATION",
         "expected [workspace] recursive = false and 1–256 literal members in wang.project.toml");
     let root = LocalWorkspaceRoot::open(path).map_err(|_| bad_root())?;
-    let text = read_manifest(&root, &root.path().join(PROJECT_FILE)).map_err(|_| bad_workspace())?;
+    let text = read(&root, &root.path().join(PROJECT_FILE)).map_err(|_| bad_workspace())?;
     let marker: WorkspaceFile = toml::from_str(&text).map_err(|_| bad_workspace())?;
     if marker.workspace.recursive || marker.workspace.members.is_empty()
         || marker.workspace.members.len() > MAX_MEMBERS
@@ -138,7 +146,7 @@ fn plan_observed(
     for (member, directory) in &admitted {
         let bad_manifest = || Issue::new("E_WORKSPACE_PLAN_MANIFEST",
             "expected a readable direct wang.toml of at most 65536 bytes").member(member);
-        let text = read_manifest(&root, &directory.join("wang.toml")).map_err(|_| bad_manifest())?;
+        let text = read(&root, &directory.join("wang.toml")).map_err(|_| bad_manifest())?;
         let raw: toml::Value = toml::from_str(&text).map_err(|_| bad_manifest())?;
         if let Some(version) = raw.get("package").and_then(|package| package.get("version"))
             .and_then(toml::Value::as_str)

@@ -140,6 +140,72 @@ fn only_error(capture: &Capture) -> serde_json::Value {
 }
 
 #[test]
+fn stock_affected_check_reads_the_fresh_held_member_config() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const INITIAL: &str = "[package]\r\nname='shared'\r\nversion='1.0.0'\r\nentry='src/lib.wang'\r\n";
+    const INCOMPATIBLE: &str = "[package]\r\nname='shared'\r\nversion='2.0.0'\r\nentry='src/lib.wang'\r\n";
+    const REPLACEMENT: &str = "[package]\r\nname='shared'\r\nversion='1.0.1'\r\nentry='src/lib.wang'\r\n";
+    const INPUTS: &[(&str, &str)] = &[
+        ("wang.project.toml", "[workspace]\nrecursive=false\nmembers=['server','shared']\n"),
+        ("server/wang.toml", concat!(
+            "[package]\nname='server'\nentry='src/main.wang'\n",
+            "[dependencies]\nshared={local_package={path='../shared', require='^1.0.0'}}\n",
+            "[modules]\nallow=['shared']\n",
+        )),
+        ("server/src/main.wang", "import shared; fn main() -> int32 { return shared.Value(); }\n"),
+        ("shared/wang.toml", INITIAL),
+        ("shared/src/lib.wang", "pub fn Value() -> int32 { return 7; }\n"),
+        ("shared/next.toml", INCOMPATIBLE),
+        ("shared/ready.toml", REPLACEMENT),
+    ];
+    let scratch = Scratch::from_files(INPUTS);
+    let config = scratch.path("shared/wang.toml");
+    let check = |changed: &str, want| {
+        let capture = scratch.cli(".", &format!("check . --affected --changed {changed}"), want);
+        assert!(capture.stderr.is_empty(), "{:?}", capture.stderr);
+        let row: serde_json::Value = serde_json::from_slice(&capture.stdout).unwrap();
+        assert_eq!(row["format"], "wang-workspace-affected-check/1");
+        assert_eq!(row["ok"], want == 0);
+        assert_eq!(row["may_skip_unlisted"], false);
+        assert_eq!(row["production_full_gate"], false);
+        row
+    };
+    let full = |row: serde_json::Value| {
+        assert_eq!(row["selection"]["selection"], "full");
+        assert_eq!(row["selection"]["ready_batches"], serde_json::json!([["shared"], ["server"]]));
+        assert_eq!(row["checked"], serde_json::json!(["shared", "server"]));
+    };
+    let rejected = |row: serde_json::Value, expected: &str| {
+        assert!(row["selection"].is_null(), "{row}");
+        assert_eq!(row["checked"], serde_json::json!([]));
+        assert_eq!(row["diagnostics"]["items"][0]["code"], expected);
+    };
+
+    full(check("shared/wang.toml", 0));
+    assert_eq!(fs::read(&config).unwrap(), INITIAL.as_bytes());
+
+    fs::rename(scratch.path("shared/next.toml"), &config).unwrap();
+    rejected(check("shared/wang.toml", 1), "E_WORKSPACE_LOCAL_VERSION");
+    assert_eq!(fs::read(&config).unwrap(), INCOMPATIBLE.as_bytes());
+
+    fs::rename(scratch.path("shared/ready.toml"), &config).unwrap();
+    full(check("shared/wang.toml", 0));
+
+    // The ordinary bytes are readable. The plan itself must still refuse
+    // to use that configuration as authority while a writer has access.
+    const SHARE_READ_WRITE_DELETE: u32 = 7;
+    let writer = fs::OpenOptions::new().write(true)
+        .share_mode(SHARE_READ_WRITE_DELETE).open(&config).unwrap();
+    assert_eq!(fs::read(&config).unwrap(), REPLACEMENT.as_bytes());
+    rejected(check("server/src/main.wang", 1), "E_WORKSPACE_PLAN_MANIFEST");
+    drop(writer);
+    assert_eq!(fs::read(&config).unwrap(), REPLACEMENT.as_bytes());
+    assert!(!scratch.path("server/wang.lock").exists());
+    assert!(!scratch.path("shared/wang.lock").exists());
+    assert!(fs::read_dir(scratch.path("home")).unwrap().next().is_none());
+}
+
+#[test]
 fn stock_affected_check_reads_the_fresh_ordinary_selected_source() {
     use std::os::windows::fs::OpenOptionsExt;
     const GOOD: &str = "pub fn Value() -> int32 { return 7; }\n";
