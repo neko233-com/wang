@@ -392,6 +392,114 @@ pub(crate) enum LocalRangePreviewError {
     Output,
 }
 
+/// The filesystem marker is cooperative source-watch evidence only. It
+/// grants no package/store authority or permission to edit the checkout.
+const WATCH_BATCH_MARKER_BYTES: u64 = 28;
+
+#[derive(Clone)]
+pub(crate) struct WatchBatchRoot {
+    path: PathBuf,
+    id: Id,
+}
+
+impl WatchBatchRoot {
+    pub(crate) fn path(&self) -> &Path { &self.path }
+
+    pub(crate) fn read_marker(&self) -> io::Result<HeldWatchBatchMarker> {
+        let raw = self.path.join("wang.watch-batch");
+        let marker = HeldWatchBatchMarker::at(&raw)?;
+        if marker.input.parent()?.id != self.id { return Err(refused()); }
+        Ok(marker)
+    }
+}
+
+/// Holds the exact marker and directory lineage without share-write/delete.
+pub(crate) struct HeldWatchBatchMarker {
+    input: HeldBundleFile,
+    raw: Vec<u8>,
+}
+
+impl HeldWatchBatchMarker {
+    pub(crate) fn open(root: &Path) -> io::Result<Self> {
+        Self::at(&fixed_local_config_request(root, "\\wang.watch-batch")?)
+    }
+
+    fn at(path: &Path) -> io::Result<Self> {
+        let mut input = HeldBundleFile::open_bounded(path, 1, WATCH_BATCH_MARKER_BYTES)?;
+        let raw = read_navigation_file(&mut input.held, WATCH_BATCH_MARKER_BYTES)?;
+        input.check()?;
+        Ok(Self { input, raw })
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] { &self.raw }
+
+    pub(crate) fn root(&self) -> io::Result<WatchBatchRoot> {
+        let parent = self.input.parent()?;
+        Ok(WatchBatchRoot { path: parent.path.clone(), id: parent.id })
+    }
+
+    pub(crate) fn configuration(&self) -> io::Result<HeldWatchBatchConfig> {
+        const CAP: u64 = 64 * 1024;
+        let root = self.input.parent()?;
+        let mut file = Held::open(root.path.join("wang.toml"), false)?;
+        let lock = root.path.join("wang.lock");
+        if file.id.volume != root.id.volume || open_navigation_lock(&lock)?.is_some() {
+            return Err(refused());
+        }
+        let bytes = read_navigation_file(&mut file, CAP)?;
+        self.input.check()?;
+        Ok(HeldWatchBatchConfig { file, lock, bytes })
+    }
+
+    pub(crate) fn pin_for_queue(&self) -> io::Result<QueuedWatchBatchMarker> {
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+        self.input.check()?;
+        // Keep this exact original inode alive once the short exclusive-to-
+        // mutation observation is released, but allow a same-directory rename.
+        let held = &self.input.held;
+        let retained = File::options().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | OPEN_NO_RECALL).open(&held.path)?;
+        if checked_identity(&retained, &held.path, false, held.max_path_units)? != held.id {
+            return Err(refused());
+        }
+        Ok(QueuedWatchBatchMarker {
+            root: self.root()?, id: held.id, raw: self.raw.clone(), _retained: retained,
+        })
+    }
+}
+
+pub(crate) struct HeldWatchBatchConfig {
+    file: Held,
+    lock: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl HeldWatchBatchConfig {
+    pub(crate) fn path(&self) -> &Path { &self.file.path }
+    pub(crate) fn bytes(&self) -> &[u8] { &self.bytes }
+
+    pub(crate) fn recheck(&self) -> io::Result<()> {
+        self.file.check()?;
+        if open_navigation_lock(&self.lock)?.is_some() { return Err(refused()); }
+        Ok(())
+    }
+}
+
+pub(crate) struct QueuedWatchBatchMarker {
+    root: WatchBatchRoot,
+    id: Id,
+    raw: Vec<u8>,
+    _retained: File,
+}
+
+impl QueuedWatchBatchMarker {
+    pub(crate) fn hold_for_activate(&self) -> io::Result<HeldWatchBatchMarker> {
+        let marker = self.root.read_marker()?;
+        if marker.input.held.id != self.id || marker.raw != self.raw { return Err(refused()); }
+        Ok(marker)
+    }
+}
+
 const NAVIGATION_CONFIG_BYTES: u64 = 64 * 1024;
 
 fn fixed_local_config_request(request: &Path, suffix: &str) -> io::Result<PathBuf> {

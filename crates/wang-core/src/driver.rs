@@ -28,6 +28,11 @@ pub use native_deadline_fixture::{
 mod typed_cold_tests;
 mod source_watch;
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+mod source_watch_batch;
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[doc(hidden)]
+pub use source_watch_batch::{ManualSourceWatch, ManualSourcePoll, ManualSourceOffer};
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 mod workspace_affected;
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 #[doc(hidden)]

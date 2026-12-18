@@ -8,15 +8,38 @@ const FORMAT: &str = "wang-source-watch/1";
 
 /// A process-local source-watch attempt label, not a version or approval.
 #[derive(Clone, Copy)]
-pub struct SourceWatchAttempt(NonZeroU64);
+pub struct SourceWatchAttempt {
+    ordinal: NonZeroU64,
+    batch: Option<u64>,
+}
 
 impl SourceWatchAttempt {
     pub fn first() -> Self {
-        Self(NonZeroU64::MIN)
+        Self { ordinal: NonZeroU64::MIN, batch: None }
     }
 
     pub fn next(self) -> Option<Self> {
-        self.0.get().checked_add(1).and_then(NonZeroU64::new).map(Self)
+        self.ordinal.get().checked_add(1).and_then(NonZeroU64::new)
+            .map(|ordinal| Self { ordinal, batch: None })
+    }
+
+    pub fn with_batch(self, ticket: u64) -> Self {
+        Self { batch: Some(ticket), ..self }
+    }
+
+    pub fn waiting(ticket: u64) -> String {
+        line(json!({"format": FORMAT, "status": "waiting", "batch": ticket.to_string()}))
+    }
+
+    pub fn queued(self) -> String {
+        self.output(json!({
+            "format": FORMAT, "status": "queued", "attempt": self.ordinal.get(),
+        }))
+    }
+
+    fn output(self, mut row: Value) -> String {
+        if let Some(batch) = self.batch { row["batch"] = json!(batch.to_string()); }
+        line(row)
     }
 
     pub fn rejected_setup(self) -> String {
@@ -32,10 +55,10 @@ impl SourceWatchAttempt {
     }
 
     pub(super) fn applied(self, generation: u64) -> String {
-        line(json!({
+        self.output(json!({
             "format": FORMAT,
             "status": "applied",
-            "attempt": self.0.get(),
+            "attempt": self.ordinal.get(),
             "generation": generation,
         }))
     }
@@ -54,14 +77,14 @@ impl SourceWatchAttempt {
             "format": FORMAT,
             "status": "rejected",
             "stage": stage,
-            "attempt": self.0.get(),
+            "attempt": self.ordinal.get(),
             "code": code,
             "diagnostics": diagnostics.len(),
         });
         if let Some(generation) = generation {
             row["generation"] = json!(generation);
         }
-        line(row)
+        self.output(row)
     }
 }
 

@@ -516,6 +516,161 @@ fn main() { Io.Println("D:{count}"); }
     assert_eq!(stderr.try_recv(), Err(mpsc::TryRecvError::Disconnected));
 }
 
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn manual_source_watch_checks_the_completed_two_file_batch_once() {
+    const HOLD: &str = r#"
+fn hold(file: string) {
+    var ticks: int64 = 0;
+    while (!Fs.Exists(file) && ticks < 1000) {
+        Time.SleepMs(10);
+        ticks += 1;
+    }
+    Assert(Fs.Exists(file));
+}
+"#;
+    const A: &str = r#"
+import "dep.wang" as dep;
+hot var count: int64 = 10;
+fn main() {
+    count += 1;
+    Io.Println("A-live:{count}:{dep.value()}");
+    hold("first.release");
+    Io.Println("A-during-open:{count}:{dep.value()}");
+    // Root-main loop: a checked commit may take over at its safe points.
+    var ticks: int64 = 0;
+    while (ticks < 1000) {
+        Time.SleepMs(10);
+        ticks += 1;
+    }
+    Assert(false);
+}
+"#;
+    const D: &str = r#"
+import "dep.wang" as dep;
+hot var count: int64 = 90;
+fn main() {
+    Io.Println("D-live:{count}:{dep.value()}");
+    hold("second.release");
+    Io.Println("D-after-reject:{count}:{dep.value()}");
+}
+"#;
+    const BAD: &str = r#"
+import "dep.wang" as dep;
+hot var count: int64 = 70;
+fn main() -> int64 { return "not an int64"; }
+"#;
+    struct Extras<'a>(&'a Path);
+    impl Drop for Extras<'_> {
+        fn drop(&mut self) {
+            for name in ["wang.watch-batch", "dep.pending"] {
+                let _ = fs::remove_file(self.0.join(name));
+            }
+        }
+    }
+    let fixture = Fixture::new();
+    let _extras = Extras(&fixture.0);
+    fs::write(fixture.0.join("wang.toml"), "[package]\nname = 'manual-watch'\nentry = 'main.wang'\n").unwrap();
+    let main = fixture.0.join("main.wang");
+    let helper = fixture.0.join("dep.wang");
+    let marker = fixture.0.join("wang.watch-batch");
+    replace_input(&main, &format!("{A}{HOLD}"));
+    replace_input(&helper, "pub fn value() -> int64 { return 7; }");
+    fs::write(&marker, b"commit 0\n").unwrap();
+
+    let mut command = source_command(&fixture.0, ".");
+    command.args(["--watch", "--watch-batch", "--error-format", "json"]);
+    let (mut child, stdout, stderr) = watch_process::spawn_capped(&command);
+    let next = |phase: &str| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut previous = Vec::new();
+        loop {
+            let row = stderr.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|error| panic!("{phase}: missing watch JSON: {error}; previous: {previous:?}"));
+            if row.contains("\"format\":\"wang-source-watch/1\"") {
+                break serde_json::from_str::<serde_json::Value>(&row)
+                    .unwrap_or_else(|error| panic!("{phase}: invalid watch JSON: {error}"));
+            }
+            previous.push(row);
+        }
+    };
+    struct MarkerStage { path: PathBuf, owned: bool }
+    impl Drop for MarkerStage {
+        fn drop(&mut self) {
+            if self.owned { let _ = fs::remove_file(&self.path); }
+        }
+    }
+    let updates = std::cell::Cell::new(0u32);
+    let update_deadline = Instant::now() + Duration::from_secs(35);
+    let update = |state: &str| {
+        let seq = updates.get();
+        updates.set(seq.checked_add(1).unwrap());
+        let mut stage = MarkerStage {
+            path: fixture.0.join(format!("batch-marker-{seq}.pending")), owned: false,
+        };
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&stage.path).unwrap();
+        stage.owned = true;
+        file.write_all(state.as_bytes()).unwrap();
+        drop(file);
+        loop {
+            match fs::rename(&stage.path, &marker) {
+                Ok(()) => { stage.owned = false; break; }
+                Err(error) if error.raw_os_error() == Some(32) && Instant::now() < update_deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("manual marker replacement {seq}: {error}"),
+            }
+        }
+    };
+
+    assert_eq!(wait_for(&stdout, "A-live:"), "A-live:11:7");
+    update("begin 1\n");
+    replace_input(&main, BAD);
+    let waiting = next("waiting for begin 1");
+    assert_eq!(waiting["status"], "waiting", "{waiting}");
+    assert_eq!(waiting["batch"], "1");
+    fs::write(fixture.0.join("first.release"), []).unwrap();
+    assert_eq!(wait_for(&stdout, "A-during-open:"), "A-during-open:11:7");
+
+    replace_input(&main, &format!("{D}{HOLD}"));
+    replace_input(&helper, "pub fn value() -> int64 { return 42; }");
+    update("commit 1\n");
+    let (mut queued, mut applied) = (false, false);
+    for _ in 0..2 {
+        let row = next("queued or applied for commit 1");
+        assert_eq!(row["batch"], "1", "{row}");
+        assert_eq!(row["attempt"], 1, "{row}"); // no intermediate consumed an attempt
+        match row["status"].as_str() {
+            Some("queued") if !queued => queued = true,
+            Some("applied") if !applied => {
+                assert_eq!(row["generation"], 1, "{row}");
+                applied = true;
+            }
+            _ => panic!("unexpected batch-1 report: {row}"),
+        }
+    }
+    assert!(queued && applied);
+    assert_eq!(wait_for(&stdout, "D-live:"), "D-live:11:42");
+
+    update("begin 2\n");
+    replace_input(&main, BAD);
+    update("commit 2\n"); // Still valid if the watcher did not poll the short begin.
+    let mut rejected = next("check rejection for commit 2");
+    if rejected["status"] == "waiting" {
+        assert_eq!(rejected["batch"], "2");
+        rejected = next("check rejection after waiting for commit 2");
+    }
+    assert_eq!(rejected["status"], "rejected", "{rejected}");
+    assert_eq!(rejected["stage"], "check");
+    assert_eq!(rejected["batch"], "2");
+    assert_eq!(rejected["attempt"], 2);
+    fs::write(fixture.0.join("second.release"), []).unwrap();
+    assert_eq!(wait_for(&stdout, "D-after-reject:"), "D-after-reject:11:42");
+    child.finish();
+    assert_eq!(stdout.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert_eq!(stderr.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+}
+
 #[test]
 fn source_watch_reuses_a_checked_candidate_only_when_the_active_inputs_match() {
     let fixture = Fixture::new();

@@ -53,6 +53,7 @@ mod resource_partition_revision;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod resource_partition_candidate;
 mod run_diagnostics;
+mod run_batch_watch;
 mod run_start;
 mod test_list;
 mod verify_lib;
@@ -99,6 +100,9 @@ enum Command {
         /// Rebuild and re-run in-process whenever a source file changes.
         #[arg(long, short = 'w')]
         watch: bool,
+        /// Watch only caller-committed batches (Windows x64 ordinary local source).
+        #[arg(long, requires = "watch", conflicts_with_all = ["workspace_member", "profile"])]
+        watch_batch: bool,
         /// Arguments passed to the program as `os.args()`.
         #[arg(last = true)]
         args: Vec<String>,
@@ -557,8 +561,12 @@ fn main() {
     let result = match cli.command {
         Command::Script(options) => exit(script::run(options)),
         Command::HotSession { trusted_stdio } => exit(hot_session::run(trusted_stdio)),
-        Command::Run { path, workspace_member, watch, args, profile, error_format } => {
-            cmd_run(&path, workspace_member.as_deref(), watch, args, profile.as_deref(), &error_format)
+        Command::Run { path, workspace_member, watch, watch_batch, args, profile, error_format } => {
+            if watch_batch {
+                run_batch_watch::run(&path, args, &error_format)
+            } else {
+                cmd_run(&path, workspace_member.as_deref(), watch, args, profile.as_deref(), &error_format)
+            }
         }
         Command::Check {
             path, all, workspace_member, profile, error_format, ownership, json, session,

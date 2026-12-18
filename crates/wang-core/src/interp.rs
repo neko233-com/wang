@@ -522,6 +522,21 @@ pub enum LoadFailure {
     Initialization(Vec<Diagnostic>),
 }
 
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn check_source_watch_entry_mode(program: &CheckedProject) -> Result<(), Vec<Diagnostic>> {
+    let feature = if program.uses_channel_pair_select() {
+        "Channel.Select"
+    } else if program.uses_deadline_tasks() {
+        "Task.AfterMs"
+    } else if program.uses_resumable_tasks() {
+        "Task.LaunchResumable"
+    } else {
+        return Ok(());
+    };
+    Err(vec![Diagnostic::error_code(None, Span::default(), "E_SOURCE_WATCH_BATCH_MODE",
+        format!("{feature} does not support ordinary source hot reload"))])
+}
+
 struct PreparedGlobals {
     globals: HashMap<String, Value>,
     preserved_keys: BTreeSet<String>,
@@ -537,6 +552,8 @@ enum ReloadPolicy {
     SourceWatch {
         allowed: Option<BTreeSet<String>>,
         feedback: Option<SourceWatchAttempt>,
+        #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+        batch: Option<(crate::manifest::portable_release::offline_input::QueuedWatchBatchMarker, u64)>,
     },
     Archive(Option<BTreeSet<String>>),
     EmbedArchive(Option<BTreeSet<String>>),
@@ -1171,9 +1188,38 @@ impl<H: Host> Vm<H> {
         feedback: Option<SourceWatchAttempt>,
     ) {
         Self::publish_candidate(slot, PendingReload {
-            program, policy: ReloadPolicy::SourceWatch { allowed, feedback },
+            program,
+            policy: ReloadPolicy::SourceWatch {
+                allowed, feedback,
+                #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+                batch: None,
+            },
             commit_notice: None, archive_image: None,
         });
+    }
+
+    /// Only a checked candidate from the explicit manual source watcher.
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    #[doc(hidden)]
+    pub fn publish_manual_source_reload(
+        slot: &ReloadSlot,
+        offer: crate::driver::ManualSourceOffer,
+        feedback: Option<SourceWatchAttempt>,
+    ) -> bool {
+        let ticket = offer.ticket();
+        let (marker, _queue_guard, build) = offer.into_parts();
+        let displaced = {
+            let Ok(mut pending) = slot.lock() else { return false; };
+            pending.replace(PendingReload {
+                program: build.program,
+                policy: ReloadPolicy::SourceWatch {
+                    allowed: build.allowed_modules, feedback, batch: Some((marker, ticket)),
+                },
+                commit_notice: None, archive_image: None,
+            })
+        };
+        drop(displaced);
+        true
     }
 
     /// Enqueue the actual observed archive even when it could already be
@@ -2496,6 +2542,16 @@ impl<H: Host> Vm<H> {
                 ReloadPolicy::SourceWatch { feedback, .. } => *feedback,
                 _ => None,
             };
+            #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+            let (batch_guard, batch_ticket) = match &candidate.policy {
+                ReloadPolicy::SourceWatch { batch: Some((marker, ticket)), .. } => {
+                    // Independent of the watcher's polling schedule. The
+                    // short held marker fences new Begin at this safe point.
+                    let Ok(held) = marker.hold_for_activate() else { return Ok(()); };
+                    (Some(held), Some(*ticket))
+                }
+                _ => (None, None),
+            };
             let archive_watch = matches!(&candidate.policy, ReloadPolicy::Archive(_) | ReloadPolicy::HostedArchive(_));
             let commit = move || {
                 #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -2513,8 +2569,16 @@ impl<H: Host> Vm<H> {
                     Err(vec![diagnostic])
                 }
             };
+            #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+            drop(batch_guard);
             match installation {
                 Ok(()) => {
+                    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+                    if source_feedback.is_none() {
+                        if let Some(ticket) = batch_ticket {
+                            self.host.eprint(&format!("[wang] batch {ticket} applied (generation {})\n", self.reload_count));
+                        }
+                    }
                     if let Some(feedback) = source_feedback {
                         self.host.eprint(&feedback.applied(self.reload_count));
                     } else if let Some(notice) = candidate.commit_notice {

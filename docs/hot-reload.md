@@ -85,6 +85,39 @@ Rust 宿主若从 `Vm::globals()` 保留了可变容器或普通 class 的引用
 
 这条路径已用长驻循环实测：运行中把 `src1` 改为 `src2`，stdout 从 `src1 n=1` 切到 `src2 n=1`，证明不是等程序退出后才重跑。
 
+### 1.3.1 Agent 提交整批源码
+
+在固定的 Windows x64 MSVC 本地 NTFS 普通包目录，用 `wang run . --watch --watch-batch --error-format json`。这个模式仅接受启动时已有的普通、无依赖、无锁文件的同一源码图；清单、入口或导入图变化需退出后重新启动。默认 `--watch`、WorkspaceMember 和归档更新不受影响。
+
+一位 Agent 管理固定文件 `wang.watch-batch`。以现有、完整的 `commit N` 启动（首次为 `commit 0`，启动基线不重放）。每批选更大的 N：**原子替换成功为 `begin N` 后再改任何输入**；全部文件写完关掉写句柄，再原子替换为 `commit N`。不必等待 watcher 应答。两次轮询之间错过 begin 不妨碍一次有效 commit；重复、较旧、缺失、不可读或格式错误的记录不能触发检查或恢复已消耗的编号。失败后修复用更大的新编号。批次打开时不重新检查文件；检查失败、VM 拒绝或候选已被更新替换，继续运行上一代。
+
+下面是同目录 PowerShell 7+ 示例。不用 `Set-Content wang.watch-batch` 直接覆盖活动文件。遇到正在检查或提交的共享冲突，先等待并重试**同一步骤**；begin 替换失败不允许开始编辑。
+
+```powershell
+function Set-WangWatchBatch {
+    param([ValidateSet('begin','commit')] [string] $Phase, [UInt64] $Ticket)
+    $dir = (Get-Location).ProviderPath
+    $target = Join-Path $dir 'wang.watch-batch'
+    $temp = Join-Path $dir ('wang.watch-batch.' + [Guid]::NewGuid().ToString('N'))
+    $bytes = [Text.Encoding]::ASCII.GetBytes(
+        $Phase.ToLowerInvariant() + ' ' + $Ticket.ToString([Globalization.CultureInfo]::InvariantCulture) + [char]10)
+    $stream = [IO.File]::Open($temp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+        [IO.File]::Move($temp, $target, $true)
+    } finally {
+        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
+}
+# Only on first setup, before starting Wang:
+# Set-WangWatchBatch commit 0
+Set-WangWatchBatch begin 1
+# Save all source files, close all writes, then:
+Set-WangWatchBatch commit 1
+```
+
+`waiting` 只是观察到打开的批次；`queued` 只是检查后到达 VM 待选槽。唯有 `applied` 表示该票号实际换入。`queued` 和 `applied` 可能交错，应按 `batch` 和 `attempt` 关联，不依赖行顺序。被更新覆盖的票号可能没有终态，请有界等待，仍需重试时使用新票号。JSON 的 `batch` 是十进制字符串，避免大编号丢失精度；候选输出仍和应用共享 stderr，不能作为授权。这个协议不提供任意编辑器的全树快照，不适用于多个写入者绕过 begin 或倒退票号，也不更改客户端归档热更新信任规则。退出会停止等待新票号，并等待已经开始的本机同步检查结束，不承诺固定的退出时限。
+
 ### 1.4 `reload_count`
 
 `Vm.reload_count: u64`（pub 字段）记录成功换入次数。嵌入方可读取它判断脚本是否发生过热更，或在日志中关联第几次热修。
