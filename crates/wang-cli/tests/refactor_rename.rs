@@ -25,7 +25,8 @@ const OTHER: &str = "fn Refresh() -> int32 { return 8; }\r\n";
 struct Fixture(PathBuf);
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for relative in ["wang.toml", "main.wang", "util.wang", "a_util.wang", "other.wang"] {
+        for relative in ["wang.toml", "wang.lock", "main.wang", "util.wang", "a_util.wang", "other.wang",
+            "Provider.wang", "Spectator.wang", "Hints.wangnav"] {
             let _ = fs::remove_file(self.0.join(relative));
         }
         let _ = fs::remove_dir(&self.0);
@@ -95,6 +96,97 @@ fn parse(out: Capture, code: i32) -> Value {
     let output = String::from_utf8(out.stdout).unwrap();
     assert_eq!(output.lines().count(), 1);
     serde_json::from_str(&output).unwrap()
+}
+
+#[test]
+fn portable_navigation_queries_without_checkout_sources_or_edit_authority() {
+    const MAIN: &str = concat!(
+        "import \"Provider.wang\" as provider;\r\n",
+        "import \"Spectator.wang\" as spare;\r\n",
+        "fn main() { Io.Println(provider.Refresh() + spare.Other()); }\r\n",
+    );
+    const PROVIDER: &str = "fn Refresh() -> int32 { return 7; }\r\n";
+    const SPECTATOR: &str = "fn Other() -> int32 { return 8; }\r\n";
+    let source = Fixture(support::exclusive_temp_dir("checked-refactor-nav-source"));
+    let clone = Fixture(support::exclusive_temp_dir("checked-refactor-nav-clone"));
+    for (p, text) in [("wang.toml", MANIFEST), ("main.wang", MAIN),
+        ("Provider.wang", PROVIDER), ("Spectator.wang", SPECTATOR)] {
+        fs::write(source.0.join(p), text).unwrap();
+    }
+
+    // Lexically invalid local device spelling; no remote host or share.
+    let refused = run_refactor(&source, r"refactor index-export \\.\NUL");
+    assert!(refused.issues.is_empty());
+    assert_eq!(refused.status.and_then(|status| status.code()), Some(1));
+    assert!(refused.stdout.is_empty() && refused.stderr.starts_with(b"E_REFACTOR_INPUT:"));
+
+    let exported = run_refactor(&source, "refactor index-export .");
+    assert!(exported.issues.is_empty());
+    assert_eq!(exported.status.and_then(|status| status.code()), Some(0));
+    assert!(exported.stderr.is_empty() && exported.stdout.starts_with(b"WANGNV01"));
+    assert!(exported.stdout.len() < 1024);
+
+    // Physically different, config-only checkout; no .wang source was copied.
+    fs::write(clone.0.join("wang.toml"), MANIFEST).unwrap();
+    let packet = clone.0.join("Hints.wangnav");
+    fs::write(&packet, &exported.stdout).unwrap();
+    let held_name = fs::canonicalize(&packet).unwrap();
+    let held_name = held_name.to_str().unwrap();
+    assert!(!held_name.chars().any(|c| c == '"' || c.is_control()));
+    let query = |name: &str| parse(run_refactor(&clone,
+        &format!("refactor nav-hints . --index \"{held_name}\" --name {name}")), 0);
+    let unknown = |value: Value| {
+        assert_eq!(value["format"], "wang-refactor-nav-hints/1");
+        assert_eq!(value["status"], "unknown");
+        assert_eq!(value["complete"], false);
+        assert_eq!(value["current"], false);
+        assert!(value["hints"].is_null());
+    };
+    let valid = query("Refresh");
+    assert_eq!(valid["format"], "wang-refactor-nav-hints/1");
+    assert_eq!(valid["status"], "hint");
+    assert_eq!(valid["complete"], false);
+    assert_eq!(valid["current"], false);
+    assert_eq!(valid["hints"]["candidates"], serde_json::json!([{
+        "path": "Provider.wang", "start": 3, "end": 10,
+    }]));
+    assert_eq!(valid["hints"]["limit_reached"], false);
+    assert_eq!(fs::read(&packet).unwrap(), exported.stdout);
+    unknown(query("Absent"));
+    unknown(parse(run_refactor(&clone, &format!(
+        r#"refactor nav-hints \\.\NUL --index "{held_name}" --name Refresh"#)), 0));
+
+
+    fs::write(clone.0.join("wang.toml"), format!("{MANIFEST}\n# changed\n")).unwrap();
+    unknown(query("Refresh"));
+    fs::write(clone.0.join("wang.toml"), MANIFEST).unwrap();
+    fs::write(clone.0.join("wang.lock"), b"changed lock bytes").unwrap();
+    unknown(query("Refresh"));
+    fs::remove_file(clone.0.join("wang.lock")).unwrap();
+
+    // A corrupt packet stays unknown. Then construct a correctly checksummed
+    // traversal-shaped path as pure bytes; the canonical reader must refuse it.
+    let mut forged = exported.stdout.clone();
+    *forged.last_mut().unwrap() ^= 1;
+    fs::write(&packet, &forged).unwrap();
+    unknown(query("Refresh"));
+    let first_path = 8 + 32 + 1 + 2 + 2;
+    assert_eq!(&forged[first_path..first_path+13], b"Provider.wang");
+    forged[first_path..first_path+13].copy_from_slice(b"../../xx.wang");
+    let footer = forged.len() - 32;
+    let sum = Sha256::digest(&forged[..footer]);
+    forged[footer..].copy_from_slice(&sum);
+    fs::write(&packet, &forged).unwrap();
+    unknown(query("Refresh"));
+    assert_eq!(fs::read(&packet).unwrap(), forged);
+    assert_eq!(fs::read(clone.0.join("wang.toml")).unwrap(), MANIFEST.as_bytes());
+    assert!(!clone.0.join("main.wang").exists());
+    assert!(!clone.0.join("Provider.wang").exists());
+    assert!(!clone.0.join("Spectator.wang").exists());
+    for (p, text) in [("wang.toml", MANIFEST), ("main.wang", MAIN), ("Provider.wang", PROVIDER),
+        ("Spectator.wang", SPECTATOR)] {
+        assert_eq!(fs::read(source.0.join(p)).unwrap(), text.as_bytes());
+    }
 }
 
 #[test]

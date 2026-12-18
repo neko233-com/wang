@@ -360,6 +360,101 @@ pub(crate) enum LocalRangePreviewError {
     Output,
 }
 
+const NAVIGATION_CONFIG_BYTES: u64 = 64 * 1024;
+
+fn navigation_manifest_request(request: &Path) -> io::Result<PathBuf> {
+    let cwd;
+    let path = if request.as_os_str() == "." {
+        cwd = std::env::current_dir()?;
+        cwd.as_path()
+    } else {
+        request
+    };
+    // Do not Path::join a verbatim input: Windows joins can normalize
+    // components before explicit_path gets to reject the raw spelling.
+    let raw = path.to_str().ok_or_else(refused)?;
+    let suffix = "\\wang.toml";
+    if raw.is_empty() || raw.ends_with(['\\', '/'])
+        || raw.encode_utf16().take(MAX_PATH_UNITS + 1).count() > MAX_PATH_UNITS - suffix.len()
+    {
+        return Err(refused());
+    }
+    // HeldBundleFile::open_bounded runs explicit_path on these exact bytes,
+    // rejects unsupported DOS roots, and checks GetDriveType before any open.
+    Ok(PathBuf::from(format!("{raw}{suffix}")))
+}
+
+fn read_navigation_config(held: &mut Held) -> io::Result<Vec<u8>> {
+    held.check()?;
+    let length = held.file.metadata()?.len();
+    if length > NAVIGATION_CONFIG_BYTES { return Err(refused()); }
+    let mut raw = Vec::with_capacity(length as usize);
+    (&mut held.file).take(length + 1).read_to_end(&mut raw)?;
+    if raw.len() as u64 != length || held.file.metadata()?.len() != length {
+        return Err(refused());
+    }
+    held.check()?;
+    Ok(raw)
+}
+
+fn open_navigation_lock(path: &Path) -> io::Result<Option<Held>> {
+    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    match Held::open(path.to_owned(), false) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(error) if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// New navigation only. Raw fixed local-drive admission, held ordinary
+/// ancestry and fixed config bytes precede any callback. Keep those handles
+/// through acceptance. A missing lock is only an observed absence here.
+pub(crate) fn with_navigation_package<T>(
+    request: &Path, inspect: impl FnOnce(&Path, &[u8], Option<&[u8]>) -> T,
+) -> io::Result<T> {
+    let path = navigation_manifest_request(request)?;
+    let mut manifest = HeldBundleFile::open_bounded(&path, 1, NAVIGATION_CONFIG_BYTES)?;
+    let raw = read_navigation_config(&mut manifest.held)?;
+    let root = manifest.parent()?.path.clone();
+    if root.as_os_str().encode_wide().count() > MAX_PATH_UNITS - "\\wang.lock".len() {
+        return Err(refused());
+    }
+    // The parent comes from the admitted, still-held manifest chain; only this
+    // fixed ordinary leaf is considered, never a path taken from the packet.
+    let lock_path = root.join("wang.lock");
+    let mut lock = open_navigation_lock(&lock_path)?;
+    if lock.as_ref().is_some_and(|file| file.id.volume != manifest.held.id.volume) {
+        return Err(refused());
+    }
+    let lock_bytes = lock.as_mut().map(read_navigation_config).transpose()?;
+    let result = inspect(&root, &raw, lock_bytes.as_deref());
+    manifest.check()?;
+    match (&lock, &lock_bytes) {
+        (Some(file), Some(bytes)) => {
+            file.check()?;
+            if file.file.metadata()?.len() != bytes.len() as u64 { return Err(refused()); }
+        }
+        (None, None) if open_navigation_lock(&lock_path)?.is_none() => {}
+        _ => return Err(refused()),
+    }
+    Ok(result)
+}
+
+/// Advisory navigation input only. Reuse the existing exact ordinary local
+/// file custody, without interpreting a bundle or consulting approval/store.
+pub(crate) fn with_navigation_packet<T>(
+    request: &Path, inspect: impl FnOnce(&[u8]) -> T,
+) -> io::Result<T> {
+    let mut source = HeldBundleFile::open_bounded(request, 1, 256 * 1024)?;
+    let mut bytes = Vec::with_capacity(source.length as usize);
+    (&mut source.held.file).take(source.length + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != source.length { return Err(refused()); }
+    source.check()?;
+    let inspected = inspect(&bytes);
+    source.check()?;
+    Ok(inspected)
+}
+
 struct HeldPreviewCapsule {
     source: HeldBundleFile,
     bytes: Vec<u8>,

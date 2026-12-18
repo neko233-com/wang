@@ -5,6 +5,8 @@ use serde_json::json;
 use wang_core::editor::refactor::{
     find_usages, plan_rename, rename_patch, rename_patch_multi, rename_patch_with_plan, FORMAT, USAGES_FORMAT,
 };
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+use wang_core::editor::refactor::{export_navigation_index, navigation_hints};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -48,6 +50,25 @@ pub(crate) enum Command {
         #[arg(long)]
         multi_file: bool,
     },
+    /// Export a bounded binary advisory index from ordinary local sources to redirected stdout.
+    /// Use a quiescent, pre-materialized checkout. Never writes a file.
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    IndexExport {
+        /// Absolute fixed local NTFS package root, or . for the current directory.
+        project: PathBuf,
+    },
+    /// Look up advisory declaration locations without opening any source file.
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    NavHints {
+        /// Absolute fixed local NTFS package root (or .) with matching manifest/lock bytes.
+        project: PathBuf,
+        /// Absolute path of one ordinary local index file. No pipe, device, or network path.
+        #[arg(long)]
+        index: PathBuf,
+        /// Exact ASCII function name. Even no results do not prove absence.
+        #[arg(long)]
+        name: String,
+    },
     /// Locate one checked free-function declaration and its direct calls before renaming.
     FindUsages {
         /// Explicit package root containing wang.toml.
@@ -87,6 +108,39 @@ pub(crate) fn run(command: Command) -> i32 {
                     1
                 }
             };
+        }
+        #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+        Command::IndexExport { project } => {
+            let stdout = io::stdout();
+            if std::io::IsTerminal::is_terminal(&stdout) {
+                eprintln!("E_REFACTOR_INDEX_OUTPUT: redirect binary stdout");
+                return 1;
+            }
+            let packet = match export_navigation_index(&project) {
+                Ok(packet) => packet,
+                Err(error) => {
+                    eprintln!("{}: {}", error.code, error.message);
+                    return 1;
+                }
+            };
+            let mut out = stdout.lock();
+            if out.write_all(&packet).and_then(|()| out.flush()).is_err() {
+                eprintln!("E_REFACTOR_INDEX_OUTPUT: could not write the complete index");
+                return 1;
+            }
+            return 0;
+        }
+        #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+        Command::NavHints { project, index, name } => {
+            let hints = navigation_hints(&project, &index, &name);
+            let status = if hints.is_some() { "hint" } else { "unknown" };
+            (json!({
+                "format": "wang-refactor-nav-hints/1",
+                "status": status,
+                "complete": false,
+                "current": false,
+                "hints": hints,
+            }), 0)
         }
         Command::Rename { project, file, at_byte, replacement, expect_snapshot } => {
             match plan_rename(&project, &file, at_byte, &replacement, expect_snapshot.as_deref()) {

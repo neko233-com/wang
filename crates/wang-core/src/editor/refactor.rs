@@ -18,6 +18,10 @@ use crate::{
     Type,
 };
 
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+mod nav_hint;
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+pub use nav_hint::{export_navigation_index, navigation_hints, NavigationCandidate, NavigationHints};
 mod patch;
 
 const MAX_EDITS: usize = 2048;
