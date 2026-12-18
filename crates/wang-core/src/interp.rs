@@ -1967,11 +1967,20 @@ impl<H: Host> Vm<H> {
     }
 
     fn finish_main_success(&mut self, value: Value) -> i32 {
-        // Keep the legacy successful wait and exit-code conversion.
+        // Preserve the successful wait before projecting the entry status.
         self.join_coroutines();
         match value {
             Value::Int(code) => code as i32,
             Value::UInt(code) => code as i32,
+            // Match the native Bool status only for a checked Bool entry,
+            // not a Bool value returned by an erased or specialized entry.
+            Value::Bool(flag) if self.project.as_ref().is_some_and(|project| {
+                !project.is_hosted_source_only()
+                    && !project.uses_typed_tasks()
+                    && project.main_key()
+                        .and_then(|key| project.functions.get(&key))
+                        .is_some_and(|entry| entry.ret == Type::Bool)
+            }) => i32::from(flag),
             _ => 0,
         }
     }

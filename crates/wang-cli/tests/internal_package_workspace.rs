@@ -596,6 +596,38 @@ const MEMBER_TEST_FILES: &[(&str, &str)] = &[
 ];
 
 #[test]
+fn stock_plain_bool_main_status_matches_plugin_free_native() {
+    const FILES: &[(&str, &str)] = &[
+        ("wang.toml", "[package]\nname='demo'\nentry='demo.wang'\n[modules]\nallow=['Os']\n"),
+        ("demo.wang", "fn main() -> bool { return Os.Args().Len() == 1; }\n"),
+        ("erased/wang.toml", "[package]\nname='erased'\nentry='main.wang'\n"),
+        ("erased/main.wang", "fn main() -> any { return true; }\n"),
+    ];
+    let fixture = Scratch::from_files(FILES);
+    let built = fixture.cli(".", "build-bin demo.wang --no-plugins -o native", 0);
+    assert!(built.stderr.is_empty());
+    let image = fixture.path("native/demo.exe");
+    let size = fs::metadata(&image).unwrap().len();
+    assert!((1..=2 * 1024 * 1024).contains(&size));
+    assert!(fs::read(&image).unwrap().starts_with(b"MZ"));
+
+    for (source_args, native_args, code) in [
+        ("run demo.wang", "", 0),
+        ("run demo.wang -- true", "true", 1),
+    ] {
+        let vm = fixture.cli(".", source_args, code);
+        let pe = fixture.capture(&image, &fixture.path("temp"), native_args, code);
+        assert!(vm.stdout.is_empty() && vm.stderr.is_empty());
+        assert!(pe.stdout.is_empty() && pe.stderr.is_empty());
+    }
+    let erased = fixture.cli("erased", "run .", 0);
+    assert!(erased.stdout.is_empty() && erased.stderr.is_empty());
+    assert!(!fixture.path("erased/wang.lock").exists());
+    assert!(!fixture.path("wang.lock").exists());
+    assert!(fs::read_dir(fixture.path("home")).unwrap().next().is_none());
+}
+
+#[test]
 fn stock_workspace_member_lists_and_runs_only_checked_entry_cases() {
     use serde_json::{json, Value};
     let scratch = Scratch::from_files(MEMBER_TEST_FILES);
