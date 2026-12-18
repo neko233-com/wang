@@ -412,6 +412,14 @@ wang module export .\MyModule > .\MyModule.wangtr
 
 二进制帧写入非终端 stdout，内容 ID 写入 stderr。内容 ID 不是发布来源、签名或使用许可。该命令不查询也不修改账户策略或共享库，不安装、不启用、不联网、不写项目锁。重定向由 shell 处理，失败时可能留下空文件或不完整文件；检查退出码后再使用结果。
 
+接收方拿到普通离线包后，可在 Windows x64/MSVC 上只读核对其内容：
+
+```bat
+wang module verify "C:\Received\MyModule.wangtr" --content-id "<trusted-separate-id>"
+```
+
+把占位符替换成从独立可信渠道取得的内容 ID（64 个小写十六进制字符），不要采信待核对的包自己提供的值。它是规范索引的 SHA-256，不是整个包文件的 SHA-256。命令只接受本机普通文件的绝对路径，核对 `WANGTR01` 索引和实际成员字节；成功输出 `verified <content-id>`。不接受选版规划包，不检查 Wang 源码语义，不证明来源、签名或授权，也不解包、不写共享库、不安装、不启用依赖。
+
 ## 8. 构建与交付形态
 
 > 原生构建见 [Cranelift](aot-cranelift.md)，源码归档见 [wanglib-packaging](../openspec/specs/wanglib-packaging/spec.md)。旧源码导出调用方请先读[迁移说明](aot.md#consumers)。
