@@ -40,6 +40,7 @@ const SCOPE: Refusal = Refusal { code: "E_REFACTOR_SCOPE", message: "this symbol
 const NAME: Refusal = Refusal { code: "E_REFACTOR_NAME", message: "replacement is identical, invalid, reserved, or appears as an identifier in the checked graph" };
 const BOUNDS: Refusal = Refusal { code: "E_REFACTOR_LIMIT", message: "edit count, byte budget, or exact-token validation refused the plan" };
 const PATCH: Refusal = Refusal { code: "E_REFACTOR_OVERLAY", message: "edited in-memory graph does not preserve the exact checked call sites" };
+const PLAN_MISMATCH: Refusal = Refusal { code: "E_REFACTOR_PLAN_MISMATCH", message: "expected rename plan is malformed or does not match the exact checked target and edits" };
 const STALE: Refusal = Refusal { code: "E_REFACTOR_STALE", message: "the expected snapshot is stale or checked inputs changed before the plan was emitted" };
 
 #[derive(Debug, Serialize)]
@@ -52,6 +53,8 @@ pub struct SnapshotInput {
 pub struct RenamePlan {
     pub scope: &'static str,
     pub snapshot_sha256: String,
+    pub snapshot_symbol_id: String,
+    pub plan_sha256: String,
     pub inputs: Vec<SnapshotInput>,
     pub declaration_file: String,
     pub declaration_start: usize,
@@ -72,6 +75,7 @@ pub struct SymbolSite {
 pub struct UsageReport {
     pub scope: &'static str,
     pub snapshot_sha256: String,
+    pub snapshot_symbol_id: String,
     pub inputs: Vec<SnapshotInput>,
     pub name: String,
     pub declaration: SymbolSite,
@@ -318,8 +322,62 @@ struct SelectedSymbol {
     captured: BTreeMap<ExprId, CallSite>,
 }
 
+fn is_sha256_pin(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn hash_field(hash: &mut Sha256, value: impl AsRef<[u8]>) {
+    let value = value.as_ref();
+    hash.update((value.len() as u64).to_le_bytes());
+    hash.update(value);
+}
+
+fn hash_count(hash: &mut Sha256, value: usize) {
+    hash_field(hash, (value as u64).to_le_bytes());
+}
+
+// The checked declaration is the identity, not the cursor, displayed name,
+// transient module ordinal or a cross-version ID. It expires with this graph.
+fn snapshot_symbol_id(base: &Snapshot, symbol: &SelectedSymbol) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"wang-refactor-snapshot-symbol/1\0");
+    hash_field(&mut hash, base.sha.as_bytes());
+    hash_field(&mut hash, b"free-function");
+    hash_field(&mut hash, base.names[symbol.owner].as_bytes());
+    hash_count(&mut hash, symbol.token.start as usize);
+    hash_count(&mut hash, symbol.token.end as usize);
+    hash_field(&mut hash, symbol.name.as_bytes());
+    format!("wref1:{}", hex(&hash.finalize()))
+}
+
+// Already-bounded, ordered checked edits. Do not hash JSON, command spelling,
+// patch presentation, or an absolute path; they aren't part of the change.
+fn rename_plan_sha256(
+    snapshot: &str, symbol: &str, old: &str, replacement: &str, files: &[PlannedFile],
+) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"wang-refactor-rename-plan/1\0");
+    for value in [snapshot, symbol, old, replacement] {
+        hash_field(&mut hash, value.as_bytes());
+    }
+    hash_count(&mut hash, files.len());
+    for file in files {
+        for value in [&file.path, &file.base_sha256, &file.result_sha256] {
+            hash_field(&mut hash, value.as_bytes());
+        }
+        hash_count(&mut hash, file.edits.len());
+        for edit in &file.edits {
+            hash_count(&mut hash, edit.start);
+            hash_count(&mut hash, edit.end);
+            hash_field(&mut hash, edit.old.as_bytes());
+            hash_field(&mut hash, edit.replacement.as_bytes());
+        }
+    }
+    hex(&hash.finalize())
+}
+
 fn open_snapshot(project: &Path, expected: Option<&str>) -> Result<(LocalWorkspaceRoot, Snapshot), Refusal> {
-    if expected.is_some_and(|value| value.len() != 64 || !value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
+    if expected.is_some_and(|value| !is_sha256_pin(value)) {
         return Err(INPUT);
     }
     let root = LocalWorkspaceRoot::open(project).map_err(|_| INPUT)?;
@@ -417,8 +475,10 @@ pub fn find_usages(
     }
     ensure_current(project, &root, &base)?;
     let inputs = snapshot_inputs(&base);
+    let snapshot_symbol_id = snapshot_symbol_id(&base, &symbol);
     Ok(UsageReport {
-        scope: LOCAL_SCOPE, snapshot_sha256: base.sha, inputs, name: symbol.name, declaration, usages,
+        scope: LOCAL_SCOPE, snapshot_sha256: base.sha, snapshot_symbol_id,
+        inputs, name: symbol.name, declaration, usages,
     })
 }
 
@@ -444,7 +504,7 @@ pub fn plan_rename(
 pub fn rename_patch(
     project: &Path, file: &str, offset: usize, replacement: &str, expected: &str,
 ) -> Result<Vec<u8>, Refusal> {
-    checked_rename_patch(project, file, offset, replacement, expected, PatchMode::Single)
+    checked_rename_patch(project, file, offset, replacement, expected, None, PatchMode::Single)
 }
 
 /// Export one checked local rename as a deterministic, bounded multi-file
@@ -452,20 +512,37 @@ pub fn rename_patch(
 pub fn rename_patch_multi(
     project: &Path, file: &str, offset: usize, replacement: &str, expected: &str,
 ) -> Result<Vec<u8>, Refusal> {
-    checked_rename_patch(project, file, offset, replacement, expected, PatchMode::Multi)
-        .map_err(|error| if error.code == patch::HANDOFF.code { patch::MULTI_HANDOFF } else { error })
+    checked_rename_patch(project, file, offset, replacement, expected, None, PatchMode::Multi)
+}
+
+/// Hand off the exact previously checked change, not only the same source
+/// graph. This is still a read-only patch producer and grants no write.
+pub fn rename_patch_with_plan(
+    project: &Path, file: &str, offset: usize, replacement: &str, expected_snapshot: &str,
+    expected_plan: &str, multi_file: bool,
+) -> Result<Vec<u8>, Refusal> {
+    let mode = if multi_file { PatchMode::Multi } else { PatchMode::Single };
+    checked_rename_patch(project, file, offset, replacement, expected_snapshot, Some(expected_plan), mode)
 }
 
 fn checked_rename_patch(
-    project: &Path, file: &str, offset: usize, replacement: &str, expected: &str, mode: PatchMode,
+    project: &Path, file: &str, offset: usize, replacement: &str, expected: &str,
+    expected_plan: Option<&str>, mode: PatchMode,
 ) -> Result<Vec<u8>, Refusal> {
-    if expected.len() != 64
-        || !expected.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(STALE);
+    if !is_sha256_pin(expected) { return Err(STALE); }
+    if expected_plan.is_some_and(|pin| !is_sha256_pin(pin)) { return Err(PLAN_MISMATCH); }
+    let (plan, rendered) = prepare_rename(project, file, offset, replacement, Some(expected), mode)
+        .map_err(|error| {
+            if matches!(mode, PatchMode::Multi) && error.code == patch::HANDOFF.code {
+                patch::MULTI_HANDOFF
+            } else {
+                error
+            }
+        })?;
+    if expected_plan.is_some_and(|pin| pin != plan.plan_sha256.as_str()) {
+        return Err(PLAN_MISMATCH);
     }
-    prepare_rename(project, file, offset, replacement, Some(expected), mode)?
-        .1.ok_or(patch::HANDOFF)
+    rendered.ok_or(if matches!(mode, PatchMode::Multi) { patch::MULTI_HANDOFF } else { patch::HANDOFF })
 }
 
 fn prepare_rename(
@@ -531,9 +608,12 @@ fn prepare_rename(
     ensure_current(project, &root, &base)?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let inputs = snapshot_inputs(&base);
+    let snapshot_symbol_id = snapshot_symbol_id(&base, &symbol);
+    let plan_sha256 = rename_plan_sha256(&base.sha, &snapshot_symbol_id, name, replacement, &files);
     Ok((RenamePlan {
         scope: LOCAL_SCOPE,
-        snapshot_sha256: base.sha, inputs, declaration_file: base.names[owner].clone(),
+        snapshot_sha256: base.sha, snapshot_symbol_id, plan_sha256,
+        inputs, declaration_file: base.names[owner].clone(),
         declaration_start: token.start as usize, declaration_end: token.end as usize,
         old: name.to_owned(), replacement: replacement.to_owned(), files,
     }, rendered))

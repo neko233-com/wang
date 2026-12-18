@@ -43,6 +43,13 @@ fn run_rename(fixture: &Fixture, verb: &str, from: &str, offset: usize, name: &s
 fn run_rename_mode(
     fixture: &Fixture, verb: &str, from: &str, offset: usize, name: &str, pin: Option<&str>, multi_file: bool,
 ) -> Capture {
+    run_rename_checked(fixture, verb, from, offset, name, pin, None, multi_file)
+}
+
+fn run_rename_checked(
+    fixture: &Fixture, verb: &str, from: &str, offset: usize, name: &str,
+    pin: Option<&str>, plan: Option<&str>, multi_file: bool,
+) -> Capture {
     // The Windows Job helper takes an argument tail. All fixture arguments
     // are exact safe ASCII words (file/name/digest), never arbitrary paths.
     let safe_word = |word: &str| !word.is_empty() && word.bytes().all(|byte|
@@ -59,9 +66,19 @@ fn run_rename_mode(
         tail.push_str(" --expect-snapshot ");
         tail.push_str(pin);
     }
+    if let Some(plan) = plan {
+        assert_eq!(verb, "rename-patch");
+        assert!(pin.is_some() && safe_word(plan));
+        tail.push_str(" --expect-plan ");
+        tail.push_str(plan);
+    }
+    run_refactor(fixture, &tail)
+}
+
+fn run_refactor(fixture: &Fixture, tail: &str) -> Capture {
     let mut invocation = Image::new(Path::new(env!("CARGO_BIN_EXE_wang")));
     invocation.cwd = Some(&fixture.0);
-    invocation.tail = &tail;
+    invocation.tail = tail;
     invocation.capture_native_test(Duration::from_secs(20)).expect("owned refactor CLI")
 }
 
@@ -190,7 +207,9 @@ fn checked_rename_patch_hands_off_exact_bytes_without_touching_sources() {
 
     let changed = format!("{SOURCE}// stale\r\n");
     fs::write(fixture.0.join("main.wang"), &changed).unwrap();
-    let stale = run_rename(&fixture, "rename-patch", "main.wang", pos, "draw", Some(pin));
+    let prior_plan = preview["plan"]["plan_sha256"].as_str().unwrap();
+    let stale = run_rename_checked(&fixture, "rename-patch", "main.wang", pos, "draw",
+        Some(pin), Some(prior_plan), false);
     assert!(stale.issues.is_empty());
     assert_eq!(stale.status.and_then(|status| status.code()), Some(1));
     assert!(stale.stdout.is_empty());
@@ -214,7 +233,35 @@ fn checked_rename_patch_hands_off_exact_bytes_without_touching_sources() {
     assert!(refused.stdout.is_empty());
     assert!(refused.stderr.starts_with(b"E_REFACTOR_PATCH_HANDOFF:"));
 
-    let multi = run_rename_mode(&fixture, "rename-patch", "main.wang", pos, "Reload", Some(pin), true);
+    let symbol_id = preview["plan"]["snapshot_symbol_id"].as_str().unwrap();
+    assert_eq!(symbol_id.strip_prefix("wref1:").unwrap().len(), 64);
+    let plan_pin = preview["plan"]["plan_sha256"].as_str().unwrap();
+    assert_eq!(plan_pin.len(), 64);
+    let usages = parse(run_refactor(&fixture,
+        "refactor find-usages . --file a_util.wang --at-byte 3"), 0);
+    assert_eq!(usages["format"], "wang-refactor-usages/1");
+    assert_eq!(usages["report"]["snapshot_sha256"].as_str(), Some(pin));
+    assert_eq!(usages["report"]["snapshot_symbol_id"].as_str(), Some(symbol_id));
+    assert_eq!(usages["report"]["declaration"]["path"], "a_util.wang");
+
+    // Identical display names in two owners share this snapshot, not an identity.
+    let other = parse(run(&fixture, "other.wang", 3, "Reload", Some(pin)), 0);
+    assert_eq!(other["plan"]["snapshot_sha256"].as_str(), Some(pin));
+    assert_ne!(other["plan"]["snapshot_symbol_id"].as_str().unwrap(), symbol_id);
+    assert_ne!(other["plan"]["plan_sha256"].as_str().unwrap(), plan_pin);
+    for (file, at, replacement) in [("other.wang", 3, "Reload"), ("main.wang", pos, "Rerender")] {
+        let mismatch = run_rename_checked(&fixture, "rename-patch", file, at, replacement,
+            Some(pin), Some(plan_pin), true);
+        assert!(mismatch.issues.is_empty());
+        assert_eq!(mismatch.status.and_then(|status| status.code()), Some(1));
+        assert!(mismatch.stdout.is_empty());
+        assert!(mismatch.stderr.starts_with(b"E_REFACTOR_PLAN_MISMATCH:"));
+    }
+
+    // The same checked change can be pinned from its declaration rather
+    // than the alias call used to construct the preview.
+    let multi = run_rename_checked(&fixture, "rename-patch", "a_util.wang", 3, "Reload",
+        Some(pin), Some(plan_pin), true);
     assert!(multi.issues.is_empty());
     assert_eq!(multi.status.and_then(|status| status.code()), Some(0));
     assert!(multi.stderr.is_empty());

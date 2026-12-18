@@ -2,7 +2,9 @@ use std::{io::{self, Write}, path::PathBuf};
 
 use clap::Subcommand;
 use serde_json::json;
-use wang_core::editor::refactor::{find_usages, plan_rename, rename_patch, rename_patch_multi, FORMAT, USAGES_FORMAT};
+use wang_core::editor::refactor::{
+    find_usages, plan_rename, rename_patch, rename_patch_multi, rename_patch_with_plan, FORMAT, USAGES_FORMAT,
+};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -39,6 +41,9 @@ pub(crate) enum Command {
         /// Required checked source snapshot SHA-256 from rename preview.
         #[arg(long)]
         expect_snapshot: String,
+        /// Also require the exact target and edits described by the preview's plan SHA-256.
+        #[arg(long)]
+        expect_plan: Option<String>,
         /// Permit multiple changed files in the same checked package and patch budget.
         #[arg(long)]
         multi_file: bool,
@@ -61,8 +66,10 @@ pub(crate) enum Command {
 
 pub(crate) fn run(command: Command) -> i32 {
     let (value, exit) = match command {
-        Command::RenamePatch { project, file, at_byte, replacement, expect_snapshot, multi_file } => {
-            let checked = if multi_file {
+        Command::RenamePatch { project, file, at_byte, replacement, expect_snapshot, expect_plan, multi_file } => {
+            let checked = if let Some(pin) = expect_plan.as_deref() {
+                rename_patch_with_plan(&project, &file, at_byte, &replacement, &expect_snapshot, pin, multi_file)
+            } else if multi_file {
                 rename_patch_multi(&project, &file, at_byte, &replacement, &expect_snapshot)
             } else {
                 rename_patch(&project, &file, at_byte, &replacement, &expect_snapshot)
