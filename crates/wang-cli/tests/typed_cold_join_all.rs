@@ -308,6 +308,81 @@ fn main() -> int32 {
 }
 
 #[test]
+fn stock_cold_server_wide_join_result_matches_exact_i64_and_keeps_rejection_recoverable() {
+    const WIDE_MANIFEST: &str = "[package]\nname='typed-cold-wide-result'\nversion='1.0.0'\nentry='main.wang'\n";
+    const WIDE: &str = r#"
+async fn worker(n: int64) -> int64 { return n; }
+fn main() -> int32 {
+    let ticket: Task<int64> = Task.Launch(worker, 9007199254740993);
+    let result: Result<int64, int32> = Task.JoinResult(ticket);
+    return match (result) {
+        Result.Ok(value) if (value == 9007199254740993) => 42,
+        Result.Ok(_) => 17,
+        Result.Err(code) => code + 50,
+    };
+}
+"#;
+    let fixture = Fixture(support::exclusive_temp_dir("cold-typed-wide-result"));
+    let pack = fixture.0.join("pack");
+    let run = fixture.0.join("ok");
+    fs::create_dir(&pack).unwrap();
+    fs::create_dir(&run).unwrap();
+    let source = pack.join("main.wang");
+    let manifest = pack.join("wang.toml");
+    let neighbor = WIDE.replacen("9007199254740993", "9007199254740992", 1);
+    let rejection = WIDE.replace("return n;", "Assert(false); return n;");
+    for (index, (text, status)) in [
+        (WIDE, 42), (neighbor.as_str(), 17), (rejection.as_str(), 51),
+    ].into_iter().enumerate() {
+        fs::write(&source, text).unwrap();
+        fs::write(&manifest, WIDE_MANIFEST).unwrap();
+        if index == 0 {
+            let direct = stock(&pack, "run main.wang --error-format json", status);
+            assert!(direct.stdout.is_empty() && direct.stderr.is_empty());
+        }
+        let built = stock(&pack, PACK, 0);
+        assert!(built.stderr.is_empty());
+        let archive = read(&pack, "app.wanglib");
+        let report = read(&pack, "app.pack.json");
+        assert!(archive.len() < 8192 && report.len() < 8192);
+        let header: serde_json::Value = serde_json::from_slice(
+            archive.strip_prefix(b"WANGLIB\x02").unwrap()).unwrap();
+        assert_eq!(header["abi"], 2);
+        assert_eq!(header["target"], "server");
+        assert_eq!(header["files"].as_array().unwrap().len(), 1);
+        assert_eq!(header["files"][0]["source"], text);
+        assert_eq!(header["links"], serde_json::json!([]));
+        assert_eq!(header["required"], if index == 2 { serde_json::json!(["Assert", "Task"]) }
+            else { serde_json::json!(["Task"]) });
+
+        if index == 0 {
+            for (bad, expected) in [
+                (text.replace("Result<int64, int32>", "Result<int32, int32>"), "E_TYPED_TASK_TYPE"),
+                (text.replace("let result:", "let extra: Task<int64> = Task.Launch(worker, 7);\n    let result:"), "E_TYPED_TASK_CONTEXT"),
+                (text.replace("let result:", "let alias = ticket;\n    let result:").replace("JoinResult(ticket)", "JoinResult(alias)"), "E_TYPED_TASK_CONTEXT"),
+            ] {
+                fs::write(&source, bad).unwrap();
+                let denied = stock(&pack, PACK, 1);
+                assert!(denied.stdout.is_empty() && String::from_utf8_lossy(&denied.stderr).contains(expected),
+                    "expected {expected}: {:?}", denied.stderr);
+                assert_eq!(read(&pack, "app.wanglib"), archive);
+                assert_eq!(read(&pack, "app.pack.json"), report);
+            }
+        }
+        fs::remove_file(&source).unwrap();
+        fs::remove_file(&manifest).unwrap();
+        let product = run.join("app.wanglib");
+        fs::rename(pack.join("app.wanglib"), &product).unwrap();
+        only_archive(&run);
+        let cold = stock(&run, RUN, status);
+        assert!(cold.stdout.is_empty() && cold.stderr.is_empty(), "{:?}", cold.stderr);
+        assert_eq!(read(&run, "app.wanglib"), archive);
+        only_archive(&run);
+        fs::remove_file(product).unwrap();
+    }
+}
+
+#[test]
 fn stock_cold_server_join_result_keeps_authored_rejection_recoverable() {
     const RESULT_MANIFEST: &str = "[package]\nname='typed-cold-join-result'\nversion='1.0.0'\nentry='main.wang'\n";
     const RESULT_SOURCE: &str = r#"

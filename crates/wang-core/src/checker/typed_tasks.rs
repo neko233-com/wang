@@ -433,7 +433,9 @@ impl Checker {
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             let admitted = self.profile == ExecutorProfile::FreshSourceTypedDeadline
                 || (group_cancel && self.typed_tasks.grouped && self.nominates_cold_cancel_first())
-                || (mode == crate::ir::TypedObservation::JoinResult && kind == TypedTaskKind::Int32
+                || (mode == crate::ir::TypedObservation::JoinResult
+                    && (kind == TypedTaskKind::Int32
+                        || (kind == TypedTaskKind::Int64 && self.nominates_cold_wide_join_result()))
                     && !self.typed_tasks.grouped && !self.typed_tasks.helper
                     && self.typed_tasks.prior.is_empty() && self.typed_tasks.queued.is_empty()
                     && self.cold_stock_main_body().is_some());
@@ -485,6 +487,25 @@ impl Checker {
             return None;
         }
         self.functions.get(&format!("m{}::main", self.entry))?.body.as_ref()
+    }
+
+    // This admits the lexical kind to checking only. The actual cold
+    // pack/reopen proof must rebind the exact sites, leaf and wide match.
+    fn nominates_cold_wide_join_result(&self) -> bool {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            let Some(body) = self.cold_stock_main_body() else { return false; };
+            matches!(body.stmts.as_slice(), [
+                Stmt::Let { name: ticket, init: launch, mutable: false, .. },
+                Stmt::Let { init: observe, mutable: false, .. },
+                Stmt::Return { value: Some(_), .. },
+            ] if crate::ir::typed_task_launch_operands(launch).is_some()
+                && crate::ir::typed_wait_operand(observe).is_some_and(|(operand, mode)|
+                    mode == crate::ir::TypedObservation::JoinResult
+                    && matches!(&operand.kind, ExprKind::Ident(name) if name == ticket)))
+        }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        { false }
     }
 
     fn nominates_cold_join_all(&self) -> bool {
@@ -634,7 +655,14 @@ impl Checker {
             let key = format!("m{module}::{written}");
             self.structs.get(&key).filter(|def| def.is_value && def.module == module).map(|_| key)
         } else { None };
-        if written != "int32" && !(fresh && written == "int64") && record.is_none() {
+        let wide_result = written == "int64" && (fresh || self.nominates_cold_wide_join_result());
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if written == "int64" && self.profile == ExecutorProfile::ColdTypedDeadline && !wide_result {
+            self.error_code(module, span, "E_TYPED_TASK_CONTEXT",
+                "cold int64 task requires the original direct launch and JoinResult binding");
+            return;
+        }
+        if written != "int32" && !wide_result && record.is_none() {
             self.error_code(module, span, "E_TYPED_TASK_TYPE", "only exact admitted source Task<int32> or Task<int64> is available");
             return;
         }
@@ -802,7 +830,7 @@ impl Checker {
                     .is_some_and(|main| crate::ir::CheckedRootTasks::cold_join_result_for_check(project, main).is_some())
                 { return Vec::new(); }
                 return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
-                    "E_TYPED_TASK_CONTEXT", "cold JoinResult requires one original int32 task and a bounded direct Result match")];
+                    "E_TYPED_TASK_CONTEXT", "cold JoinResult requires one original signed scalar task and a bounded direct Result match")];
             }
             if project.main_key().and_then(|key| project.functions.get(&key))
                 .is_some_and(|main| matches!(crate::ir::CheckedRootTasks::ordinary(project, main),

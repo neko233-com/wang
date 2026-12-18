@@ -851,19 +851,80 @@ impl<'p> CheckedRootTasks<'p> {
             (ticket, launch), (observed, join))?;
         let mut rows = project.typed_task_pairs();
         let (recorded_launch, recorded_wait) = rows.next()?;
+        let shape = TypedResultShape::for_kind(handoff.wait().result)?;
         if rows.next().is_some() || !std::ptr::eq(handoff.launch(), recorded_launch)
             || !std::ptr::eq(handoff.wait(), recorded_wait)
             || handoff.wait().mode != TypedObservation::JoinResult
-            || handoff.wait().result != TypedTaskKind::Int32
             || !handoff.matches_generation(project)
-            || !leaf(project, handoff.worker(), TypedTaskKind::Int32)
+            || !leaf(project, handoff.worker(), shape.kind())
         { return None; }
         let (target, capture) = launch_operands(launch)?;
-        if !matches!(checked_int32_leaf(project, capture, "", 2, &mut 2)?,
-            Int32LeafValue::Constant(_))
-        { return None; }
         let mut ids = vec![launch.id, target.id, capture.id, join.id, handoff.wait().task_use];
-        Self::cold_join_result_suffix(project, result, ticket, observed, &mut ids)
+        match shape {
+            TypedResultShape::I32 => {
+                if !matches!(checked_int32_leaf(project, capture, "", 2, &mut 2)?,
+                    Int32LeafValue::Constant(_))
+                { return None; }
+                Self::cold_join_result_suffix(project, result, ticket, observed, &mut ids)
+            }
+            TypedResultShape::I64 => {
+                if !matches!(capture.kind, ExprKind::Int(_))
+                    || !shape.capture_ready(project, capture)
+                { return None; }
+                Self::cold_wide_join_result_suffix(project, result, ticket, observed, &mut ids)
+            }
+        }
+    }
+
+    fn cold_wide_join_result_suffix(
+        project: &CheckedProject, expr: &Expr, ticket: &str,
+        observed: &str, ids: &mut Vec<ExprId>,
+    ) -> Option<()> {
+        use crate::types::InlineVariant::{Err, Ok};
+        let plan = super::MatchPlan::checked(expr, &project.resolutions)?;
+        let subject = plan.subject;
+        if !matches!(&subject.kind, ExprKind::Ident(name) if name == observed)
+            || project.types.get(subject.id as usize) != Some(&TypedResultShape::I64.layout().ty())
+            || !matches!(project.resolutions.get(subject.id as usize), Some(Res::None))
+            || ids.contains(&subject.id) || ids.contains(&expr.id) || subject.id == expr.id
+            || project.types.get(expr.id as usize) != Some(&Type::Int(IntTy::I32))
+        { return None; }
+        ids.extend([expr.id, subject.id]);
+
+        // Still returns only a small int32 status; the wide value may be
+        // observed once in a proved equality, never cast, returned or kept.
+        let mut arms = plan.arms();
+        let [Some(hit), Some(miss), Some(error), None] =
+            [arms.next(), arms.next(), arms.next(), arms.next()] else { return None; };
+        let super::PatternPlan::InlineSum(Ok, Some(wide)) = hit.pattern else { return None; };
+        let super::PatternPlan::InlineSum(Ok, _) = miss.pattern else { return None; };
+        let super::PatternPlan::InlineSum(Err, Some(code)) = error.pattern else { return None; };
+        if wide == ticket || wide == observed || code == ticket || code == observed
+            || miss.guard.is_some() || error.guard.is_some()
+        { return None; }
+        let guard = hit.guard?;
+        let Some(Res::Compute { op }) = project.resolutions.get(guard.id as usize) else { return None; };
+        let Inputs::Binary(BinOp::Eq, value, literal) = op.bind(guard).ok()? else { return None; };
+        if op.code != Code::Binary(BinOp::Eq) || op.integer.is_some()
+            || project.types.get(guard.id as usize) != Some(&Type::Bool)
+            || !matches!(&value.kind, ExprKind::Ident(name) if name == wide)
+            || !matches!(&literal.kind, ExprKind::Int(_))
+        { return None; }
+        for operand in [value, literal] {
+            if project.types.get(operand.id as usize) != Some(&Type::Int(IntTy::I64))
+                || !matches!(project.resolutions.get(operand.id as usize), Some(Res::None))
+            { return None; }
+        }
+        for id in [guard.id, value.id, literal.id] {
+            if ids.contains(&id) { return None; }
+            ids.push(id);
+        }
+        for status in [hit.result, miss.result] {
+            if !matches!(status.kind, ExprKind::Int(_))
+                || Self::group_result(project, status, &[], ids, 1, true)? != 0
+            { return None; }
+        }
+        (Self::group_result(project, error.result, &[code], ids, 2, true)? == 1).then_some(())
     }
 
     fn cold_join_result_suffix(project: &CheckedProject, expr: &Expr, ticket: &str,
