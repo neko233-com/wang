@@ -176,6 +176,92 @@ fn stopping_one_live_watch_drains_its_pipes_and_leaves_the_other_serving() {
     // b exercises the same bounded cancellation path through Drop.
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn stock_source_watch_keeps_direct_mutable_interface_list_actor_aliases() {
+    const A: &str = r#"
+        interface Reader { fn sample(offset: int32) -> int32; }
+        class Actor implements Reader {
+            bias: int32;
+            fn sample(offset: int32) -> int32 { return self.bias + offset; }
+        }
+        class Safe implements Reader {
+            fn sample(offset: int32) -> int32 { return offset; }
+        }
+        hot var held: Actor = new Actor { bias: 11 };
+        hot var actors: List<Reader> = List.New();
+        fn report(label: string) {
+            let first: Reader = actors[0];
+            let second: Reader = actors[1];
+            let n = actors.Len();
+            let one = first.sample(1);
+            let two = second.sample(2);
+            Io.Println("{label}: {n} {one} {two}");
+        }
+        fn main() {
+            if (actors.Len() == 0) {
+                actors.Push(held);
+                actors.Push(held);
+            }
+            held.bias += 2;
+            report("A");
+            var ticks: int32 = 0;
+            while (ticks < 1200) {
+                if (Fs.Exists("second.release")) {
+                    held.bias += 2;
+                    report("A-continued");
+                    return;
+                }
+                Time.SleepMs(10);
+                ticks += 1;
+            }
+        }
+    "#;
+    let b = A.replace("self.bias + offset", "self.bias * 2 + offset")
+        .replace("bias: 11", "bias: 91")
+        .replace("report(\"A", "report(\"B");
+    let c = b.replace("class Actor implements Reader", "class Actor")
+        .replace("actors.Push(held)", "actors.Push(new Safe {})")
+        .replace("fn main()", "fn trap(n: int32) -> int32 { return 1 / n; } var must_not_start: int32 = trap(0); fn main()")
+        .replace("report(\"B", "report(\"C");
+
+    let fixture = Fixture::new();
+    let main = fixture.0.join("main.wang");
+    fs::write(fixture.0.join("wang.toml"),
+        "[package]\nname='actor-list'\nentry='main.wang'\n[modules]\nallow=['Io','List','Fs','Time']\n",
+    ).unwrap();
+    replace_input(&main, A);
+    let mut command = source_command(&fixture.0, "main.wang");
+    command.arg("--watch").env("WANG_WATCH_STATS", "1");
+    let (child, stdout, stderr) = watch_process::spawn_capped(&command);
+    let mut watcher = Running { child, stdout, stderr };
+    let pid = watcher.child.id();
+    let next = |expected: &str| {
+        let line = watcher.stdout.recv_timeout(Duration::from_secs(8)).expect("missing actor list output");
+        assert_eq!(line, expected);
+    };
+    next("A: 2 14 15");
+    wait_for(&watcher.stderr, "[wang] watching");
+    replace_input(&main, &b);
+    wait_for(&watcher.stderr, "published new program");
+    next("B: 2 31 32");
+
+    replace_input(&main, &c);
+    wait_for(&watcher.stderr, "published new program");
+    let denied = wait_for(&watcher.stderr, "E_HOT_SCHEMA_INCOMPATIBLE");
+    assert!(denied.contains("actors[0]") && denied.contains("paired local implementation")
+        && denied.contains("old module kept serving"), "{denied:?}");
+
+    // Only a post-refusal fixture marker can allow the old generation's
+    // final trace. No buffered pre-refusal heartbeat can satisfy this.
+    fs::File::create_new(fixture.0.join("second.release")).unwrap();
+    next("B-continued: 2 35 36");
+    assert_eq!(watcher.child.id(), pid);
+    watcher.child.finish();
+    assert!(watcher.stdout.try_iter().next().is_none());
+    assert!(!fixture.0.join("wang.lock").exists());
+}
+
 #[test]
 fn same_timestamp_dependency_edit_matches_a_cold_process() {
     let fixture = Fixture::new();

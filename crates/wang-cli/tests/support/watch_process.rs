@@ -67,13 +67,16 @@ impl Invocation {
         Self { dir, tail, block }
     }
 
-    fn capture<'a>(&'a self, watch: &'a mut WatchPoll<'a>) -> io::Result<Output> {
+    fn capture<'a>(&'a self, watch: &'a mut WatchPoll<'a>, cap: Option<usize>) -> io::Result<Output> {
         let mut image = Image::new(Path::new(CLI));
         image.tail = &self.tail;
         image.cwd = Some(&self.dir);
         image.environment = Some(&self.block);
         image.watch = Some(watch);
-        let result = image.capture(Some(BUDGET))?;
+        let result = match cap {
+            Some(bytes) => image.capture_native_test_with_limits(BUDGET, bytes)?,
+            None => image.capture(Some(BUDGET))?,
+        };
         if !result.issues.is_empty() {
             return Err(io::Error::other(format!("{}: {:?}: {}", self.tail, result.issues,
                 String::from_utf8_lossy(&result.stderr))));
@@ -84,7 +87,7 @@ impl Invocation {
 }
 
 pub fn output(command: &Command) -> Output {
-    Invocation::new(command).capture(&mut |_, _, _, _| Ok(false)).unwrap()
+    Invocation::new(command).capture(&mut |_, _, _, _| Ok(false), None).unwrap()
 }
 
 // The supervisor drains both pipes, not two unjoined blocking readers.
@@ -152,6 +155,18 @@ impl Drop for Child {
 }
 
 pub fn spawn(command: &Command) -> (Child, Receiver<String>, Receiver<String>) {
+    spawn_inner(command, None)
+}
+
+// Limit each cumulative pipe (and thus the total bytes/lines the
+// supervisor can forward) for this explicit live fixture. Existing watch
+// tests and the one-shot output helper keep their capture behavior.
+#[allow(dead_code)] // only the source interface-list target opts in
+pub fn spawn_capped(command: &Command) -> (Child, Receiver<String>, Receiver<String>) {
+    spawn_inner(command, Some(8 * 1024))
+}
+
+fn spawn_inner(command: &Command, cap: Option<usize>) -> (Child, Receiver<String>, Receiver<String>) {
     let invocation = Invocation::new(command);
     let (pid, ready) = mpsc::channel();
     let (stop, cancel) = mpsc::channel();
@@ -175,7 +190,7 @@ pub fn spawn(command: &Command) -> (Child, Receiver<String>, Receiver<String>) {
                 forward(stderr, &mut e, &err, false)?;
                 stopped = !exited && !matches!(cancel.try_recv(), Err(mpsc::TryRecvError::Empty));
                 Ok(stopped)
-            })?;
+            }, cap)?;
             // On cancellation publish complete lines only; a final partial
             // write is not necessarily valid UTF-8.
             forward(&result.stdout, &mut o, &out, !stopped)?;

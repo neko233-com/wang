@@ -529,6 +529,9 @@ enum ReloadPolicy {
     Keep,
     HostedSource,
     Source(Option<BTreeSet<String>>),
+    // An explicit offer at the ordinary VM's source-watch safe point,
+    // distinct from the verified host's synchronous Source load.
+    SourceWatch(Option<BTreeSet<String>>),
     Archive(Option<BTreeSet<String>>),
     EmbedArchive(Option<BTreeSet<String>>),
     HostedArchive(Option<BTreeSet<String>>),
@@ -541,7 +544,7 @@ impl ReloadPolicy {
     ) -> Result<Option<&'a BTreeSet<String>>, Vec<Diagnostic>> {
         let (checked, origin) = match self {
             Self::Keep | Self::HostedSource => return Ok(installed.as_ref()),
-            Self::Source(next) => (next, "source watch"),
+            Self::Source(next) | Self::SourceWatch(next) => (next, "source watch"),
             Self::Archive(next) => (next, "archive watch"),
             Self::EmbedArchive(next) => (next, "checked Embed archive"),
             Self::HostedArchive(next) => (next, "native host archive"),
@@ -1150,7 +1153,7 @@ impl<H: Host> Vm<H> {
         allowed: Option<BTreeSet<String>>,
     ) {
         Self::publish_candidate(slot, PendingReload {
-            program, policy: ReloadPolicy::Source(allowed), commit_notice: None, archive_image: None,
+            program, policy: ReloadPolicy::SourceWatch(allowed), commit_notice: None, archive_image: None,
         });
     }
 
@@ -1517,7 +1520,9 @@ impl<H: Host> Vm<H> {
         if let Some(previous) = self.project.as_deref().filter(|_| preserve_hot) {
             let schemas = crate::hot_schema::preflight(previous, project)
                 .map_err(|diagnostic| vec![diagnostic])?;
-            let mut migration = HotMigration::new(previous, project, schemas);
+            let source_watch_lists = matches!(policy, ReloadPolicy::SourceWatch(_))
+                && self.installed_archive_image.is_none();
+            let mut migration = HotMigration::new(previous, project, schemas, source_watch_lists);
             let mut sources = HashMap::new();
             for global in previous.globals_in_initialization_order().filter(|g| g.hot) {
                 let owner = migration.schemas.modules.old[global.module];
@@ -1696,7 +1701,8 @@ impl<H: Host> Vm<H> {
 
         let old_policy = match policy {
             ReloadPolicy::Keep | ReloadPolicy::HostedSource => None,
-            ReloadPolicy::Source(next) | ReloadPolicy::Archive(next) | ReloadPolicy::EmbedArchive(next)
+            ReloadPolicy::Source(next) | ReloadPolicy::SourceWatch(next)
+            | ReloadPolicy::Archive(next) | ReloadPolicy::EmbedArchive(next)
             | ReloadPolicy::HostedArchive(next)
                 => Some(std::mem::replace(&mut self.allowed_modules, next)),
         };
@@ -2457,7 +2463,7 @@ impl<H: Host> Vm<H> {
                 // this VM knows which image is actually still live.
                 return Ok(());
             }
-            let source_watch = matches!(&candidate.policy, ReloadPolicy::Source(_));
+            let source_watch = matches!(&candidate.policy, ReloadPolicy::Source(_) | ReloadPolicy::SourceWatch(_));
             let archive_watch = matches!(&candidate.policy, ReloadPolicy::Archive(_) | ReloadPolicy::HostedArchive(_));
             let commit = move || {
                 #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -4708,6 +4714,7 @@ struct HotMigration<'a> {
     previous: &'a CheckedProject,
     next: &'a CheckedProject,
     schemas: crate::hot_schema::Reload<'a>,
+    source_watch_lists: bool,
     class_owners: crate::hot_schema::class_handle::Owners<'a>,
     arena_owners: hot_arena_refs::Owners,
     // An address is only an identity within the live source graph. Neither
@@ -4722,11 +4729,13 @@ impl<'a> HotMigration<'a> {
         previous: &'a CheckedProject,
         next: &'a CheckedProject,
         schemas: crate::hot_schema::Reload<'a>,
+        source_watch_lists: bool,
     ) -> Self {
         Self {
             previous,
             next,
             schemas,
+            source_watch_lists,
             class_owners: Default::default(),
             arena_owners: Default::default(),
             copies: HashMap::new(),
@@ -4783,23 +4792,27 @@ impl<'a> HotMigration<'a> {
         // The declared storage and its depth authorize this proof, not a
         // normalized read-only view and not a previously copied alias.
         // An unsupported nonempty array must refuse before the copy cache.
-        let interface_array = match (ty, old) {
-            (Type::Array(elem) | Type::List(elem) | Type::ReadOnlyList(elem), Value::Array(items)) => {
+        let interface_elements = match (ty, old) {
+            (Type::Array(elem) | Type::List(elem) | Type::ReadOnlyList(elem),
+                Value::Array(items) | Value::List(items)) => {
                 match elem.as_ref() {
                     Type::Struct(to) if self.next.interfaces.contains_key(to)
                         && !hot_snapshot::read(items, path)?.is_empty() =>
                     {
                         let first_path = format!("{path}[0]");
-                        let Type::Array(from) = prior else {
-                            return Err(hot_interface_array_scope(&first_path));
+                        let unsupported = || match old {
+                            Value::Array(_) => hot_interface_array_scope(&first_path),
+                            _ => hot_interface_list_scope(&first_path),
                         };
-                        let Type::Struct(from) = from.as_ref() else {
-                            return Err(hot_interface_array_scope(&first_path));
+                        let from = match (prior, ty, old) {
+                            (Type::Array(from), Type::Array(_), Value::Array(_)) => from.as_ref(),
+                            (Type::List(from), Type::List(_), Value::List(_))
+                                if self.source_watch_lists => from.as_ref(),
+                            _ => return Err(unsupported()),
                         };
-                        if depth != 0 || !matches!(ty, Type::Array(_))
-                            || !self.previous.interfaces.contains_key(from)
-                        {
-                            return Err(hot_interface_array_scope(&first_path));
+                        let Type::Struct(from) = from else { return Err(unsupported()); };
+                        if depth != 0 || !self.previous.interfaces.contains_key(from) {
+                            return Err(unsupported());
                         }
                         Some(self.schemas.interface_state(
                             self.previous, self.next, from, to, &first_path,
@@ -4847,7 +4860,7 @@ impl<'a> HotMigration<'a> {
         // depth bound without leaking a provisional Rc cycle on rejection.
         // Convert the same layout we cache. A view encountered first
         // must not turn an array into a list for its mutable owner.
-        let value = self.convert(&id.1, &id.2, old, path, depth, interface_array)?;
+        let value = self.convert(&id.1, &id.2, old, path, depth, interface_elements)?;
         self.copies.insert(id, value.clone());
         Ok(value)
     }
@@ -4859,7 +4872,7 @@ impl<'a> HotMigration<'a> {
         old: &Value,
         path: &str,
         depth: usize,
-        mut interface_array: Option<crate::hot_schema::InterfaceState<'_>>,
+        mut interface_elements: Option<crate::hot_schema::InterfaceState<'_>>,
     ) -> Result<Value, String> {
         let mismatch = || format!("`{path}`: expected {}, found {}", ty, hot_snapshot::name(old));
         match (ty, old) {
@@ -4912,7 +4925,7 @@ impl<'a> HotMigration<'a> {
                 let mut out = Vec::with_capacity(borrowed.len());
                 for (index, item) in borrowed.iter().enumerate() {
                     let item_path = format!("{path}[{index}]");
-                    let migrated = if let Some(interface) = &mut interface_array {
+                    let migrated = if let Some(interface) = &mut interface_elements {
                         let (old_layout, new_layout) = interface.concrete(item, &item_path)?;
                         self.migrate_hot_value(&old_layout, &new_layout, item, &item_path, depth + 1)?
                     } else {
@@ -5145,6 +5158,10 @@ impl<'a> HotMigration<'a> {
 
 fn hot_interface_array_scope(path: &str) -> String {
     format!("`{path}`: nonempty hot interface array requires a directly declared hot array of a paired local interface; load cold")
+}
+
+fn hot_interface_list_scope(path: &str) -> String {
+    format!("`{path}`: nonempty hot interface list requires a directly declared hot list of a paired local interface in source watch; load cold")
 }
 
 fn value_from_annotation(ty: &Type, literal: &AnnoValue, path: &str) -> Result<Value, String> {
