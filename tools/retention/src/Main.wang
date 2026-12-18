@@ -1,6 +1,6 @@
 import fs;
 import os;
-import "cli.wang" as cli;
+import "Cli.wang" as cli;
 
 fn main() {
     let selection = cli.options(os.args());

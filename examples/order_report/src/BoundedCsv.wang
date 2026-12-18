@@ -1,6 +1,6 @@
 // Pure byte-window parsing. Filesystem capability belongs to the caller.
 import csvbytes;
-import "report.wang" as report;
+import "Report.wang" as report;
 
 fn chunk_issue(chunk: csvbytes.Chunk) -> string {
     if (chunk.stage == "csv") { return report.csv_error(chunk.batch); }

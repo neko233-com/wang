@@ -1,7 +1,7 @@
 import flags;
 import fs;
 import os;
-import "report.wang" as report;
+import "Report.wang" as report;
 
 pub class Selection {
     ready: bool;

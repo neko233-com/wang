@@ -1,4 +1,4 @@
-import "../src/inventory.wang" as inventory;
+import "../src/Inventory.wang" as inventory;
 
 fn empty_inventory() -> json {
     return Json.Parse(r#"{

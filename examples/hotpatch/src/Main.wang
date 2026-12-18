@@ -1,4 +1,4 @@
-import "room.wang" as room;
+import "Room.wang" as room;
 
 hot var generation: int32 = 1;
 

@@ -1,4 +1,4 @@
-import "./src/report.wang" as report;
+import "./src/Report.wang" as report;
 import yamlconfig;
 
 fn ledger(sep: string) -> string {

@@ -167,7 +167,7 @@ CLI source and archive launchers and the native plugin host MUST transfer their 
 - **List / Array / Set / Queue**：元素按元素类型递归迁移；**Map**：键与值分别递归迁移；**Json / bytes**：复制内容，避免候选初始化失败后污染上一代。
 - 迁移发生在装载阶段、新工程初始化表达式执行之前；被保留的字段跳过 v2 初始化表达式。
 
-- 依据：`crates/wang-core/src/interp.rs`（`migrate_object`、`field_default`、`value_from_annotation`）、`crates/wang-core/tests/hotswap.rs`、`examples/hotpatch/v1.wang` / `v2.wang`
+- 依据：`crates/wang-core/src/interp.rs`（`migrate_object`、`field_default`、`value_from_annotation`）、`crates/wang-core/tests/hotswap.rs`、`examples/hotpatch/V1.wang` / `V2.wang`
 - 约束：新增 class 字段必须按声明递归构造。紧凑 `struct` 不允许作为全局变量或类字段，不属于该迁移路径。
 
 ### Requirement: Explicit default for a newly migrated ordinary enum field
@@ -429,7 +429,7 @@ During preserving hot initialization of an installed VM, dispatching `Sys.Fs*`, 
   - 切换期间最终失败请求数为 0（客户端对瞬时边界可做一次幂等重试）；
   - 换装后业务返回值/标签变为新版本；hot var 计数延续而非重置；
   - 进程 PID 不变；不兼容包被拒绝后旧版本继续应答，bad 包不产生任何响应。
-- 证据脚本：`tests/hotswap-server.ps1`（TCP 回环服务，3 并发 runspace 客户端；统计 total/ok/fail/v1/v2/bad/other）；fixture `examples/hotpatch/srv_v1.wang` / `srv_v2.wang` / `srv_bad.wang`。
+- 证据脚本：`tests/hotswap-server.ps1`（TCP 回环服务，3 并发 runspace 客户端；统计 total/ok/fail/v1/v2/bad/other）；fixture `examples/hotpatch/SrvV1.wang` / `SrvV2.wang` / `SrvBad.wang`。
 - 约束：服务端为顺序 accept 循环；监听句柄用 `hot var listener: int` 保留，避免换装重启 `main` 后重绑同一端口；连接句柄本身不迁移。
 
 #### Scenario: 在服务中换装不兼容插件

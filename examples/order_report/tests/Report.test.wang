@@ -1,5 +1,5 @@
-import "../src/report.wang" as report;
-import "../src/bounded_csv.wang" as bounded;
+import "../src/Report.wang" as report;
+import "../src/BoundedCsv.wang" as bounded;
 import yamlconfig;
 
 fn sample() -> json {

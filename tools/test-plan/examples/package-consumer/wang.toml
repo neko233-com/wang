@@ -1,7 +1,7 @@
 [package]
 name = "test-plan-consumer"
 version = "0.1.0"
-entry = "main.wang"
+entry = "Main.wang"
 
 [dependencies]
 test_plan = { path = "../.." }

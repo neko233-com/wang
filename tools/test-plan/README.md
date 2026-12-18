@@ -4,7 +4,7 @@
 
 ## Bounded Windows input
 
-For local Win64 test discovery, use `wang run tools/test-plan/src/windows.wang -- [--baseline PRIOR.json] [--allow-empty] CURRENT.json`. It uses the same CLI options and planner, but admits each inventory through the Windows held-file reader before JSON parsing: at most 1 MiB (1,048,576 bytes) per input, with one extra byte only to check EOF at the exact limit. Oversized input or malformed UTF-8 returns exit 2 and a diagnostic on stderr, with no report on stdout. The regular-file limit applies independently to current and baseline. The general package entry remains available for other hosts.
+For local Win64 test discovery, use `wang run tools/test-plan/src/Windows.wang -- [--baseline PRIOR.json] [--allow-empty] CURRENT.json`. It uses the same CLI options and planner, but admits each inventory through the Windows held-file reader before JSON parsing: at most 1 MiB (1,048,576 bytes) per input, with one extra byte only to check EOF at the exact limit. Oversized input or malformed UTF-8 returns exit 2 and a diagnostic on stderr, with no report on stdout. The regular-file limit applies independently to current and baseline. The general package entry remains available for other hosts.
 
 The checked VM uses `Bytes.IsValidUtf8` before the existing strict string conversion, so malformed text remains a normal diagnostic. This entry is qualified separately from the general package entry and from native AOT.
 
@@ -21,20 +21,20 @@ $dir = Join-Path ([IO.Path]::GetTempPath()) ("wang-plan-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $dir | Out-Null
 $prior = Join-Path $dir before.json
 $now = Join-Path $dir after.json
-wang test tools/test-plan/examples/before/suite.wang --list --json > $prior
+wang test tools/test-plan/examples/before/Suite.wang --list --json > $prior
 if ($LASTEXITCODE) { throw "before discovery failed" }
-wang test tools/test-plan/examples/after/suite.wang --list --json > $now
+wang test tools/test-plan/examples/after/Suite.wang --list --json > $now
 if ($LASTEXITCODE) { throw "after discovery failed" }
 wang run tools/test-plan -- $now
 wang run tools/test-plan -- --baseline $prior $now
 $LASTEXITCODE  # 3: 有已发现的用例丢失
 ```
 
-两边均为 1 文件、4 条可运行、1 条跳过、1 条排除。对比结果 `lost.by_file["suite.wang"]` 中 `changed` 变为有参而被排除，`disabled` 变为 skip，`removed` 消失；`gained` 列出 `added`、`fixed` 和 `restored`。要复核真实修改，可在原选择范围内运行 `wang test tools/test-plan/examples/after/suite.wang restored --strict -j 1`；这是另一次操作，函数过滤是子串而非精确匹配。未列出者先检查注解、签名、选区和改名，不能拿新增用例抵消损失。
+两边均为 1 文件、4 条可运行、1 条跳过、1 条排除。对比结果 `lost.by_file["Suite.wang"]` 中 `changed` 变为有参而被排除，`disabled` 变为 skip，`removed` 消失；`gained` 列出 `added`、`fixed` 和 `restored`。要复核真实修改，可在原选择范围内运行 `wang test tools/test-plan/examples/after/Suite.wang restored --strict -j 1`；这是另一次操作，函数过滤是子串而非精确匹配。未列出者先检查注解、签名、选区和改名，不能拿新增用例抵消损失。
 
 ## 接口与边界
 
-- `wang run tools/test-plan -- [--baseline PRIOR.json] [--allow-empty] CURRENT.json`。也可导入 [inventory.wang](src/inventory.wang) 调用 `plan(current, baseline, compare, allow_empty)`，返回 `ok`（输入有效）、`allowed`（清单策略允许）、`error`、`value`。不用基线时传 `Json.Null(), false`。
+- `wang run tools/test-plan -- [--baseline PRIOR.json] [--allow-empty] CURRENT.json`。也可导入 [Inventory.wang](src/Inventory.wang) 调用 `plan(current, baseline, compare, allow_empty)`，返回 `ok`（输入有效）、`allowed`（清单策略允许）、`error`、`value`。不用基线时传 `Json.Null(), false`。
 - 退出 **0**：帮助，或策略允许。**3**：已产生报告，但发现损失、零行或没有可运行项。`--allow-empty` 仅放行当前 `tests`、`excluded` 均为空且无损失；不能放行全跳过、全排除或丢失。**2**：参数、读取、格式字段、计数或主机错误，不输出报告。JSON 语法错误沿用运行时诊断，非零且无有效报告。消费端同时检查退出码和格式。
 - `wang-test-plan/1` 返回 `host`、`current` 计数、`allowed` 和 `status`（依次判定 `loss`、`empty`、`no-runnable`、`discovered`）。仅比较时给出 `baseline` 计数、`lost` 及 `gained`。两方向均为 `count` 与按文件、函数排序的 `by_file`；值是另一侧的 `missing`、`skip`、`ignore`、`platform:目标` 或 `excluded:原因`。动态键按字面量保存，文件名中的点和括号不是 JSON 路径。
 - 身份是相对文件标签和函数名，区分大小写。`module` 是单次检查图内编号，不作跨次身份。单份清单中同键重复（含不同模块或跨 tests/excluded）直接拒绝。移动或改名按消失和新增处理；同名同文件的实现变化不在范围内。
@@ -43,7 +43,7 @@ $LASTEXITCODE  # 3: 有已发现的用例丢失
 
 ## 核对同一次回归的已有结果
 
-`wang run tools/test-plan -- --case-results CASES.json DISCOVERY.json` 使用同一次的正式 `wang test --list --json` 清单和已有 VM／Native 结果。上面的通用入口使用整文件读取，**没有 1 MiB 上限**，仅用于可信的小型本地 JSON。Windows 如需硬限制，改用持有文件入口 `wang run tools/test-plan/src/windows.wang -- --case-results CASES.json DISCOVERY.json`；只有该入口对两个 JSON 文件各执行独立的 1 MiB 物理输入上限。该模式不能和 `--baseline` 或 `--allow-empty` 合用，不启动测试。
+`wang run tools/test-plan -- --case-results CASES.json DISCOVERY.json` 使用同一次的正式 `wang test --list --json` 清单和已有 VM／Native 结果。上面的通用入口使用整文件读取，**没有 1 MiB 上限**，仅用于可信的小型本地 JSON。Windows 如需硬限制，改用持有文件入口 `wang run tools/test-plan/src/Windows.wang -- --case-results CASES.json DISCOVERY.json`；只有该入口对两个 JSON 文件各执行独立的 1 MiB 物理输入上限。该模式不能和 `--baseline` 或 `--allow-empty` 合用，不启动测试。
 
 DISCOVERY.json 必须是成功的 `wang-tests/1` 清单。CASES.json 必须是 `wang-test-case-results/1` 对象，主机与发现清单完全一致，三个结果字段均为字符串数组；每个字符串是原始 `file::function` 标识。
 

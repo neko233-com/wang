@@ -225,7 +225,7 @@ fn shipped_sources_have_no_stranded_bare_conditions() {
             "scripts/json-field.script.wang",
             "selfhost/back/c.wang",
             "tests/parenthesized-conditions.test.wang",
-            "tools/progress/src/main.wang",
+            "tools/progress/src/Main.wang",
         ]
         .join("\n"),
     };

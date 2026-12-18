@@ -737,7 +737,7 @@ fn room_timers_use_identical_frame_budgets_across_artifacts() {
     let dir = &project.0;
     let sample = repo_root().join("examples/room_timers");
     std::fs::create_dir(dir.join("src")).unwrap();
-    for file in ["wang.toml", "src/main.wang", "src/room.wang"] {
+    for file in ["wang.toml", "src/Main.wang", "src/Room.wang"] {
         std::fs::copy(sample.join(file), dir.join(file)).unwrap();
     }
     let expected = concat!(
@@ -770,7 +770,7 @@ fn order_report_cli_contract() {
     let dir = &project.0;
     let sample = repo_root().join("examples/order_report");
     std::fs::create_dir(dir.join("src")).unwrap();
-    for file in ["wang.toml", "src/main.wang", "src/cli.wang", "src/report.wang", "orders.yaml", "orders.csv"] {
+    for file in ["wang.toml", "src/Main.wang", "src/Cli.wang", "src/Report.wang", "orders.yaml", "orders.csv"] {
         std::fs::copy(sample.join(file), dir.join(file)).unwrap();
     }
     let ledger = std::fs::read_to_string(dir.join("orders.yaml")).unwrap();

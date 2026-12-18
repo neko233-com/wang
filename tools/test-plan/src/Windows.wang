@@ -1,6 +1,6 @@
 import os;
-import "cli.wang" as cli;
-import "windows_manifest.wang" as files;
+import "Cli.wang" as cli;
+import "WindowsManifest.wang" as files;
 
 fn main() {
     let selection = cli.options(os.args());

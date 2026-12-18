@@ -1,4 +1,4 @@
-import "../src/windows_manifest.wang" as files;
+import "../src/WindowsManifest.wang" as files;
 
 @Test
 fn valid_utf8_preserves_a_discovered_identity() {

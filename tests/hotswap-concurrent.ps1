@@ -67,11 +67,11 @@ $fx = Join-Path $work 'fx'
 New-Item -ItemType Directory -Force $fx | Out-Null
 
 foreach ($pair in @(
-    @{ src = 'cc_v1.wang'; lib = 'cc_v1.wanglib' },
-    @{ src = 'cc_v2.wang'; lib = 'cc_v2.wanglib' },
-    @{ src = 'cc_bad.wang'; lib = 'cc_bad.wanglib' }
+    @{ src = 'CcV1.wang'; staged = 'cc_v1.wang'; lib = 'cc_v1.wanglib' },
+    @{ src = 'CcV2.wang'; staged = 'cc_v2.wang'; lib = 'cc_v2.wanglib' },
+    @{ src = 'CcBad.wang'; staged = 'cc_bad.wang'; lib = 'cc_bad.wanglib' }
 )) {
-    $src = Join-Path $fx $pair.src
+    $src = Join-Path $fx $pair.staged
     Copy-Item (Join-Path $repo "examples\hotpatch\$($pair.src)") $src -Force
     $lib = Join-Path $work $pair.lib
     & $wang build-lib $src -o $lib | Out-Host
@@ -81,7 +81,7 @@ foreach ($pair in @(
 # --- 3. native AOT stub with the plugin host -------------------------------
 $pluginsDir = Join-Path $work 'bin-plugins'
 $stubSrc = Join-Path $fx 'stub.wang'
-Copy-Item (Join-Path $repo 'examples\hotpatch\stub.wang') $stubSrc -Force
+Copy-Item (Join-Path $repo 'examples\hotpatch\Stub.wang') $stubSrc -Force
 if ($IsWindows) { throw "Windows native plugin host unavailable; use the hosted Linux reload gate" }
 & $wang build $stubSrc -o $pluginsDir | Out-Host
 $pluginsExe = Get-ChildItem $pluginsDir -Filter *.exe | Select-Object -First 1

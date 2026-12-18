@@ -2,8 +2,8 @@
 // file reads are restricted to Win64 MSVC by the compiler.
 import fs;
 import os;
-import "bounded_csv.wang" as bounded;
-import "cli.wang" as cli;
+import "BoundedCsv.wang" as bounded;
+import "Cli.wang" as cli;
 
 fn main() {
     let selection = cli.options(os.args(), false);

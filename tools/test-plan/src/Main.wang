@@ -1,7 +1,7 @@
 import fs;
 import os;
-import "cli.wang" as cli;
-import "inventory.wang" as inventory;
+import "Cli.wang" as cli;
+import "Inventory.wang" as inventory;
 
 fn document(path: string) -> json {
     let input = fs.read_text_result(path);

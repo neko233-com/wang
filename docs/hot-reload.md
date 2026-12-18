@@ -265,7 +265,7 @@ Windows 真 VM 门闩回归：`cargo test -p wang-core --test f4_hot_publication
 | 覆盖 bad | 拒绝诊断命名冲突槽位；v2 继续应答；bad 不产生任何响应 |
 | 全程 | 最终失败请求数为 0 |
 
-fixture：`examples/hotpatch/srv_v1.wang` / `srv_v2.wang` / `srv_bad.wang`。服务端为顺序 accept 循环；监听句柄用 `hot var listener: int` 保留，避免换装重启 `main` 后重绑同一端口；连接句柄本身不迁移。
+fixture：`examples/hotpatch/SrvV1.wang` / `SrvV2.wang` / `SrvBad.wang`。服务端为顺序 accept 循环；监听句柄用 `hot var listener: int` 保留，避免换装重启 `main` 后重绑同一端口；连接句柄本身不迁移。
 
 ### 1.10 插件 capability gating [implemented 装载链路]（2026-12-08 实测）
 
@@ -420,7 +420,7 @@ tick = 2, log = edited
    - `log`（非 hot）每次重载回到新文件中的初始值；
    - 再改 `hot var counter` 的类型（例如改成 `float64`），类型不匹配，本次换装被拒绝并回滚，旧模块继续服务。
 
-5. 验证失败回滚：把替换包改成字段类型冲突（见 `examples/hotpatch/bad.wang`），装载被拒绝，旧工程状态不被替换，诊断通过 stderr 的 `hot-swap rejected` 行输出。端到端一键脚本：`pwsh tests\hotswap-smoke.ps1`。并发压测与常驻服务换装分别走 `pwsh tests\hotswap-concurrent.ps1`、`pwsh tests\hotswap-server.ps1`（三者均退出码 0 全绿）。
+5. 验证失败回滚：把替换包改成字段类型冲突（见 `examples/hotpatch/Bad.wang`），装载被拒绝，旧工程状态不被替换，诊断通过 stderr 的 `hot-swap rejected` 行输出。端到端一键脚本：`pwsh tests\hotswap-smoke.ps1`。并发压测与常驻服务换装分别走 `pwsh tests\hotswap-concurrent.ps1`、`pwsh tests\hotswap-server.ps1`（三者均退出码 0 全绿）。
 
 ## 归档发布
 

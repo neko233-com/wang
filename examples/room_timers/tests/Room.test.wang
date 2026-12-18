@@ -1,4 +1,4 @@
-import "../src/room.wang" as room;
+import "../src/Room.wang" as room;
 
 @Test
 fn disconnected_player_has_a_strict_grace_deadline() {

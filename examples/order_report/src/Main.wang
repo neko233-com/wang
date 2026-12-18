@@ -1,8 +1,8 @@
 import fs;
 import os;
 import yamlconfig;
-import "cli.wang" as cli;
-import "report.wang" as report;
+import "Cli.wang" as cli;
+import "Report.wang" as report;
 
 fn read_report(text: string, csv: bool, statuses: ReadOnlyList<string>) -> report.Report {
     if (csv) { return report.summarize_csv(text, statuses); }

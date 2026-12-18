@@ -1,6 +1,6 @@
 import flags;
 import os;
-import "inventory.wang" as inventory;
+import "Inventory.wang" as inventory;
 
 pub class Selection {
     ready: bool;

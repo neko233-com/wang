@@ -1,4 +1,4 @@
-import "room.wang" as room;
+import "Room.wang" as room;
 
 fn main() {
     let lobby = room.create(0, 2, 100);

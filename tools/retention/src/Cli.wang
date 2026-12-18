@@ -1,7 +1,7 @@
 import flags;
 import os;
-import "explain.wang" as explain;
-import "impact.wang" as impact;
+import "Explain.wang" as explain;
+import "Impact.wang" as impact;
 
 pub class Selection {
     ready: bool;

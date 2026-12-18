@@ -105,12 +105,12 @@ $fx = Join-Path $work 'fx'
 New-Item -ItemType Directory -Force $fx | Out-Null
 
 foreach ($pair in @(
-    @{ src = 'v1.wang'; lib = 'v1.wanglib' },
-    @{ src = 'v2.wang'; lib = 'v2.wanglib' },
-    @{ src = 'v2.wang'; lib = 'gate.wanglib' },
-    @{ src = 'bad.wang'; lib = 'bad.wanglib' }
+    @{ src = 'V1.wang'; staged = 'v1.wang'; lib = 'v1.wanglib' },
+    @{ src = 'V2.wang'; staged = 'v2.wang'; lib = 'v2.wanglib' },
+    @{ src = 'V2.wang'; staged = 'v2.wang'; lib = 'gate.wanglib' },
+    @{ src = 'Bad.wang'; staged = 'bad.wang'; lib = 'bad.wanglib' }
 )) {
-    $src = Join-Path $fx $pair.src
+    $src = Join-Path $fx $pair.staged
     Copy-Item (Join-Path $repo "examples\hotpatch\$($pair.src)") $src -Force
     $lib = Join-Path $work $pair.lib
     & $wang build-lib $src -o $lib | Out-Host
@@ -127,7 +127,7 @@ Patch-GateHeader $gateLib @('gpu') @('core')
 $pluginsDir = Join-Path $work 'bin-plugins'
 $nopluginsDir = Join-Path $work 'bin-noplugins'
 $stubSrc = Join-Path $fx 'stub.wang'
-Copy-Item (Join-Path $repo 'examples\hotpatch\stub.wang') $stubSrc -Force
+Copy-Item (Join-Path $repo 'examples\hotpatch\Stub.wang') $stubSrc -Force
 if ($IsWindows) { throw "Windows native plugin host unavailable; use the hosted Linux reload gate" }
 & $wang build $stubSrc -o $pluginsDir | Out-Host
 & $wang build $stubSrc -o $nopluginsDir --no-plugins | Out-Host

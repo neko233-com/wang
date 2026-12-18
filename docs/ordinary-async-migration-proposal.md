@@ -16,7 +16,7 @@
 | 现有文件 | 改动与必须保住的证据 |
 |---|---|
 | `examples/async.wang` | `Player.load`、`fetch_score`、`identity`、`main` 改 `fn`，删除 3 处前缀。建议把原演示移至 `examples/sync-calls.wang`，保留 `player = Neko, score = 427`；`async/await ok` 是旧冒烟标记，不再把同步示例称作 async。原 `examples/async.wang` 留给真实 typed demo，同次更新门禁和文档预期。 |
-| `examples/hotpatch/src/main.wang` | 只删 main 的 async，无 await；保留 room 调用、hot generation、冷归档输出 `server room-42 generation=1` 与现有热重载。此例不能用 typed async 根替代。 |
+| `examples/hotpatch/src/Main.wang` | 只删 main 的 async，无 await；保留 room 调用、hot generation、冷归档输出 `server room-42 generation=1` 与现有热重载。此例不能用 typed async 根替代。 |
 | `tests/l01-keyword-contract.wang` | double/main 改 `fn`，直接执行 `double(go(20))`；保留 go、wang、上下文名字与 VM/默认 PE 精确 `42 / 43 / 44 / 15`。原关键字拒绝仍保留，用新的真实 async 例证明允许位置。 |
 | `tests/typed-operators.test.wang` | nested_add/sync_score 改 `fn`，两个有序直接调用仍使 sync_score(40) == 42；保留原有窄值宽度、无符号及左右求值断言和 stdout。 |
 | `tests/typed-task-await.test.wang` | 两个 @test 改 `fn`。保留 `counted(task).Join()`、`counted(task).Await()`、`Task.Join(counted(task))` 各只求值一次；List.Join 和用户 Join 仍各自按正常调用。测试名改为同步契约，不再声称这些调用会挂起。 |

@@ -1,4 +1,4 @@
-import "../src/explain.wang" as explain;
+import "../src/Explain.wang" as explain;
 
 fn module_sample() -> json {
     return Json.Parse(r#"{

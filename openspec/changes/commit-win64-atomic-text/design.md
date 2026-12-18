@@ -1,6 +1,6 @@
 ## Boundaries
 
-The reference is `crates/wang-core/src/builtins.rs` (Sys.FsWriteTextAtomic). `crates/wang-core/stdlib/fs.wang` calls that primitive and panics on an error envelope. `examples/order_report/src/main.wang` refuses an existing output, then calls the wrapper. Keep both consumers and the VM unchanged. Only `crates/wang-aot/src/runtime_types.c` owns the Windows platform fix, after existing capability, sandbox and ancestor/leaf checks. No new user capability is granted.
+The reference is `crates/wang-core/src/builtins.rs` (Sys.FsWriteTextAtomic). `crates/wang-core/stdlib/Fs.wang` calls that primitive and panics on an error envelope. `examples/order_report/src/Main.wang` refuses an existing output, then calls the wrapper. Keep both consumers and the VM unchanged. Only `crates/wang-aot/src/runtime_types.c` owns the Windows platform fix, after existing capability, sandbox and ancestor/leaf checks. No new user capability is granted.
 
 ## Sequence and ownership
 

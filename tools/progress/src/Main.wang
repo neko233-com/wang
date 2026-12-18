@@ -1,6 +1,6 @@
 import fs;
 import os;
-import "report.wang" as report;
+import "Report.wang" as report;
 
 fn fail(message: string) {
     os.stdio_write("stderr", "wang-progress: " + message + "\n");

@@ -1,4 +1,4 @@
-import "codec.wang" as codec;
+import "Codec.wang" as codec;
 import fs;
 
 fn publish_locked(max_input: int32) -> string {

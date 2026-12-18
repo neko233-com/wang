@@ -26,8 +26,8 @@ It works with the normal and bounded Windows entries and does not require
 
 ```powershell
 wang run tools/retention -- --affected m4 tools/retention/examples/impact.pack.json
-wang run tools/retention/src/windows.wang -- --affected m4 tools/retention/examples/impact.pack.json
-wang test tools/retention/tests/impact.test.wang
+wang run tools/retention/src/Windows.wang -- --affected m4 tools/retention/examples/impact.pack.json
+wang test tools/retention/tests/Impact.test.wang
 ```
 
 The source-only example is a synthetic manifest, not a build receipt. Its
@@ -50,7 +50,7 @@ manifest. Source fixtures are pending the consolidated Windows campaign.
 For an explicit Win64 source-VM read, use:
 
 ```powershell
-wang run tools/retention/src/windows.wang -- --list --imports build/hello/wang.pack.json
+wang run tools/retention/src/Windows.wang -- --list --imports build/hello/wang.pack.json
 ```
 
 This entry shares the normal options, JSON parser, and report renderer. It uses the Windows held-file reader, accepts up to 1 MiB (1,048,576 bytes) with one extra byte only to check EOF, and validates UTF-8 before JSON parsing. An over-limit or invalid UTF-8 file returns exit 1 with `LimitExceeded` or `InvalidUtf8` on stderr and no report on stdout. The default package entry above and its other-platform behavior are unchanged. The bounded entry is not an AOT qualification.

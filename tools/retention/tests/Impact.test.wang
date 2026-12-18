@@ -1,4 +1,4 @@
-import "../src/impact.wang" as impact;
+import "../src/Impact.wang" as impact;
 
 fn sample() -> json {
     return Json.Parse(r#"{"format":"wang-pack/1","target":"bin-aot","entry_module":0,"retention":{"format":"wang-retention/1","granularity":"module","triple":"fixture","modules":[{"id":12,"file":"preview.wang","state":"included","excluded":false,"imports":[0],"packages":[]},{"id":10,"file":"cache.wang","state":"included","excluded":false,"imports":[4],"packages":[]},{"id":90,"file":"isolated.wang","state":"included","excluded":false,"imports":[],"packages":[]},{"id":4,"file":"schema.wang","state":"excluded","excluded":true,"imports":[2],"packages":[]},{"id":0,"file":"main.wang","state":"included","excluded":false,"imports":[10,2],"packages":[]},{"id":2,"file":"cache.wang","state":"included","excluded":false,"imports":[4],"packages":[]}],"image":{"bytes":100,"linked_bytes":100,"appended_bytes":0},"object":{"bytes":42}}}"#);

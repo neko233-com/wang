@@ -1,6 +1,6 @@
 // Explicit fixture only: no file reads or cross-platform test discovery.
-import "src/windows_manifest.wang" as files;
-import "src/explain.wang" as explain;
+import "src/WindowsManifest.wang" as files;
+import "src/Explain.wang" as explain;
 
 fn main() {
     let source = r#"{

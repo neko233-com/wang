@@ -6,7 +6,7 @@ await opcodes. Replace seven declarations and six prefix waits:
 
 | Source | What must not change |
 |---|---|
-| `examples/hotpatch/src/main.wang` | The room import, scalar hot state, output and archive entry. |
+| `examples/hotpatch/src/Main.wang` | The room import, scalar hot state, output and archive entry. |
 | `tests/l01-keyword-contract.wang` | The contextual names, direct nested arithmetic, coroutine launches and their delivery order. |
 | `tests/typed-operators.test.wang` | Both additions, signed width, unsigned output, short-circuit and operand order. |
 | `tests/task-join-boundary.test.wang` | Instance Join, static Task.Join and instance Await with pending and terminal targets; a live waiter still receives false for a cancelled target. |

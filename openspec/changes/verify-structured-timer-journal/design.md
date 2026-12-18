@@ -1,6 +1,6 @@
 ## Context
 
-[Room timers](../../../examples/room_timers/src/room.wang) consume batches in order. The [timer tests](../../../crates/wang-core/stdlib/tests/timer.test.wang) exercise coalescing and ties. The [existing structured test](../../../tests/structured-log.test.wang) checks a single file. Neither provides a journal across both sinks and two rollovers.
+[Room timers](../../../examples/room_timers/src/Room.wang) consume batches in order. The [timer tests](../../../crates/wang-core/stdlib/tests/Timer.test.wang) exercise coalescing and ties. The [existing structured test](../../../tests/structured-log.test.wang) checks a single file. Neither provides a journal across both sinks and two rollovers.
 
 ## Goals / Non-Goals
 

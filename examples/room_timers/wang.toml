@@ -1,5 +1,5 @@
 [package]
 name = "room-timers"
 version = "0.1.0"
-entry = "src/main.wang"
+entry = "src/Main.wang"
 description = "Drive reconnect deadlines and periodic room checkpoints with a frame budget"

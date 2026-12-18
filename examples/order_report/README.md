@@ -21,12 +21,12 @@ For CSV, pass `--csv` or `-c` explicitly. See [orders.csv](orders.csv). The firs
 
 The normal `--csv` path reads the whole text file before parsing. Its input is limited to 1,048,576 Unicode scalars, 4,096 per record and 10,000 data records. Both CSV modes share status filtering, duplicate checks, exact totals and JSON output with YAML.
 
-The separate source entry `src/windows.wang` is the explicit Win64 bounded
+The separate source entry `src/Windows.wang` is the explicit Win64 bounded
 CSV path. It shares `-p`, `-s`, `-o`, help, and the same report renderer
 with the normal entry; its sole input format is CSV.
 
 ```powershell
-wang run examples/order_report/src/windows.wang -- -p examples/order_report/orders.csv
+wang run examples/order_report/src/Windows.wang -- -p examples/order_report/orders.csv
 ```
 
 The Win64 file primitive admits up to **1,048,576 bytes** before CSV parsing.
@@ -49,4 +49,4 @@ With no filters, the expected totals are **CNY 60.17 paid, 4.20 refunded, 55.97 
 
 By default the report goes to stdout. With `-o PATH`, the app checks for an existing path before an atomic write. This is not an exclusive create: do not use concurrent writers. The parent directory must exist.
 
-Exit codes: 0 for success or help, 2 for invalid arguments, 1 for application-reported input errors or an existing output. Parser and filesystem exceptions use the host runtime's error path. See [the regression cases](tests/report.test.wang). The [CLI regression](../../crates/wang-cli/tests/cli_tools.rs) compares compact JSON, pretty JSON, output files and error exits for the VM, `.wanglib` and native builds. See the [Windows x64 run](../../docs/validation/foundation-69a39d0.md).
+Exit codes: 0 for success or help, 2 for invalid arguments, 1 for application-reported input errors or an existing output. Parser and filesystem exceptions use the host runtime's error path. See [the regression cases](tests/Report.test.wang). The [CLI regression](../../crates/wang-cli/tests/cli_tools.rs) compares compact JSON, pretty JSON, output files and error exits for the VM, `.wanglib` and native builds. See the [Windows x64 run](../../docs/validation/foundation-69a39d0.md).

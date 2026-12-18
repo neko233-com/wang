@@ -15,7 +15,7 @@ Use the **inner** 44 bytes from the default example, not its enclosing pack. Exa
 4c564c54020000000300000024000000070000000c0000001e000000090000000b00000005000000000000000300000000000000c2549251
 ```
 
-From a private working directory, seed the known V1 bytes as `source.lvl` and the existing asset as `current.lvl`. Invoke the separate explicit entry: `wang run path/to/examples/level_table_migrate/src/publish.wang`. It acquires a reservation on the companion `current.lock`, reads at most the 44-byte source budget plus one EOF probe, uses the same checked codec, and publishes with one atomic binary replacement. It does not change `source.lvl`; it closes but keeps the companion. Cooperative writers use the same companion.
+From a private working directory, seed the known V1 bytes as `source.lvl` and the existing asset as `current.lvl`. Invoke the separate explicit entry: `wang run path/to/examples/level_table_migrate/src/Publish.wang`. It acquires a reservation on the companion `current.lock`, reads at most the 44-byte source budget plus one EOF probe, uses the same checked codec, and publishes with one atomic binary replacement. It does not change `source.lvl`; it closes but keeps the companion. Cooperative writers use the same companion.
 
 `-- --probe-budget` applies a 43-byte ingress limit and expects `LimitExceeded` for this valid V1 source, before decode or publication. It never truncates an existing asset on that refusal. This demonstration does not make a changing source file into a read snapshot, handle power-loss recovery, or roll back a replacement that has already committed.
 
