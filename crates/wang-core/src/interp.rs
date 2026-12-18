@@ -11,6 +11,9 @@ mod packed_local;
 mod hot_arenas;
 mod hot_arena_refs;
 mod hot_console;
+mod source_watch_feedback;
+#[doc(hidden)]
+pub use source_watch_feedback::SourceWatchAttempt;
 #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod protected_activation;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -531,7 +534,10 @@ enum ReloadPolicy {
     Source(Option<BTreeSet<String>>),
     // An explicit offer at the ordinary VM's source-watch safe point,
     // distinct from the verified host's synchronous Source load.
-    SourceWatch(Option<BTreeSet<String>>),
+    SourceWatch {
+        allowed: Option<BTreeSet<String>>,
+        feedback: Option<SourceWatchAttempt>,
+    },
     Archive(Option<BTreeSet<String>>),
     EmbedArchive(Option<BTreeSet<String>>),
     HostedArchive(Option<BTreeSet<String>>),
@@ -544,7 +550,7 @@ impl ReloadPolicy {
     ) -> Result<Option<&'a BTreeSet<String>>, Vec<Diagnostic>> {
         let (checked, origin) = match self {
             Self::Keep | Self::HostedSource => return Ok(installed.as_ref()),
-            Self::Source(next) | Self::SourceWatch(next) => (next, "source watch"),
+            Self::Source(next) | Self::SourceWatch { allowed: next, .. } => (next, "source watch"),
             Self::Archive(next) => (next, "archive watch"),
             Self::EmbedArchive(next) => (next, "checked Embed archive"),
             Self::HostedArchive(next) => (next, "native host archive"),
@@ -1152,8 +1158,21 @@ impl<H: Host> Vm<H> {
         program: Arc<CheckedProject>,
         allowed: Option<BTreeSet<String>>,
     ) {
+        Self::publish_source_reload_result(slot, program, allowed, None);
+    }
+
+    /// Opt into ordinary source-watch feedback, carried by this exact offer.
+    /// Enqueue never reports an applied result.
+    #[doc(hidden)]
+    pub fn publish_source_reload_result(
+        slot: &ReloadSlot,
+        program: Arc<CheckedProject>,
+        allowed: Option<BTreeSet<String>>,
+        feedback: Option<SourceWatchAttempt>,
+    ) {
         Self::publish_candidate(slot, PendingReload {
-            program, policy: ReloadPolicy::SourceWatch(allowed), commit_notice: None, archive_image: None,
+            program, policy: ReloadPolicy::SourceWatch { allowed, feedback },
+            commit_notice: None, archive_image: None,
         });
     }
 
@@ -1520,7 +1539,7 @@ impl<H: Host> Vm<H> {
         if let Some(previous) = self.project.as_deref().filter(|_| preserve_hot) {
             let schemas = crate::hot_schema::preflight(previous, project)
                 .map_err(|diagnostic| vec![diagnostic])?;
-            let source_watch_lists = matches!(policy, ReloadPolicy::SourceWatch(_))
+            let source_watch_lists = matches!(policy, ReloadPolicy::SourceWatch { .. })
                 && self.installed_archive_image.is_none();
             let mut migration = HotMigration::new(previous, project, schemas, source_watch_lists);
             let mut sources = HashMap::new();
@@ -1701,7 +1720,7 @@ impl<H: Host> Vm<H> {
 
         let old_policy = match policy {
             ReloadPolicy::Keep | ReloadPolicy::HostedSource => None,
-            ReloadPolicy::Source(next) | ReloadPolicy::SourceWatch(next)
+            ReloadPolicy::Source(next) | ReloadPolicy::SourceWatch { allowed: next, .. }
             | ReloadPolicy::Archive(next) | ReloadPolicy::EmbedArchive(next)
             | ReloadPolicy::HostedArchive(next)
                 => Some(std::mem::replace(&mut self.allowed_modules, next)),
@@ -2472,7 +2491,11 @@ impl<H: Host> Vm<H> {
                 // this VM knows which image is actually still live.
                 return Ok(());
             }
-            let source_watch = matches!(&candidate.policy, ReloadPolicy::Source(_) | ReloadPolicy::SourceWatch(_));
+            let source_watch = matches!(&candidate.policy, ReloadPolicy::Source(_) | ReloadPolicy::SourceWatch { .. });
+            let source_feedback = match &candidate.policy {
+                ReloadPolicy::SourceWatch { feedback, .. } => *feedback,
+                _ => None,
+            };
             let archive_watch = matches!(&candidate.policy, ReloadPolicy::Archive(_) | ReloadPolicy::HostedArchive(_));
             let commit = move || {
                 #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -2492,12 +2515,18 @@ impl<H: Host> Vm<H> {
             };
             match installation {
                 Ok(()) => {
-                    if let Some(notice) = candidate.commit_notice {
+                    if let Some(feedback) = source_feedback {
+                        self.host.eprint(&feedback.applied(self.reload_count));
+                    } else if let Some(notice) = candidate.commit_notice {
                         self.host.eprint(&format!("{notice}\n"));
                     }
                     return Err(RuntimeError::hot_reload());
                 }
                 Err(diagnostics) => {
+                    if let Some(feedback) = source_feedback {
+                        self.host.eprint(&feedback.rejected_activation(&diagnostics, self.reload_count));
+                        return Ok(());
+                    }
                     let message = diagnostics
                         .first()
                         .map(|diag| {

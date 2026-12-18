@@ -435,6 +435,87 @@ fn main() { Io.Println("D:{count}"); }
     println!("same PID {pid}: discarded obsolete queued offer, kept hot state, then installed D");
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn source_watch_reports_only_real_rejections_and_commits_as_json() {
+    const A: &str = r#"
+hot var count: int64 = 10;
+fn main() {
+    count += 1;
+    Io.Println("A-running:{count}");
+    var first = false;
+    var second = false;
+    var ticks = 0;
+    while (ticks < 3500) {
+        if (!first && Fs.Exists("first.release")) {
+            first = true;
+            Io.Println("A-after-check:{count}");
+        }
+        if (!second && Fs.Exists("second.release")) {
+            second = true;
+            Io.Println("A-after-activate:{count}");
+        }
+        Time.SleepMs(10);
+        ticks += 1;
+    }
+    Assert(false);
+}
+"#;
+    const CHECKED_NOT_RUNNABLE: &str = "pub fn read() -> int { return 5; }";
+    const D: &str = r#"
+hot var count: int64 = 90;
+fn main() { Io.Println("D:{count}"); }
+"#;
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("wang.toml"), "[package]\nname = 'watch-feedback'\nentry = 'main.wang'\n").unwrap();
+    let main = fixture.0.join("main.wang");
+    replace_input(&main, A);
+    let mut command = source_command(&fixture.0, "main.wang");
+    command.args(["--watch", "--error-format", "json"]);
+    let (mut child, stdout, stderr) = watch_process::spawn_capped(&command);
+    let format = "\"format\":\"wang-source-watch/1\"";
+    let next = || {
+        let row = wait_for(&stderr, format);
+        assert!(row.len() <= 384, "{row}");
+        let event = serde_json::from_str::<serde_json::Value>(&row).unwrap();
+        assert_eq!(event["format"], "wang-source-watch/1", "{row}");
+        event
+    };
+
+    assert_eq!(wait_for(&stdout, "A-running:"), "A-running:11");
+    replace_input(&main, REJECTED_REPLACEMENT);
+    let check = next();
+    assert_eq!(check["status"], "rejected");
+    assert_eq!(check["stage"], "check");
+    assert!(check["diagnostics"].as_u64().unwrap() >= 1);
+    assert!(check.get("generation").is_none());
+    assert!(check.get("file").is_none() && check.get("message").is_none());
+    fs::write(fixture.0.join("first.release"), []).unwrap();
+    assert_eq!(wait_for(&stdout, "A-after-check:"), "A-after-check:11");
+
+    // The same valid checked library is rejected at the install boundary;
+    // it did not fail the compiler or take over the restartable main.
+    replace_input(&main, CHECKED_NOT_RUNNABLE);
+    let activate = next();
+    assert_eq!(activate["status"], "rejected");
+    assert_eq!(activate["stage"], "activate");
+    assert_eq!(activate["code"], "E_HOT_RELOAD_ENTRY");
+    assert_eq!(activate["generation"], 0);
+    assert!(activate["attempt"].as_u64().unwrap() > check["attempt"].as_u64().unwrap());
+    fs::write(fixture.0.join("second.release"), []).unwrap();
+    assert_eq!(wait_for(&stdout, "A-after-activate:"), "A-after-activate:11");
+
+    replace_input(&main, D);
+    let applied = next();
+    assert_eq!(applied["status"], "applied");
+    assert_eq!(applied["generation"], 1);
+    assert!(applied["attempt"].as_u64().unwrap() > activate["attempt"].as_u64().unwrap());
+    assert_eq!(wait_for(&stdout, "D:"), "D:11");
+    child.finish();
+    assert_eq!(stdout.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert_eq!(stderr.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+}
+
 #[test]
 fn source_watch_reuses_a_checked_candidate_only_when_the_active_inputs_match() {
     let fixture = Fixture::new();

@@ -992,6 +992,7 @@ fn cmd_run(
         let slot = vm.reload_slot();
         let watch_path = path.to_path_buf();
         let profile_owned = module_profile.map(|s| s.to_string());
+        let feedback_json = error_format == "json";
         let trace_stats = std::env::var("WANG_WATCH_STATS").as_deref() == Ok("1");
         if trace_stats {
             trace_source_watch("initial", ParseStats::default(), session.parse_stats(), true);
@@ -1009,6 +1010,7 @@ fn cmd_run(
             // checked offer's separate snapshot describes its queued bytes.
             let mut offered: Option<SourceWatchSnapshot> = None;
             let mut retry_discarded_check = false;
+            let mut next_attempt = feedback_json.then(wang_core::interp::SourceWatchAttempt::first);
             loop {
                 std::thread::sleep(Duration::from_millis(200));
                 let latest = last_snapshot.recapture();
@@ -1023,6 +1025,8 @@ fn cmd_run(
                     withdraw_unconsumed_source_offer(&slot);
                     offered = None;
                 }
+                let attempt = next_attempt;
+                next_attempt = attempt.and_then(wang_core::interp::SourceWatchAttempt::next);
                 let reload_start = Instant::now();
                 let stats_before = session.parse_stats();
                 let checks_before = session.check_stats();
@@ -1038,9 +1042,19 @@ fn cmd_run(
                         withdraw_unconsumed_source_offer(&slot);
                         offered = None;
                     }
-                    match error {
-                        SourceWatchError::Setup(message) => eprintln!("{message}"),
-                        SourceWatchError::Checked(diags) => print_diagnostics(diags),
+                    if feedback_json {
+                        if let Some(attempt) = attempt {
+                            let row = match error {
+                                SourceWatchError::Setup(_) => attempt.rejected_setup(),
+                                SourceWatchError::Checked(diags) => attempt.rejected_check(diags),
+                            };
+                            eprint!("{row}");
+                        }
+                    } else {
+                        match error {
+                            SourceWatchError::Setup(message) => eprintln!("{message}"),
+                            SourceWatchError::Checked(diags) => print_diagnostics(diags),
+                        }
                     }
                     failed
                 } else {
@@ -1064,20 +1078,24 @@ fn cmd_run(
                         if refuse_superseded_source_offer(&slot, &mut offered, &consumed_bytes, &after_check) {
                             last_snapshot = snapshot;
                             retry_discarded_check = true;
-                            eprintln!("[wang] source-watch discarded a checked program superseded before publication");
+                            if !feedback_json {
+                                eprintln!("[wang] source-watch discarded a checked program superseded before publication");
+                            }
                             continue;
                         }
                         let modules = new_build.program.modules.len();
-                        Vm::<StdHost>::publish_source_reload(
-                            &slot, new_build.program, new_build.allowed_modules,
+                        Vm::<StdHost>::publish_source_reload_result(
+                            &slot, new_build.program, new_build.allowed_modules, attempt,
                         );
                         offered = Some(consumed_bytes);
                         last_snapshot = snapshot;
-                        eprintln!(
-                            "[wang] published new program ({} module(s)) in {} ms",
-                            modules,
-                            reload_start.elapsed().as_millis()
-                        );
+                        if !feedback_json {
+                            eprintln!(
+                                "[wang] published new program ({} module(s)) in {} ms",
+                                modules,
+                                reload_start.elapsed().as_millis()
+                            );
+                        }
                     }
                     Err(_) => {
                         last_snapshot = latest.after_failed_attempt(&checked_watch_paths, failed);

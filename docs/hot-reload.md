@@ -79,6 +79,10 @@ Rust 宿主若从 `Vm::globals()` 保留了可变容器或普通 class 的引用
 
 **应用入口与宿主库不同。** `Vm::run()` 和运行中换入的候选，入口模块都必须有 `fn main()` 或 `fn main(args: [string])`。缺失或形参不匹配时，VM 在迁移 hot 状态和执行候选初始化前拒绝，继续执行旧语句，不增加 `reload_count`，也不发送提交成功通知；源码监听会标明 `E_HOT_RELOAD_ENTRY`。修正后可在同一 VM 继续换入。嵌入宿主直接 `Vm::load` 并通过 `run_function` 调用具名函数时，库仍可没有 `main`。
 
+**给本地 Agent 的候选结果。** 普通源码监听 `wang run . --watch --error-format json` 在 stderr 输出 `wang-source-watch/1` 单行记录。`rejected` 区分 `stage: "check"`（发现、加载或检查失败）与 `stage: "activate"`（VM 拒绝换入）。`applied` 只在 VM 实际提交后输出，包含该 VM 的 `generation`，不表示候选仅入槽，也不保证新 `main` 随后执行成功。`attempt` 只在本进程内有意义，可能跳号或交错；未消费、被更新覆盖的候选没有成功记录。错误提供首个诊断的短代码或通用代码和诊断数，不输出源文件路径、源码、诊断正文。需要定位问题时可用默认文本模式，或对同一工作树运行 `wang check --error-format json` 查看检查细节。
+
+这些记录供可信本地开发环境观察，不是独立协议通道：应用自己的 stderr、启动/运行日志和已有统计仍可能混合，不应把单行记录当成发布、修改或重启的授权。默认文本与归档监听行为不变。若记录指出 `E_HOT_RELOAD_POLICY_WIDEN`，只有确认确实要扩大权限后才应主动重启。
+
 这条路径已用长驻循环实测：运行中把 `src1` 改为 `src2`，stdout 从 `src1 n=1` 切到 `src2 n=1`，证明不是等程序退出后才重跑。
 
 ### 1.4 `reload_count`
