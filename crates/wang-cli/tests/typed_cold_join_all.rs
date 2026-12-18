@@ -215,6 +215,99 @@ fn main() -> int32 {
 }
 
 #[test]
+fn stock_cold_server_linked_int32_returns_parent_result_or_one_hard_failure() {
+    const MANIFEST: &str = "[package]\nname='typed-cold-linked-int32'\nversion='1.0.0'\nentry='main.wang'\n";
+    const SOURCE: &str = r#"
+async fn child(n: int32) -> int32 { return n + 1; }
+async fn parent(n: int32) -> int32 {
+    let owned: Task<int32> = Task.Launch(child, n);
+    let settled: int32 = await owned;
+    return settled + 1;
+}
+fn main() -> int32 {
+    let ticket: Task<int32> = Task.Launch(parent, 7);
+    let result: int32 = await ticket;
+    return result;
+}
+"#;
+    fn assert_header(bytes: &[u8], source: &str, capabilities: serde_json::Value) {
+        assert!(bytes.len() < 8192);
+        let header: serde_json::Value = serde_json::from_slice(bytes.strip_prefix(b"WANGLIB\x02").unwrap()).unwrap();
+        assert_eq!(header["format"], "wanglib/2");
+        assert_eq!(header["abi"], 2);
+        assert_eq!(header["target"], "server");
+        assert_eq!(header["required"], capabilities);
+        assert_eq!(header["files"].as_array().unwrap().len(), 1);
+        assert_eq!(header["files"][0]["name"], "main.wang");
+        assert_eq!(header["files"][0]["source"], source);
+        assert_eq!(header["links"], serde_json::json!([]));
+    }
+
+    let fixture = Fixture(support::exclusive_temp_dir("cold-typed-linked-int32"));
+    for slot in ["pack", "ok", "failed"] { fs::create_dir(fixture.0.join(slot)).unwrap(); }
+    let pack = fixture.0.join("pack");
+    let ok = fixture.0.join("ok");
+    let failed = fixture.0.join("failed");
+    let source = pack.join("main.wang");
+    let manifest = pack.join("wang.toml");
+
+    fs::write(&manifest, MANIFEST).unwrap();
+    fs::write(&source, SOURCE).unwrap();
+    assert!(stock(&pack, PACK, 0).stderr.is_empty());
+    let original = read(&pack, "app.wanglib");
+    let report = read(&pack, "app.pack.json");
+    assert!(report.len() < 8192);
+    assert_header(&original, SOURCE, serde_json::json!(["Task"]));
+
+    // A locally altered edge is not the exact checked scalar handoff.
+    fs::write(&source, SOURCE.replace("Task.Launch(child, n)", "Task.Launch(child, n + 0)")).unwrap();
+    let malformed = stock(&pack, PACK, 1);
+    assert!(malformed.stdout.is_empty()
+        && String::from_utf8_lossy(&malformed.stderr).contains("E_TYPED_TASK_CONTEXT"));
+    assert_eq!(read(&pack, "app.wanglib"), original);
+    assert_eq!(read(&pack, "app.pack.json"), report);
+
+    fs::write(&source, SOURCE).unwrap();
+    fs::write(&manifest, format!("{MANIFEST}[modules]\ndeny=['Task']\n")).unwrap();
+    let denied = stock(&pack, PACK, 1);
+    assert!(denied.stdout.is_empty()
+        && String::from_utf8_lossy(&denied.stderr).contains("E_MODULE_DENIED"));
+    assert_eq!(read(&pack, "app.wanglib"), original);
+    assert_eq!(read(&pack, "app.pack.json"), report);
+    fs::rename(pack.join("app.wanglib"), ok.join("app.wanglib")).unwrap();
+
+    let hard_source = SOURCE.replace(
+        "async fn child(n: int32) -> int32 { return n + 1; }",
+        "async fn child(n: int32) -> int32 { Assert(n == 8); return n + 1; }",
+    );
+    fs::write(&manifest, MANIFEST).unwrap();
+    fs::write(&source, &hard_source).unwrap();
+    assert!(stock(&pack, PACK, 0).stderr.is_empty());
+    let hard = read(&pack, "app.wanglib");
+    assert_header(&hard, &hard_source, serde_json::json!(["Assert", "Task"]));
+    fs::rename(pack.join("app.wanglib"), failed.join("app.wanglib")).unwrap();
+
+    fs::remove_file(source).unwrap();
+    fs::remove_file(manifest).unwrap();
+    only_archive(&ok);
+    only_archive(&failed);
+    let returned = stock(&ok, RUN, 9);
+    assert!(returned.stdout.is_empty() && returned.stderr.is_empty());
+    let failure = stock(&failed, RUN, 1);
+    assert!(failure.stdout.is_empty());
+    let diagnostic = std::str::from_utf8(&failure.stderr).unwrap()
+        .strip_suffix('\n').expect("one newline-terminated JSON diagnostic");
+    assert!(!diagnostic.contains('\n'));
+    let diagnostic: serde_json::Value = serde_json::from_str(diagnostic).unwrap();
+    assert_eq!(diagnostic["code"], "E_TYPED_TASK_FAILED");
+    assert_eq!(diagnostic["severity"], "error");
+    only_archive(&ok);
+    only_archive(&failed);
+    assert_eq!(read(&ok, "app.wanglib"), original);
+    assert_eq!(read(&failed, "app.wanglib"), hard);
+}
+
+#[test]
 fn stock_cold_server_join_result_keeps_authored_rejection_recoverable() {
     const RESULT_MANIFEST: &str = "[package]\nname='typed-cold-join-result'\nversion='1.0.0'\nentry='main.wang'\n";
     const RESULT_SOURCE: &str = r#"

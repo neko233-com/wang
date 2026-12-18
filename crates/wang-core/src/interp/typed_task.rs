@@ -284,11 +284,18 @@ impl Grant {
         self.phase = if self.sites.is_none() && actions.is_empty() { Phase::Consumed } else { Phase::Ready };
     }
 
-    pub(super) fn root_linked(program: &Arc<CheckedProject>) -> Option<Self> {
+    fn linked_proof(program: &CheckedProject) -> Option<crate::ir::CheckedLinkedI32Root<'_>> {
         let proof = crate::ir::CheckedLinkedI32Root::checked(program)?;
-        if !root_eligibility::Eligibility::prove_linked(program, &proof).ok()?.matches(program, proof.main) {
-            return None;
-        }
+        root_eligibility::Eligibility::prove_linked(program, &proof)
+            .ok()?.matches(program, proof.main).then_some(proof)
+    }
+
+    pub(super) fn eligible_cold_linked_i32(program: &CheckedProject) -> bool {
+        has_root_role() && Self::linked_proof(program).is_some()
+    }
+
+    pub(super) fn root_linked(program: &Arc<CheckedProject>) -> Option<Self> {
+        let proof = Self::linked_proof(program)?;
         let owner = RootThread::capture()?;
         Some(Self {
             linked: LinkedPhase::Ready(crate::scheduler::linked_i32::Plan::bind(program, &proof)?),

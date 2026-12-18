@@ -58,6 +58,8 @@ enum TypedRootOrigin<'a> {
     StockColdCancelFirst(Unretired<'a>),
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     StockColdJoinResult(Unretired<'a>),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    StockColdLinkedI32(Unretired<'a>),
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
     _Unsupported(std::marker::PhantomData<&'a ()>),
 }
@@ -215,6 +217,13 @@ impl Vm<StdHost> {
                 let mut terminal = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
                 Self::run_typed_root(program, Some(allowed), args, TypedRootOrigin::StockColdJoinResult(&mut terminal))
             }
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            crate::wanglib::Opened::ColdLinkedI32(root) => {
+                let (program, allowed) = root.into_parts();
+                let mut once = Some(on_unretired);
+                let mut terminal = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
+                Self::run_typed_root(program, Some(allowed), args, TypedRootOrigin::StockColdLinkedI32(&mut terminal))
+            }
             crate::wanglib::Opened::Legacy(package) => {
                 let mut once = Some(on_unretired);
                 let mut terminate = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
@@ -249,6 +258,11 @@ impl Vm<StdHost> {
             Opened::ColdJoinResult(_) => Err(FreshCliFailure::Load(vec![Diagnostic::error_code(
                 None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
                 "cold JoinResult execution requires the stock Windows x64 MSVC one-shot route",
+            )])),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Opened::ColdLinkedI32(_) => Err(FreshCliFailure::Load(vec![Diagnostic::error_code(
+                None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
+                "cold linked int32 execution requires the stock Windows x64 MSVC one-shot route",
             )])),
         }
     }
@@ -288,6 +302,11 @@ impl Vm<StdHost> {
         { let _ = program; false }
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn eligible_cold_linked_i32_root(program: &CheckedProject) -> bool {
+        super::typed_task::Grant::eligible_cold_linked_i32(program)
+    }
+
     fn run_typed_root(
         project: Arc<CheckedProject>, allowed: Option<BTreeSet<String>>, args: Vec<String>,
         _origin: TypedRootOrigin<'_>,
@@ -299,7 +318,9 @@ impl Vm<StdHost> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
             let grant = if project.linked_i32_parent.is_some() {
-                if !matches!(&_origin, TypedRootOrigin::StockSource(Some(_))) { return Err(denied()); }
+                if !matches!(&_origin, TypedRootOrigin::StockSource(Some(_)) | TypedRootOrigin::StockColdLinkedI32(_)) {
+                    return Err(denied());
+                }
                 super::typed_task::Grant::root_linked(&project).ok_or_else(denied)?
             } else {
                 super::typed_task::Grant::root(&project).ok_or_else(denied)?
@@ -321,6 +342,12 @@ impl Vm<StdHost> {
                 }
                 TypedRootOrigin::StockColdJoinResult(terminal) => {
                     if !requires_stock_terminal || !Self::eligible_cold_join_result_root(&project) { return Err(denied()); }
+                    (None, Some(terminal))
+                }
+                TypedRootOrigin::StockColdLinkedI32(terminal) => {
+                    if !requires_stock_terminal || !grant.is_linked() { return Err(denied()); }
+                    // The checked cold file and the real CLI own this terminal.
+                    // Do not enter the detached scalar frame or ordinary VM lane.
                     (None, Some(terminal))
                 }
                 TypedRootOrigin::Existing => (None, None),

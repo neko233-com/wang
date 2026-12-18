@@ -194,10 +194,13 @@ impl Checker {
                 { return None; }
                 Some([launch, wait])
             }
-            if self.profile != ExecutorProfile::FreshSourceTypedDeadline || self.modules.len() != 1
-                || !self.globals.is_empty() || f.module != self.entry || f.is_pub || f.dll.is_some()
+            if !matches!(self.profile, ExecutorProfile::FreshSourceTypedDeadline | ExecutorProfile::ColdTypedDeadline)
+                || self.modules.len() != 1 || !self.globals.is_empty()
+                || f.module != self.entry || f.is_pub || f.dll.is_some()
                 || !crate::ir::typed_task_signature(f, TypedTaskKind::Int32)
-                || self.modules[self.entry].is_dep
+                // The stock cold packer checks the actual package entry
+                // before rechecking the virtual one-source archive image.
+                || (self.modules[self.entry].is_dep && self.profile != ExecutorProfile::ColdTypedDeadline)
             { return None; }
             let [Item::Fn(_), Item::Fn(_), Item::Fn(_)] = self.modules[self.entry].ast.items.as_slice()
                 else { return None; };
@@ -783,7 +786,12 @@ impl Checker {
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if project.linked_i32_parent.is_some() {
-            if crate::ir::CheckedLinkedI32Root::checked(project).is_some() { return Vec::new(); }
+            let proof = if self.profile == ExecutorProfile::ColdTypedDeadline && self.modules[self.entry].is_dep {
+                crate::ir::CheckedLinkedI32Root::checked_cold_pack_source(project)
+            } else {
+                crate::ir::CheckedLinkedI32Root::checked(project)
+            };
+            if proof.is_some() { return Vec::new(); }
             return vec![Diagnostic::error_code(Some(self.file(self.entry)), self.typed_tasks.span,
                 "E_TYPED_TASK_CONTEXT", "linked int32 source requires the original main, worker and finite child")];
         }

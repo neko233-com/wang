@@ -357,9 +357,20 @@ impl<'p> CheckedLinkedI32Root<'p> {
     }
 
     pub(crate) fn checked(project: &'p CheckedProject) -> Option<Self> {
+        Self::checked_entry(project, false)
+    }
+
+    /// Checker-only proof for the filesystem package entry before encoding.
+    /// The stock cold opener and every runtime grant use the non-package
+    /// proof on the separately checked virtual entry, not this proof.
+    pub(crate) fn checked_cold_pack_source(project: &'p CheckedProject) -> Option<Self> {
+        Self::checked_entry(project, true)
+    }
+
+    fn checked_entry(project: &'p CheckedProject, package_source: bool) -> Option<Self> {
         let (offer, wait) = project.linked_i32_parent.as_ref()?;
         let [module] = project.modules.as_slice() else { return None; };
-        if module.id != project.entry || module.is_dep || !module.aliases.is_empty()
+        if module.id != project.entry || module.is_dep != package_source || !module.aliases.is_empty()
             || !module.package_imports.is_empty() || !module.source_file_aliases.is_empty()
             || module.ambiguous_link_target || !project.globals.is_empty()
             || project.functions.len() != 3 || project.typed_task_pairs().count() != 1

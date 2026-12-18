@@ -36,6 +36,8 @@ pub(crate) enum Opened {
     ColdJoinAll(ColdRoot),
     ColdCancelFirst(ColdRoot),
     ColdJoinResult(ColdRoot),
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    ColdLinkedI32(ColdRoot),
 }
 
 #[doc(hidden)]
@@ -120,6 +122,21 @@ fn verify(bytes: &[u8], host: &BTreeSet<String>, allow_deadline: bool) -> Result
     // Only the freshly checked executable decides the lane. The envelope
     // carries neither an executor choice nor transferable Task authority.
     let version = h.package_version.as_deref().unwrap_or(&h.version);
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if program.linked_i32_parent.is_some() {
+        if h.name.chars().chain(version.chars()).any(char::is_control) {
+            return Err(OpenFailure::typed("E_ARCHIVE_TYPED_FORMAT", "invalid linked int32 archive display metadata"));
+        }
+        // A linked shape must not fall through to any ordinary or deadline
+        // lane. This verifier mints no Task grant; stock execution rebinds it.
+        if !allow_deadline || !Vm::<StdHost>::eligible_cold_linked_i32_root(&program) {
+            return Err(OpenFailure::typed("E_TYPED_TASK_EXECUTOR", "ineligible checked linked int32 cold root"));
+        }
+        return Ok(FreshCliArchive {
+            banner: format!("[wanglib] installed {} v{} (1 module(s), entry {})", h.name, version, h.entry),
+            opened: Opened::ColdLinkedI32(ColdRoot { program, allowed }),
+        });
+    }
     let opened = if program.typed_task_join_all.is_some() {
         if h.name.chars().chain(version.chars()).any(char::is_control) {
             return Err(OpenFailure::typed("E_ARCHIVE_TYPED_FORMAT", "invalid JoinAll archive display metadata"));
