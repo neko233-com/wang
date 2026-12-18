@@ -561,7 +561,7 @@ impl WangEngine {
         arg: &WangValue,
         mut value: Value,
     ) -> Result<(), WangStatus> {
-        if self.set_current_class_scalar(handle, key, arg, &mut value)? {
+        if self.set_current_class_field(handle, key, arg, &mut value)? {
             return Ok(());
         }
         crate::values_abi::value_set_key(self.value_get_mut(handle)?, key, value)
@@ -569,8 +569,8 @@ impl WangEngine {
 
     // A live token is also usable for host-created and historical values;
     // only a concrete class in the currently installed checked generation
-    // has this scalar field contract.
-    fn set_current_class_scalar(
+    // has this checked field contract.
+    fn set_current_class_field(
         &self,
         token: WangValueHandle,
         key: &str,
@@ -588,29 +588,52 @@ impl WangEngine {
         let Value::Obj(handle) = self.values.get_from(token, &origin)? else {
             return Ok(false);
         };
-        let mut object = handle.try_borrow_mut().map_err(|_| WangStatus::Invalid)?;
+        // Inspect both operands before any mutable borrow. A valid
+        // reference can alias the checked receiver.
+        let object = handle.try_borrow().map_err(|_| WangStatus::Invalid)?;
         let Some(class) = project.structs.get(&object.key).filter(|def|
             !object.is_runtime_resource() && !def.is_value
                 && def.type_params.is_empty() && def.generic_instance.is_none())
         else { return Ok(false); };
-        let Some(ty) = class.field_type(key) else { return Ok(false); };
-        if !matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str) {
-            // Non-scalar and unknown/dynamic field policy is unchanged here.
-            return Ok(false);
-        }
-
         let field = FieldWrite::resolve(class, key).ok_or(WangStatus::Invalid)?;
-        let FieldWriteSlot::Writable { index, name, ty } = field.slot else {
-            return Err(WangStatus::Invalid);
+        let (index, name, ty) = match field.slot {
+            FieldWriteSlot::Missing => return Ok(false), // legacy dynamic field policy
+            FieldWriteSlot::Readonly(_) => return Err(WangStatus::Invalid),
+            FieldWriteSlot::ExplicitOnly(_) => return Err(WangStatus::UnsupportedValue),
+            FieldWriteSlot::Writable { index, name, ty } => (index, name, ty),
         };
-        let Some((actual, slot)) = object.fields.get_mut(index) else {
-            return Err(WangStatus::Invalid);
-        };
-        if actual.as_str() != name {
+        match ty {
+            Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str => {
+                check_call_argument(ty, arg, value).map_err(|_| WangStatus::Invalid)?;
+            }
+            Type::Struct(expected) => {
+                let concrete = project.structs.get(expected).is_some_and(|definition|
+                    !definition.is_value && definition.type_params.is_empty()
+                        && definition.generic_instance.is_none());
+                if !concrete && !project.interfaces.contains_key(expected) {
+                    // A Type::Struct is not necessarily a nominal reference:
+                    // keep the old path for value or generic expected layouts.
+                    return Ok(false);
+                }
+                // resolve_arg has already admitted any Handle against the
+                // destination's generation; the class/interface is separate.
+                if arg.kind != crate::abi::WangValueKind::Handle as i32
+                    || !FieldWrite::matches_nominal_reference(project, expected, value)
+                {
+                    return Err(WangStatus::Invalid);
+                }
+            }
+            // Keep existing writable collections and other old carriers.
+            _ => return Ok(false),
+        }
+        if !object.fields.get(index).is_some_and(|(actual, _)| actual.as_str() == name) {
             return Err(WangStatus::Invalid);
         }
-        check_call_argument(ty, arg, value).map_err(|_| WangStatus::Invalid)?;
-        *slot = std::mem::replace(value, Value::Void);
+        drop(object);
+        // The engine is exclusively owned and there is no callback between
+        // checking the exact slot and committing this one replacement.
+        let mut object = handle.try_borrow_mut().map_err(|_| WangStatus::Invalid)?;
+        object.fields[index].1 = std::mem::replace(value, Value::Void);
         Ok(true)
     }
 

@@ -179,6 +179,74 @@ fn nested_wang_inventory_shares_cells_not_slots() {
 }
 
 #[test]
+fn checked_embed_class_slots_preserve_nominal_and_explicit_write_contract() {
+    let e = Engine::new();
+    e.eval(r#"
+        interface Reader { fn Points() -> int64; }
+        class Actor implements Reader {
+            value: int64;
+            fn Points() -> int64 { return self.value; }
+        }
+        class Display { value: int64; }
+        class Holder {
+            direct: Actor;
+            view: Reader;
+            readonly fixed: Actor;
+            enabled: Option<bool>;
+        }
+        fn holder() -> Holder {
+            let original = new Actor { value: 7 };
+            return new Holder {
+                direct: original, view: original, fixed: original, enabled: Option.Some(true)
+            };
+        }
+        fn replacement() -> Actor { return new Actor { value: 42 }; }
+        fn display() -> Display { return new Display { value: 9 }; }
+        fn score(cell: Holder) -> int64 {
+            let enabled: int64 = match (cell.enabled) {
+                Option.Some(value) if (value) => 100,
+                Option.Some(_) => 0,
+                Option.None() => 0,
+            };
+            return cell.direct.value * 1000 + cell.view.Points() * 10 + cell.fixed.value + enabled;
+        }
+    "#);
+    assert_eq!(e.call("holder", &[]).kind, WangValueKind::Obj as i32);
+    let holder = wang_embed_result_handle(e.0);
+    assert_ne!(holder, 0);
+    assert_eq!(e.call("score", &[handle(holder)]).i, 7177);
+
+    assert_eq!(e.call("replacement", &[]).kind, WangValueKind::Obj as i32);
+    let replacement = wang_embed_result_handle(e.0);
+    assert_eq!(e.call("display", &[]).kind, WangValueKind::Obj as i32);
+    let display = wang_embed_result_handle(e.0);
+    assert_ne!(replacement, 0);
+    assert_ne!(display, 0);
+    assert_eq!(e.live(), 3);
+    let set = |field: &str, value: &WangValue| {
+        wang_embed_value_set_key(e.0, holder, field.as_ptr().cast(), field.len(), value)
+    };
+    assert_eq!(set("direct", &handle(replacement)), WangStatus::Ok.as_i32());
+    assert_eq!(set("view", &handle(replacement)), WangStatus::Ok.as_i32());
+    assert_eq!(wang_embed_result_handle(e.0), display);
+
+    let flag = WangValue { kind: WangValueKind::Bool as i32, i: 0, ..Default::default() };
+    for (field, item, status) in [
+        ("direct", handle(display), WangStatus::Invalid),
+        ("view", handle(display), WangStatus::Invalid),
+        ("fixed", handle(replacement), WangStatus::Invalid),
+        ("enabled", flag, WangStatus::UnsupportedValue),
+    ] {
+        assert_eq!(set(field, &item), status.as_i32(), "{field}");
+        assert_eq!(wang_embed_result_handle(e.0), display);
+        assert_eq!(e.live(), 3);
+    }
+    assert_eq!(e.call("score", &[handle(holder)]).i, 42527);
+    for token in [display, replacement, holder] { e.release(token); }
+    assert_eq!(e.live(), 0);
+}
+
+#[test]
 fn released_result_handle_is_not_republished() {
     let e = Engine::new();
     e.eval("fn item() -> List<int> { let out: List<int> = List.New(); out.Push(37); return out; }");

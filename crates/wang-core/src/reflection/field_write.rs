@@ -64,9 +64,11 @@ impl<'a> FieldWrite<'a> {
         Self::resolve(project.structs.get(key)?, &super::literal(field)?)
     }
 
-    // A direct class/interface slot denotes a non-null Wang reference,
-    // not any object with a similar display name, nor an untagged zero.
-    fn matches_nominal_reference(project: &CheckedProject, expected: &str, value: &Value) -> bool {
+    /// Check the concrete class or declared interface of a non-null Wang
+    /// reference. External handle callers must separately prove that the
+    /// value belongs to this installed checked generation.
+    #[doc(hidden)]
+    pub fn matches_nominal_reference(project: &CheckedProject, expected: &str, value: &Value) -> bool {
         let Value::Obj(handle) = value else { return false; };
         let Ok(actual) = handle.try_borrow() else { return false; };
         let Some(definition) = project.structs.get(&actual.key).filter(|def|
