@@ -518,7 +518,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
   - [x] **C04 局部：宿主 VM 一层嵌套 POD 热换。** Foshan / Windows x64 在 `ef532a74` 的 [Core 定向用例](crates/wang-core/tests/hot_pod_state.rs)通过 1/1：A 输出 `7`，热换 B 后输出 `17`，四个状态字逐位保留（含 `float32` 负零）。布局相同但内层类型改名的候选 C 在初始化前以 `E_HOT_SCHEMA_INCOMPATIBLE` 拒绝；B 仍输出 `17`，非宿主路径也明确拒绝这种状态。未验收 watch、原生、ABI2 归档或完整 C04。
   - [x] **C04 局部：普通源码监听保留可变接口列表的别名。** Foshan / Windows x64 在 `76d572f63eba0d73fb6291b080a6beb8426aacf2` 的[监听定向用例](crates/wang-cli/tests/watch_source.rs)通过 1/1。单一监听进程中，直接声明的 `hot var actors: List<Reader>` 保留两个元素对同一对象的引用，输出 `A: 2 14 15` → `B: 2 31 32`；候选 C 在初始化前以 `E_HOT_SCHEMA_INCOMPATIBLE` 拒绝 `actors[0]` 的接口实现不匹配。拒绝后另行放行，同一 PID 输出 `B-continued: 2 35 36` 并自然退出。未验收只读或嵌套列表、归档、宿主或原生路径，不关闭完整 C04。
   - [x] **C04 局部：普通源码监听 JSON 候选结果。** Foshan / Windows x64 在 `36a0afe29834c8ba1214de98f910e758b422fc84` 的[监听定向用例](crates/wang-cli/tests/watch_source.rs)通过 1/1。单个受限 stock `wang run . --watch --error-format json` 进程分别报告检查拒绝和 `E_HOT_RELOAD_ENTRY` 激活拒绝，两次拒绝后同一进程仍输出 `A:11`；候选 D 由 VM 提交后才报告 `applied`、`generation: 1`，并输出 `D:11`。进程自然退出，双流 EOF、Job 活跃进程为 0。记录与普通 stderr 混合，仅用于开发反馈，不代表发布授权、状态重置或其他平台验收。
-  - [ ] **C04 后续：可选的 Agent 批量热重载。** 默认自动监听不变。显式开启的批次内可分次保存，期间不抢先检查或换入；只在收到本批次的新鲜提交信号后检查和编译最终一致快照。提交失效、检查失败或候选不兼容时保留最后可用代和状态；仅在 VM 实际提交后报告生效。不以等待时长猜测批次完成，不用于发布热更新。
+  - [x] **C04 局部：可选的 Agent 批量热重载。** 默认自动监听不变。Foshan / Windows x64 在 `466c10f358f015b37bc3ee3733e442d8ebd7f286` 通过两项定向用例：[Core](crates/wang-core/src/driver/source_watch_batch.rs) 在 VM 取走候选前换入字节相同的新标记文件，旧票不生效，继续输出 `A:11`；[stock CLI](crates/wang-cli/tests/watch_source.rs) 在显式批次内分次保存两个文件，中间坏稿不检查，提交后只换入一次且保留状态（`D-live:11:42`）。下一批检查失败后，同一进程仍输出 `D-after-reject:11:42`。仅验收本地普通源码的显式批次，不用于发布热更新。
 - [ ] **C05** 跨线程栈、内存、采样、跟踪、泄漏与死锁诊断的 VM、AOT 和工具入口。
 
 ### D. 原生编译、链接与裁切
