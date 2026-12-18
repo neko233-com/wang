@@ -38,6 +38,19 @@ impl DeploymentBinding {
         deployment_digest(profile, publisher.activation_scope(), BindingTransport::Signed, &BTreeSet::new())
     }
 
+    /// Independently provision the signed-frame owner; the existing finite
+    /// and ordinary activation bindings cannot select this deployment.
+    pub fn for_signed_frame_app(
+        profile: [u8; 32], publisher: &PublisherPolicy<'_>,
+    ) -> Result<Self, Error> {
+        if !publisher.activation_is_app() { return Err(Error::InvalidConfig); }
+        let mut identity = Sha256::new();
+        identity.update(b"WANG.activation.sdk.signed-frame-app\0\x01");
+        identity.update(profile);
+        identity.update(publisher.activation_scope());
+        Ok(Self(identity.finalize().into()))
+    }
+
     /// The corresponding encrypted App lookup identity. No root key is
     /// needed: only the externally provisioned recipient, epoch and
     /// nonsecret credential identifier participate in the deployment ID.
@@ -367,6 +380,29 @@ pub fn prepare_finite_app_release(
     protection: FiniteReleaseProtection<'_>,
     detached_sign: impl FnOnce(&[u8]) -> Option<[u8; 64]>,
 ) -> Result<Vec<u8>, PrepareFiniteReleaseError> {
+    prepare_checked_finite_release(archive, sequence, protection, finite::check_release_candidate, detached_sign)
+}
+
+/// Sign one capability-free ordinary App with an exact boot and frame.
+/// The explicit signer does not cross the receiver API and gets no bytes
+/// until this same frame contract and the bounded App are checked.
+pub fn prepare_signed_frame_app_release(
+    archive: &[u8],
+    sequence: std::num::NonZeroU64,
+    publisher: &PublisherPolicy<'_>,
+    detached_sign: impl FnOnce(&[u8]) -> Option<[u8; 64]>,
+) -> Result<Vec<u8>, PrepareFiniteReleaseError> {
+    prepare_checked_finite_release(archive, sequence, FiniteReleaseProtection::Signed(publisher),
+        finite::check_signed_frame_release, detached_sign)
+}
+
+fn prepare_checked_finite_release(
+    archive: &[u8],
+    sequence: std::num::NonZeroU64,
+    protection: FiniteReleaseProtection<'_>,
+    eligible: impl FnOnce(&CheckedApp) -> bool,
+    detached_sign: impl FnOnce(&[u8]) -> Option<[u8; 64]>,
+) -> Result<Vec<u8>, PrepareFiniteReleaseError> {
     use crate::wanglib::publisher::encrypted::{encrypted_wire_len, seal_publisher_snapshot};
     use PrepareFiniteReleaseError::*;
     let (signed, encryption) = match protection {
@@ -381,7 +417,7 @@ pub fn prepare_finite_app_release(
     if selected_len > FINITE_WIRE_LIMIT { return Err(Size); }
     let checked = Protection::check_app_payload(archive, ArchiveTarget::App, sequence.get(),
         &BTreeSet::new()).map_err(Archive)?;
-    if !finite::check_release_candidate(&checked) { return Err(Ineligible); }
+    if !eligible(&checked) { return Err(Ineligible); }
 
     let mut wire = signed.signing_transcript(sequence, archive).map_err(Signature)?;
     let signature = detached_sign(&wire).ok_or(SignerUnavailable)?;
@@ -441,6 +477,88 @@ impl<'config, 'provider> FiniteProtectedSession<'config, 'provider> {
         let result = self.0.run_committed();
         if self.0.quarantined() { return Err(Error::Quarantined); }
         result.map_err(failure)
+    }
+}
+
+/// Bounded, signed-only Win64 App session for an independently provisioned
+/// host. No stock CLI, C ABI, implicit store, raw VM, external inputs from
+/// Wang, pending offers or background workers. The provider must exclude
+/// all other writers while this owner holds the checked slot transaction,
+/// including during each bounded pure boot/frame. An Enrolled open is a
+/// cold start of the authenticated image, not application state restore.
+pub struct SignedFrameSession<'config, 'provider> {
+    app: finite::FiniteApp<'config, ProviderFence<'provider>>,
+    booted: bool,
+}
+
+impl<'config, 'provider> SignedFrameSession<'config, 'provider> {
+    pub fn open(
+        profile: [u8; 32], publisher: PublisherPolicy<'config>,
+        provider: &'provider mut impl TrustedActivationProvider, bootstrap: Option<&[u8]>,
+    ) -> Result<Self, Error> {
+        if bootstrap.is_some_and(|wire| wire.is_empty() || wire.len() > FINITE_WIRE_LIMIT) {
+            return Err(Error::InvalidStart);
+        }
+        let binding = DeploymentBinding::for_signed_frame_app(profile, &publisher)?;
+        let owner = provider.acquire(binding).map_err(|_| Error::Unavailable)?;
+        let protection = Protection {
+            transport: SnapshotTransport::Signed(publisher), host_capabilities: BTreeSet::new(),
+        };
+        let mut fence = ProviderFence { owner, wire_cap: Some(FINITE_WIRE_LIMIT) };
+        let mut transaction = fence.begin().map_err(|_| Error::Unavailable)?;
+        let trusted = trusted_start(&mut transaction, bootstrap)?;
+        let parts = finite::FiniteApp::<ProviderFence<'provider>>::prepare_signed_frames(
+            &protection, &mut transaction, trusted,
+        ).map_err(failure)?;
+        drop(transaction);
+        let app = finite::FiniteApp::from_started(protection, fence, parts).map_err(failure)?;
+        Ok(Self { app, booted: false })
+    }
+
+    pub fn committed_stamp(&self) -> Result<ReleaseStamp, Error> {
+        let binding = self.app.binding().map_err(|_| Error::Quarantined)?;
+        Ok(ReleaseStamp { sequence: binding.sequence(), inner_sha256: binding.inner() })
+    }
+
+    /// Boot exactly once per in-memory owner, including cold Enrolled open.
+    /// A subsequent live update retains the slot and does not rerun main.
+    pub fn run_main(&mut self) -> Result<i32, Error> {
+        self.committed_stamp()?;
+        if self.booted { return Err(Error::ReleaseOrder); }
+        let result = self.app.run_signed_frame(finite::FrameCall::Boot);
+        if self.app.quarantined() { return Err(Error::Quarantined); }
+        let value = result.map_err(failure)?;
+        self.booted = true;
+        Ok(value)
+    }
+
+    /// Execute one explicit host-driven frame. The stamp binds the installed
+    /// release, not a frame counter; calls for the current release can repeat.
+    /// No earlier release can be used after an update or a metadata reissue.
+    pub fn frame(&mut self, expected: ReleaseStamp) -> Result<i32, Error> {
+        self.require_booted_stamp(expected)?;
+        let result = self.app.run_signed_frame(finite::FrameCall::Frame);
+        if self.app.quarantined() { return Err(Error::Quarantined); }
+        result.map_err(failure)
+    }
+
+    /// Offer one exact immutable signed wire between frames. No scheduling,
+    /// fallback, lower release activation, or automatic restart.
+    pub fn activate_idle(&mut self, expected: ReleaseStamp, wire: &[u8]) -> Result<Activation, Error> {
+        self.require_booted_stamp(expected)?;
+        let result = self.app.activate(wire);
+        if self.app.quarantined() { return Err(Error::Quarantined); }
+        result.map(|applied| match applied {
+            Applied::Reloaded => Activation::Reloaded,
+            Applied::MetadataOnly => Activation::MetadataOnly,
+        }).map_err(failure)
+    }
+
+    fn require_booted_stamp(&self, expected: ReleaseStamp) -> Result<(), Error> {
+        let current = self.committed_stamp()?;
+        if !self.booted { return Err(Error::InvalidStart); }
+        if current != expected { return Err(Error::ReleaseOrder); }
+        Ok(())
     }
 }
 

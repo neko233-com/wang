@@ -23,6 +23,23 @@ fn refused() -> Failure {
     )]))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntryContract { Main, SignedFrames }
+
+impl EntryContract {
+    fn refused(self) -> Failure {
+        match self {
+            Self::Main => refused(),
+            Self::SignedFrames => Failure::Vm(LoadFailure::Preflight(vec![
+                Diagnostic::error_code(None, Span::default(), "E_PROTECTED_SIGNED_FRAME",
+                    "expected matching capability-free Int32 main and frame over the same retained hot slot"),
+            ])),
+        }
+    }
+}
+
+pub(super) enum FrameCall { Boot, Frame }
+
 #[derive(PartialEq, Eq)]
 struct SlotIdentity {
     module: String,
@@ -33,6 +50,8 @@ struct SlotIdentity {
 struct Proof {
     project: Arc<CheckedProject>,
     slot: SlotIdentity,
+    contract: EntryContract,
+    frame_key: Option<String>,
 }
 
 fn reads_slot(project: &CheckedProject, expr: &Expr, global: &GlobalDef) -> bool {
@@ -54,10 +73,16 @@ fn int_literal(project: &CheckedProject, expr: &Expr) -> Option<i32> {
 
 impl Proof {
     fn check(app: &CheckedApp) -> Result<Self, Failure> {
+        Self::check_contract(app, EntryContract::Main)
+    }
+
+    fn check_contract(app: &CheckedApp, contract: EntryContract) -> Result<Self, Failure> {
+        let refused = || contract.refused();
         let project = &app.program;
+        let function_count = if contract == EntryContract::Main { 1 } else { 2 };
         if !app.ceiling.is_empty() || project.is_hosted_source_only() || project.uses_typed_tasks()
             || !project.fallible_task_functions.is_empty() || project.modules.len() != 1
-            || project.functions.len() != 1 || project.globals.len() != 1
+            || project.functions.len() != function_count || project.globals.len() != 1
             || !project.structs.is_empty() || !project.interfaces.is_empty() || !project.enums.is_empty()
         {
             return Err(refused());
@@ -74,7 +99,30 @@ impl Proof {
             return Err(refused());
         }
         let entry = Vm::<BufferHost>::run_entry(project).map_err(|_| refused())?;
-        if entry.module != project.entry || entry.name != "main" || !entry.params.is_empty()
+        Self::check_entry(project, entry, "main", global, contract)?;
+        let frame_key = if contract == EntryContract::SignedFrames {
+            let key = format!("m{}::frame", project.entry);
+            let frame = project.functions.get(&key).filter(|frame| frame.key == key)
+                .ok_or_else(refused)?;
+            Self::check_entry(project, frame, "frame", global, contract)?;
+            Some(key)
+        } else {
+            None
+        };
+        Ok(Self {
+            project: Arc::clone(project),
+            slot: SlotIdentity { module: module.path.clone(), key: global.key.clone(), name: global.name.clone() },
+            contract,
+            frame_key,
+        })
+    }
+
+    fn check_entry(
+        project: &CheckedProject, entry: &crate::checker::FnDef, name: &str,
+        global: &GlobalDef, contract: EntryContract,
+    ) -> Result<(), Failure> {
+        let refused = || contract.refused();
+        if entry.module != project.entry || entry.name != name || !entry.params.is_empty()
             || entry.ret != INT32 || entry.is_extern || entry.is_async || entry.dll.is_some()
             || !entry.annotations.is_empty() || !entry.type_params.is_empty() || entry.generic_instance.is_some()
         {
@@ -106,15 +154,16 @@ impl Proof {
         if int_literal(project, &store.rhs) != Some(step) {
             return Err(refused());
         }
-        Ok(Self {
-            project: Arc::clone(project),
-            slot: SlotIdentity { module: module.path.clone(), key: global.key.clone(), name: global.name.clone() },
-        })
+        Ok(())
     }
 }
 
 pub(super) fn check_release_candidate(app: &CheckedApp) -> bool {
     Proof::check(app).is_ok()
+}
+
+pub(super) fn check_signed_frame_release(app: &CheckedApp) -> bool {
+    Proof::check_contract(app, EntryContract::SignedFrames).is_ok()
 }
 
 pub(super) struct StartParts(Vm<BufferHost>, Binding, Proof);
@@ -143,11 +192,24 @@ impl<'config, F: OwnerFence> FiniteApp<'config, F> {
     pub(super) fn prepare_start(
         protection: &Protection<'config>, lease: &mut impl Lease, trusted: TrustedStart<'_>,
     ) -> Result<StartParts, Failure> {
+        Self::prepare_contract_start(protection, lease, trusted, EntryContract::Main)
+    }
+
+    pub(super) fn prepare_signed_frames(
+        protection: &Protection<'config>, lease: &mut impl Lease, trusted: TrustedStart<'_>,
+    ) -> Result<StartParts, Failure> {
+        Self::prepare_contract_start(protection, lease, trusted, EntryContract::SignedFrames)
+    }
+
+    fn prepare_contract_start(
+        protection: &Protection<'config>, lease: &mut impl Lease, trusted: TrustedStart<'_>,
+        contract: EntryContract,
+    ) -> Result<StartParts, Failure> {
         if matches!(&trusted, TrustedStart::Fresh { wire, .. } if wire.is_empty() || wire.len() > MAX_WIRE) {
-            return Err(refused());
+            return Err(contract.refused());
         }
         let (vm, active, proof) = DurableIdle::<'config, BufferHost, F>::start_proved_under(
-            BufferHost::new(), protection, lease, trusted, Proof::check,
+            BufferHost::new(), protection, lease, trusted, |app| Proof::check_contract(app, contract),
         )?;
         Ok(StartParts(vm, active, proof))
     }
@@ -197,11 +259,12 @@ impl<'config, F: OwnerFence> FiniteApp<'config, F> {
 
     pub(super) fn activate(&mut self, wire: &[u8]) -> Result<Applied, Failure> {
         self.require_current()?;
-        if wire.len() > MAX_WIRE { return Err(refused()); }
+        let contract = self.proof.contract;
+        if wire.len() > MAX_WIRE { return Err(contract.refused()); }
         let slot = &self.proof.slot;
         let (applied, candidate) = self.owner.activate_proved(wire, |checked| {
-            let candidate = Proof::check(checked)?;
-            if &candidate.slot != slot { return Err(refused()); }
+            let candidate = Proof::check_contract(checked, contract)?;
+            if &candidate.slot != slot { return Err(contract.refused()); }
             Ok(candidate)
         })?;
         // A higher sequence for identical code does not replace the VM
@@ -240,6 +303,42 @@ impl<'config, F: OwnerFence> FiniteApp<'config, F> {
         if let Some(value) = value { return Ok(value); }
         // A disturbed frame never authorizes a second execution or a new
         // release. This does not undo any already-authoritative store commit.
+        self.owner.vm.quarantine_activation();
+        Err(Failure::Unavailable)
+    }
+
+    pub(super) fn run_signed_frame(&mut self, call: FrameCall) -> Result<i32, Failure> {
+        self.require_current()?;
+        let contract = self.proof.contract;
+        if contract != EntryContract::SignedFrames { return Err(contract.refused()); }
+        let project = &self.proof.project;
+        let entry = match call {
+            FrameCall::Boot => Vm::<BufferHost>::run_entry(project).ok(),
+            FrameCall::Frame => self.proof.frame_key.as_ref().and_then(|key| project.functions.get(key)),
+        }.ok_or_else(|| contract.refused())?;
+        let expected = self.owner.active.slot();
+        let vm = &mut self.owner.vm;
+        let fence = &mut self.owner.fence;
+        let returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // The independent owner and this actual short transaction pin the
+            // exact enrolled slot through a proved call with no host effects,
+            // callbacks, workers, loops or opportunity to dispatch an offer.
+            let mut transaction = fence.begin().ok()?;
+            if transaction.slot().ok()? != expected { return None; }
+            vm.owned_archive_cold_installed = false;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+                vm.invoke_main(entry, PublicationPhase::OneShotMain)
+            ));
+            drop(transaction);
+            Some(result)
+        }));
+        let value = match returned {
+            Ok(Some(Ok(Ok(Value::Int(value))))) if self.current() => i32::try_from(value).ok(),
+            _ => None,
+        };
+        if let Some(value) = value { return Ok(value); }
+        // Never publish a result or dispatch a second operation from this
+        // owner when the slot or proved call was disturbed.
         self.owner.vm.quarantine_activation();
         Err(Failure::Unavailable)
     }

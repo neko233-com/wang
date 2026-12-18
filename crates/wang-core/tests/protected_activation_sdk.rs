@@ -164,6 +164,89 @@ fn finite_release_producer_and_explicit_consumer_agree() {
 }
 
 #[test]
+fn signed_app_frames_keep_live_state_under_same_owner_and_reopen_cold() {
+    use std::num::NonZeroU64;
+    use wang_core::interp::trusted_activation::{
+        prepare_signed_frame_app_release, SignedFrameSession,
+    };
+    const A: &str = "hot var score: int32 = 40;
+        fn main() -> int32 { score += 2; return score; }
+        fn frame() -> int32 { score += 3; return score; }";
+    const B: &str = "hot var score: int32 = 900;
+        fn main() -> int32 { score += 5; return score; }
+        fn frame() -> int32 { score += 7; return score; }";
+    let key = Ed25519KeyPair::from_seed_unchecked(&[108; 32]).unwrap();
+    let public = key.public_key().as_ref().try_into().unwrap();
+    let policy = || PublisherPolicy::new(public, "test-game", "frame-pilot", ArchiveTarget::App).unwrap();
+    let profile = [109; 32];
+    let signed = |source: &str, sequence| {
+        let program = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let app = encode_for(&Build::from_checked(program, ".".into(), "test-game", "1"), "app").unwrap();
+        prepare_signed_frame_app_release(&app, NonZeroU64::new(sequence).unwrap(), &policy(),
+            |message| Some(key.sign(message).as_ref().try_into().unwrap())).unwrap()
+    };
+    let a41 = signed(A, 41);
+    let b42 = signed(B, 42);
+    // Valid publisher signature and frame shape, but a different hot slot.
+    let wrong43 = signed(&B.replace("score", "other"), 43);
+    let mut tampered = b42.clone();
+    *tampered.last_mut().unwrap() ^= 1;
+    assert!(a41.len() + b42.len() + wrong43.len() + tampered.len() < 8 * 1024);
+    let hash = |bytes: &[u8]| -> [u8; 32] { Sha256::digest(bytes).into() };
+    let binding = DeploymentBinding::for_signed_frame_app(profile, &policy()).unwrap();
+    assert_ne!(binding, DeploymentBinding::for_finite_signed_app(profile, &policy()).unwrap());
+    let mut service = Provider {
+        binding,
+        slot: AuthoritativeSlot::Fresh { bootstrap_wire_sha256: hash(&a41) },
+        objects: BTreeMap::new(),
+        compares: 0,
+        lost_ack: true,
+        unobservable_after_compare: false,
+        unavailable: false,
+    };
+    {
+        let mut app = SignedFrameSession::open(profile, policy(), &mut service, Some(&a41)).unwrap();
+        let a = app.committed_stamp().unwrap();
+        assert_eq!(a.sequence.get(), 41);
+        assert!(matches!(app.frame(a), Err(Error::InvalidStart)));
+        assert_eq!(app.run_main().unwrap(), 42);
+        assert_eq!(app.frame(a).unwrap(), 45);
+        assert_eq!(app.frame(a).unwrap(), 48);
+        assert_eq!(app.activate_idle(a, &b42).unwrap(), Activation::Reloaded);
+        let b = app.committed_stamp().unwrap();
+        assert_eq!(b.sequence.get(), 42);
+        assert_eq!(app.frame(b).unwrap(), 55);
+        assert!(matches!(app.frame(a), Err(Error::ReleaseOrder)));
+        assert!(matches!(app.run_main(), Err(Error::ReleaseOrder)));
+        assert!(matches!(app.activate_idle(b, &a41), Err(Error::ReleaseOrder)));
+        assert!(matches!(app.activate_idle(b, &tampered), Err(Error::InvalidOffer(_))));
+        assert!(matches!(app.activate_idle(b, &wrong43),
+            Err(Error::Initialization(wang_core::interp::LoadFailure::Preflight(diags)))
+                if diags[0].code.as_deref() == Some("E_PROTECTED_SIGNED_FRAME")));
+        assert_eq!(app.committed_stamp().unwrap(), b);
+        assert_eq!(app.frame(b).unwrap(), 62);
+    }
+    assert_eq!(service.compares, 2);
+    assert_eq!(service.objects.len(), 2);
+    assert_eq!(service.objects.get(&hash(&a41)), Some(&a41));
+    assert_eq!(service.objects.get(&hash(&b42)), Some(&b42));
+    let installed = service.slot.clone();
+    let AuthoritativeSlot::Enrolled(record) = &installed else { panic!("expected B record") };
+    assert_eq!(&record.bytes()[40..48], &42u64.to_le_bytes());
+    assert_eq!(&record.bytes()[80..], hash(&b42).as_slice());
+    {
+        let mut reopened = SignedFrameSession::open(profile, policy(), &mut service, None).unwrap();
+        let b = reopened.committed_stamp().unwrap();
+        assert_eq!(b.sequence.get(), 42);
+        assert!(matches!(reopened.frame(b), Err(Error::InvalidStart)));
+        assert_eq!(reopened.run_main().unwrap(), 905);
+        assert_eq!(reopened.frame(b).unwrap(), 912);
+    }
+    assert_eq!(service.slot, installed);
+    assert_eq!(service.compares, 2);
+}
+
+#[test]
 fn finite_encrypted_prior_image_reissue_keeps_live_state() {
     use std::num::NonZeroU64;
     use wang_core::{
