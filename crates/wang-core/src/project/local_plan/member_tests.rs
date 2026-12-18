@@ -1,6 +1,8 @@
 //! Only for explicit, locally owned and quiescent workspaces. No hooks or acquisition.
-use super::{canonical_dir, ordinary_metadata, plan_observed, read_manifest, relative_id, Issue, PROJECT_FILE};
+use super::{canonical_dir, ordinary_metadata, plan_observed, read_manifest, relative_id, Issue, Plan, PROJECT_FILE};
 use super::affected::input_path;
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+use super::{Affected, affected::{affected_observed, changed_paths}};
 use crate::driver::Build;
 use crate::manifest::{Manifest, Project};
 use crate::project::LocalWorkspaceRoot;
@@ -26,6 +28,7 @@ pub(crate) struct ExplicitMembers {
     configs: BTreeMap<PathBuf, String>,
     pub(crate) manifests: BTreeMap<PathBuf, Manifest>,
     pub(crate) edges: BTreeMap<PathBuf, BTreeMap<String, PathBuf>>,
+    labels: BTreeMap<String, PathBuf>,
     selected: PathBuf,
     checking_entry: bool,
 }
@@ -43,6 +46,39 @@ impl ExplicitMembers {
     }
 
     fn open_admitted(path: &Path, id: &str, profile: Option<&str>, checking_entry: bool) -> Result<Self, String> {
+        Self::open_observed(path, profile, checking_entry, |_, _| Ok((id.to_owned(), ())))
+            .map(|(members, ())| members)
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn open_affected(path: &Path, changed: &[PathBuf])
+        -> Result<(Self, Affected, Vec<String>), String>
+    {
+        let issue = |error: Issue| format!("{}: {}", error.code, error.message);
+        let exact = changed_paths(changed).map_err(issue)?;
+        let (members, (impact, unselected)) = Self::open_observed(path, None, true, |root, plan| {
+            let impact = affected_observed(root, plan, false, exact).map_err(issue)?;
+            if impact.changed.iter().any(|path| path.rsplit('/').next()
+                .is_some_and(|leaf| matches!(leaf, "wang.lock" | "wang.tasks.toml")))
+            {
+                return Err("E_WORKSPACE_AFFECTED_CONFIG: lock or task changes require a separate full check".into());
+            }
+            let first = impact.ready_batches.iter().flatten().next()
+                .ok_or("E_WORKSPACE_AFFECTED_PATH: no declared member can be checked")?.clone();
+            let unselected = {
+                let selected = impact.ready_batches.iter().flatten().map(String::as_str).collect::<BTreeSet<_>>();
+                plan.ready_batches.iter().flatten().filter(|member| !selected.contains(member.as_str()))
+                    .cloned().collect()
+            };
+            Ok((first, (impact, unselected)))
+        })?;
+        Ok((members, impact, unselected))
+    }
+
+    fn open_observed<T>(
+        path: &Path, profile: Option<&str>, checking_entry: bool,
+        choose: impl FnOnce(&LocalWorkspaceRoot, &Plan) -> Result<(String, T), String>,
+    ) -> Result<(Self, T), String> {
         let owner = if checking_entry { CHECK_OWNER } else { OWNER };
         let mut configs = BTreeMap::new();
         let mut manifests = BTreeMap::new();
@@ -74,19 +110,29 @@ impl ExplicitMembers {
             let directory = canonical_dir(&root, &root.path().join(&member.path)).ok_or(owner)?;
             if relative_id(&root, &directory).as_deref() != Some(member.path.as_str())
                 || !manifests.contains_key(&directory) { return Err(owner.into()); }
-            labels.insert(member.path.as_str(), directory);
+            labels.insert(member.path.clone(), directory);
         }
-        let selected = labels.get(id).ok_or(if checking_entry {
-            "E_WORKSPACE_CHECK_MEMBER: unknown canonical workspace member ID"
-        } else {
-            "E_WORKSPACE_TEST_MEMBER: unknown canonical workspace member ID"
-        })?.clone();
+        let (id, selection) = choose(&root, &plan)?;
         let edges: BTreeMap<PathBuf, BTreeMap<String, PathBuf>> = plan.members.iter().map(|member| (
             labels[member.path.as_str()].clone(),
             member.dependencies.iter().map(|(alias, target)|
                 (alias.clone(), labels[target.as_str()].clone())).collect(),
         )).collect();
-        if checking_entry {
+        let mut admitted = Self {
+            root, configs, manifests, edges, labels, selected: PathBuf::new(), checking_entry,
+        };
+        admitted.select_member(&id)?;
+        admitted.require_current_config()?;
+        Ok((admitted, selection))
+    }
+
+    pub(crate) fn select_member(&mut self, id: &str) -> Result<(), String> {
+        let selected = self.labels.get(id).ok_or(if self.checking_entry {
+            "E_WORKSPACE_CHECK_MEMBER: unknown canonical workspace member ID"
+        } else {
+            "E_WORKSPACE_TEST_MEMBER: unknown canonical workspace member ID"
+        })?.clone();
+        if self.checking_entry {
             // The ordinary loader looks up stock built-in packages before
             // following an edge. A local key in the selected graph may not
             // nominate both. No source or ambient package lookup occurs here.
@@ -94,15 +140,20 @@ impl ExplicitMembers {
             let mut seen = BTreeSet::new();
             while let Some(member) = pending.pop() {
                 if !seen.insert(member) { continue; }
-                for (alias, target) in edges.get(member).ok_or(CHECK_OWNER)? {
+                for (alias, target) in self.edges.get(member).ok_or(CHECK_OWNER)? {
                     if crate::builtin_packages::lookup(alias).is_some() { return Err(CHECK_ALIAS.into()); }
                     pending.push(target.as_path());
                 }
             }
         }
-        let admitted = Self { root, configs, manifests, edges, selected, checking_entry };
-        admitted.require_current_config()?;
-        Ok(admitted)
+        self.selected = selected;
+        Ok(())
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn observed_workspace_marker_is(&self, raw: &[u8]) -> bool {
+        self.configs.get(&self.root.path().join(PROJECT_FILE))
+            .is_some_and(|expected| expected.as_bytes() == raw)
     }
 
     pub(crate) fn project(&self, path: &Path) -> Project {

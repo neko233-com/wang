@@ -362,7 +362,7 @@ pub(crate) enum LocalRangePreviewError {
 
 const NAVIGATION_CONFIG_BYTES: u64 = 64 * 1024;
 
-fn navigation_manifest_request(request: &Path) -> io::Result<PathBuf> {
+fn fixed_local_config_request(request: &Path, suffix: &str) -> io::Result<PathBuf> {
     let cwd;
     let path = if request.as_os_str() == "." {
         cwd = std::env::current_dir()?;
@@ -373,7 +373,6 @@ fn navigation_manifest_request(request: &Path) -> io::Result<PathBuf> {
     // Do not Path::join a verbatim input: Windows joins can normalize
     // components before explicit_path gets to reject the raw spelling.
     let raw = path.to_str().ok_or_else(refused)?;
-    let suffix = "\\wang.toml";
     if raw.is_empty() || raw.ends_with(['\\', '/'])
         || raw.encode_utf16().take(MAX_PATH_UNITS + 1).count() > MAX_PATH_UNITS - suffix.len()
     {
@@ -412,7 +411,7 @@ fn open_navigation_lock(path: &Path) -> io::Result<Option<Held>> {
 fn with_navigation_held_package<T>(
     request: &Path, inspect: impl FnOnce(&Held, &[u8], Option<&[u8]>) -> T,
 ) -> io::Result<T> {
-    let path = navigation_manifest_request(request)?;
+    let path = fixed_local_config_request(request, "\\wang.toml")?;
     let mut manifest = HeldBundleFile::open_bounded(&path, 1, NAVIGATION_CONFIG_BYTES)?;
     let raw = read_navigation_file(&mut manifest.held, NAVIGATION_CONFIG_BYTES)?;
     let root = manifest.parent()?.path.clone();
@@ -437,6 +436,18 @@ fn with_navigation_held_package<T>(
         (None, None) if open_navigation_lock(&lock_path)?.is_none() => {}
         _ => return Err(refused()),
     }
+    Ok(result)
+}
+
+/// Held fixed-local-drive workspace marker for the opt-in affected check.
+pub(crate) fn with_affected_workspace_root<T>(
+    request: &Path, inspect: impl FnOnce(&Path, &[u8]) -> T,
+) -> io::Result<T> {
+    let path = fixed_local_config_request(request, "\\wang.project.toml")?;
+    let mut marker = HeldBundleFile::open_bounded(&path, 1, NAVIGATION_CONFIG_BYTES)?;
+    let raw = read_navigation_file(&mut marker.held, NAVIGATION_CONFIG_BYTES)?;
+    let result = inspect(&marker.parent()?.path, &raw);
+    marker.check()?;
     Ok(result)
 }
 

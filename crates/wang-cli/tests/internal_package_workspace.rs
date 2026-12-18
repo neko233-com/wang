@@ -140,6 +140,82 @@ fn only_error(capture: &Capture) -> serde_json::Value {
 }
 
 #[test]
+fn stock_affected_check_checks_one_declared_consumer_and_keeps_skip_authority_false() {
+    const MARKER: &str = "[workspace]\nrecursive=false\nmembers=['asset-tool','server','shared']\n";
+    const PROVIDER: &str = "pub fn Value() -> int32 { return 7; }\n";
+    const PROVIDER_BOOL: &str = "pub fn Value() -> bool { return true; }\n";
+    const FILES: &[(&str, &str)] = &[
+        ("wang.project.toml", MARKER),
+        ("asset-tool/wang.toml", "[package]\nname='asset-tool'\nentry='src/main.wang'\n"),
+        ("asset-tool/src/main.wang", "fn main() -> int32 { return false; }\n"),
+        ("server/wang.toml", concat!(
+            "[package]\nname='server'\nentry='src/main.wang'\n",
+            "[dependencies]\nshared={local_package={path='../shared',require='^1.0.0'}}\n",
+            "[modules]\nallow=['shared']\n",
+        )),
+        ("server/src/main.wang", "import shared; fn main() -> int32 { return shared.Value(); }\n"),
+        ("shared/wang.toml", "[package]\nname='shared'\nversion='1.0.0'\nentry='src/lib.wang'\n"),
+        ("shared/src/lib.wang", PROVIDER),
+        ("shared/src/Unused.wang", "fn Unused() -> int32 { return 0; }\n"),
+        ("shared/wang.lock", "# owned fixture: never interpreted by the explicit local checker\n"),
+    ];
+    let scratch = Scratch::from_files(FILES);
+    let check = |changed: &str, code: i32| {
+        let capture = scratch.cli(".", &format!("check . --affected --changed {changed}"), code);
+        assert!(capture.stderr.is_empty(), "{:?}", capture.stderr);
+        let row: serde_json::Value = serde_json::from_slice(&capture.stdout).unwrap();
+        assert_eq!(row["format"], "wang-workspace-affected-check/1");
+        assert_eq!(row["ok"], code == 0);
+        assert_eq!(row["may_skip_unlisted"], false);
+        assert_eq!(row["production_full_gate"], false);
+        row
+    };
+    let refusal = |row: serde_json::Value, code: &str| {
+        assert!(row["selection"].is_null());
+        assert_eq!(row["checked"], serde_json::json!([]));
+        assert_eq!(row["diagnostics"]["items"][0]["code"], code);
+    };
+
+    let scope = check("shared/src/lib.wang", 0);
+    assert_eq!(scope["selection"]["selection"], "affected");
+    assert_eq!(scope["selection"]["ready_batches"], serde_json::json!([["shared"],["server"]]));
+    assert_eq!(scope["checked"], serde_json::json!(["shared","server"]));
+    assert_eq!(scope["unselected"], serde_json::json!(["asset-tool"]));
+    assert_eq!(scope["not_attempted"], serde_json::json!([]));
+
+    let provider = scratch.path("shared/src/lib.wang");
+    fs::write(&provider, PROVIDER_BOOL).unwrap();
+    let mismatch = check("shared/src/lib.wang", 1);
+    assert_eq!(mismatch["checked"], serde_json::json!(["shared"]));
+    assert_eq!(mismatch["failed"], "server");
+    assert_eq!(mismatch["unselected"], serde_json::json!(["asset-tool"]));
+    assert!(mismatch["diagnostics"]["items"].as_array().unwrap().iter().any(|item|
+        item["location"]["file"] == "server/src/main.wang" && item["severity"] == "error"), "{mismatch}");
+    assert_eq!(fs::read(&provider).unwrap(), PROVIDER_BOOL.as_bytes());
+    fs::write(&provider, PROVIDER).unwrap();
+
+    let full = check("wang.project.toml", 1);
+    assert_eq!(full["selection"]["selection"], "full");
+    assert_eq!(full["failed"], "asset-tool");
+    assert_eq!(full["unselected"], serde_json::json!([]));
+    assert_eq!(full["checked"], serde_json::json!([]));
+    assert_eq!(full["not_attempted"], serde_json::json!(["shared","server"]));
+
+    refusal(check("shared/src/Unused.wang", 1), "E_WORKSPACE_AFFECTED_UNCONSUMED");
+    fs::remove_file(scratch.path("shared/src/Unused.wang")).unwrap();
+    refusal(check("shared/src/Unused.wang", 1), "E_WORKSPACE_AFFECTED_PATH");
+    refusal(check("shared/wang.lock", 1), "E_WORKSPACE_AFFECTED_CONFIG");
+
+    let conflict = scratch.cli(".", "check . --affected --changed shared/src/lib.wang --workspace-member shared", 2);
+    assert!(conflict.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("--workspace-member"));
+    for (path, text) in FILES.iter().filter(|(path, _)| *path != "shared/src/Unused.wang") {
+        assert_eq!(fs::read(scratch.path(path)).unwrap(), text.as_bytes());
+    }
+    assert_eq!(fs::read_dir(scratch.path("home")).unwrap().count(), 0);
+}
+
+#[test]
 fn same_checkout_declared_siblings_work_offline_in_stock_check_run_and_native() {
     let scratch = Scratch::new();
     let checked = scratch.cli(".", "check --all --profile offline", 0);

@@ -24,9 +24,12 @@ pub(super) fn input_path(text: &str) -> bool {
         && !text.split('/').any(|part| part.eq_ignore_ascii_case(".git"))
 }
 
-pub fn affected(path: &Path, profile: Option<&str>, changed: &[PathBuf]) -> Result<Affected, Issue> {
-    let bad_input = || Issue::new("E_WORKSPACE_AFFECTED_PATH",
-        "each changed path must name a current ordinary workspace file using its exact relative spelling");
+fn bad_input() -> Issue {
+    Issue::new("E_WORKSPACE_AFFECTED_PATH",
+        "each changed path must name a current ordinary workspace file using its exact relative spelling")
+}
+
+pub(super) fn changed_paths(changed: &[PathBuf]) -> Result<BTreeSet<&str>, Issue> {
     if changed.is_empty() || changed.len() > MAX_CHANGES { return Err(bad_input()); }
     let mut exact = BTreeSet::new();
     let mut folded = BTreeMap::new();
@@ -37,7 +40,18 @@ pub fn affected(path: &Path, profile: Option<&str>, changed: &[PathBuf]) -> Resu
         }
         exact.insert(text);
     }
+    Ok(exact)
+}
+
+pub fn affected(path: &Path, profile: Option<&str>, changed: &[PathBuf]) -> Result<Affected, Issue> {
+    let exact = changed_paths(changed)?;
     let (root, plan, has_hooks) = plan_inner(path, profile).map_err(redact_issue)?;
+    affected_observed(&root, &plan, has_hooks, exact)
+}
+
+pub(super) fn affected_observed(
+    root: &super::LocalWorkspaceRoot, plan: &Plan, has_hooks: bool, exact: BTreeSet<&str>,
+) -> Result<Affected, Issue> {
     let mut members = BTreeMap::<PathBuf, &str>::new();
     let mut folded_members = BTreeSet::new();
     for member in &plan.members {
@@ -60,7 +74,7 @@ pub fn affected(path: &Path, profile: Option<&str>, changed: &[PathBuf]) -> Resu
             return Err(bad_input());
         }
         let actual = file.canonicalize().map_err(|_| bad_input())?;
-        if relative_id(&root, &actual).as_deref() != Some(relative) { return Err(bad_input()); }
+        if relative_id(root, &actual).as_deref() != Some(relative) { return Err(bad_input()); }
 
         if relative == "wang.project.toml" {
             full_reasons.insert("workspace-declaration-changed");
@@ -94,7 +108,7 @@ pub fn affected(path: &Path, profile: Option<&str>, changed: &[PathBuf]) -> Resu
     let chosen = if full {
         plan.members.iter().map(|member| member.path.as_str()).collect()
     } else {
-        reverse_closure(&plan, seeds)
+        reverse_closure(plan, seeds)
     };
     let ready_batches = plan.ready_batches.iter().map(|batch| batch.iter()
         .filter(|path| chosen.contains(path.as_str())).cloned().collect::<Vec<_>>())
@@ -104,7 +118,7 @@ pub fn affected(path: &Path, profile: Option<&str>, changed: &[PathBuf]) -> Resu
         coverage: "declared-package-edges", may_skip_unlisted: false,
         selection: if full { "full" } else { "affected" },
         full_reasons, changed: exact.into_iter().map(str::to_owned).collect(), ready_batches, test_owner_labels,
-        profile: profile.map(str::to_owned),
+        profile: plan.profile.clone(),
     })
 }
 

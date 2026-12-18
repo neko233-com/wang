@@ -59,6 +59,8 @@ mod verify_lib;
 mod retention;
 mod script;
 mod workspace_output;
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+mod workspace_affected;
 mod workspace_plan;
 #[cfg(test)]
 mod workspace_target_tests;
@@ -132,6 +134,16 @@ enum Command {
         /// Read bounded wang-check-session/1 JSON lines for a local project/workspace (no Git).
         #[arg(long, requires = "json")]
         session: bool,
+        /// Check the declared affected entry closure on a fixed local workspace. Emits JSON.
+        #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+        #[arg(long, requires = "changed", conflicts_with_all = [
+            "all", "workspace_member", "profile", "error_format", "ownership", "json", "session"
+        ])]
+        affected: bool,
+        /// An existing exact workspace-relative changed file. Repeat for multiple files.
+        #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+        #[arg(long, value_name = "RELATIVE_FILE", requires = "affected")]
+        changed: Vec<PathBuf>,
     },
     /// Inspect logical value layouts, not VM object or C ABI sizes.
     Layout {
@@ -548,7 +560,17 @@ fn main() {
         Command::Run { path, workspace_member, watch, args, profile, error_format } => {
             cmd_run(&path, workspace_member.as_deref(), watch, args, profile.as_deref(), &error_format)
         }
-        Command::Check { path, all, workspace_member, profile, error_format, ownership, json, session } => {
+        Command::Check {
+            path, all, workspace_member, profile, error_format, ownership, json, session,
+            #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+            affected,
+            #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+            changed,
+        } => {
+            #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+            if affected {
+                exit(workspace_affected::run(&path, &changed));
+            }
             if let Some(member) = workspace_member {
                 let result = cmd_check_member(&path, &member, profile.as_deref(), &error_format, ownership, json);
                 if let Err(message) = result {
