@@ -161,6 +161,18 @@ wang run . --workspace-member=apps/demo --profile=offline
 
 第一个命令核对声明的成员图，第二个显式选择应用，预期打印 `42`。它们只核对当前本地成员，不扫描其他版本、不下载、不写锁。改用普通 `wang run apps/demo` 或 `wang get apps/demo` 不会自动启用这种依赖。
 
+### 2.3 检查受影响的声明入口（Windows x64/MSVC）
+
+从可信的本地工作区根执行；`wang.project.toml` 须显式设 `recursive = false` 并列出成员。`--changed` 可重复指定，路径须是当前存在、大小写准确的工作区相对文件。
+
+```text
+wang check . --affected --changed shared/src/lib.wang
+```
+
+命令基于一次观察的声明依赖图，按拓扑顺序检查变更成员和声明的消费者，并复核实际读取的输入。JSON 区分 `checked`（通过）、`failed`（首个失败）、`unselected`（未选中）和 `not_attempted`（选中但未尝试）；遇到首个成员失败即停止，返回 1。
+
+报告根 `wang.project.toml` 或成员 `wang.toml` 变更时，选中所有声明入口。锁或任务文件变更、已删除的输入会被拒绝；否则本可成功的检查，若没有读取某个报告的源码也拒绝。`may_skip_unlisted` 和 `production_full_gate` 始终为 `false`：不得据此跳过发布验证。命令不生成构建产物，不证明模块级代码生成或缓存复用。
+
 ## 3. `wang.lock`
 
 ### 3.1 结构

@@ -509,6 +509,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
   - [x] **C02 局部：Win64 ABI2 Server 冷包的父子 `Task<int32>`。** Foshan 本地 `c5d3723` 定向集成 1/1，实跑 6 次正式 CLI。单次运行仅需归档（内含源码，无外部 `.wang` 或报告）；正常返回 9，子任务 Assert 硬失败只报一行 `E_TYPED_TASK_FAILED` JSON，stdout 为空。错误父子交接或禁用 `Task` 时拒绝打包，旧归档和报告逐字节保留。ABI2 格式不变，不涵盖发布者认证、AOT、Embed 或通用 C02。
 - [ ] **C03** FFI 安全类型布局、调用约定、静态/动态导入、回调、资源归属和错误；C ABI 多实例/容器、生命周期、版本拒绝及卸载。
 - [ ] **C04** 模块更换/迁移钩子及在途任务、原子回滚、旧代码回收；分开验证 VM、宿主插件、保存/恢复及真实引擎的更新。
+  - [x] **C04 局部：宿主 VM 一层嵌套 POD 热换。** Foshan / Windows x64 在 `ef532a74` 的 [Core 定向用例](crates/wang-core/tests/hot_pod_state.rs)通过 1/1：A 输出 `7`，热换 B 后输出 `17`，四个状态字逐位保留（含 `float32` 负零）。布局相同但内层类型改名的候选 C 在初始化前以 `E_HOT_SCHEMA_INCOMPATIBLE` 拒绝；B 仍输出 `17`，非宿主路径也明确拒绝这种状态。未验收 watch、原生、ABI2 归档或完整 C04。
 - [ ] **C05** 跨线程栈、内存、采样、跟踪、泄漏与死锁诊断的 VM、AOT 和工具入口。
 
 ### D. 原生编译、链接与裁切
@@ -600,6 +601,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 
 ### G. 工具与实际应用
 - [ ] **G01** CLI 脚手架/脚本/任务/钩子、工程诊断、增量、可复现构建、清单、依赖图和版本。
+  - [x] **G01 局部：按声明依赖检查受影响入口。** Foshan / Windows x64 在 `44371409` 的[定向集成](crates/wang-cli/tests/internal_package_workspace.rs)通过 1 项测试、7 次真实 CLI。`wang check . --affected --changed shared/src/lib.wang` 按依赖顺序检查并区分通过、失败、未选中和未尝试成员。工作区声明变更选中全部声明入口；未消费或已删除的源码、锁文件变更及冲突参数明确拒绝。仅为开发诊断，不替代发布全量验收，不证明模块级代码生成或缓存复用。
 - [ ] **G02** 单一格式化标准、跨工作区 LSP、补全/重构/调试/测试/覆盖/分析；同步 Rider/IntelliJ、VS Code、OpenIDEA、TS API。
   - [x] **G02 局部：只读多文件重命名补丁。** Windows 1 项定向集成测试运行 8 次真实 CLI：默认单文件行为保持，显式多文件补丁按路径稳定输出 617 字节；第二文件不符合条件时 stdout 为空。源码不改写，不算跨包重构、应用补丁或完整 G02 签收。
   - [x] **Agent CLI 先验语义重命名。** Foshan / Windows x64 的[真实 CLI 小样](crates/wang-cli/tests/refactor_rename.rs)验收了 `wang refactor rename <project> --file path.wang --at-byte N --to NAME` 的只读 `wang-refactor-rename/1` JSON 预览。只在一个普通本地包的文件导入闭包内解析已检查的自由函数和直接调用；覆盖跨文件别名、不同绑定的同名符号、UTF-8/CRLF 字节区间、旧文本与哈希，拒绝冲突、不完整引用、越界和过期快照。对内存叠加复检，始终不写文件；未验收跨包重命名、方法、泛型、函数值、反射、公开 API 迁移或应用编辑。
