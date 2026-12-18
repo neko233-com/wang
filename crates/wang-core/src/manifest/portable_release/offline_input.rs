@@ -384,10 +384,10 @@ fn navigation_manifest_request(request: &Path) -> io::Result<PathBuf> {
     Ok(PathBuf::from(format!("{raw}{suffix}")))
 }
 
-fn read_navigation_config(held: &mut Held) -> io::Result<Vec<u8>> {
+fn read_navigation_file(held: &mut Held, cap: u64) -> io::Result<Vec<u8>> {
     held.check()?;
     let length = held.file.metadata()?.len();
-    if length > NAVIGATION_CONFIG_BYTES { return Err(refused()); }
+    if length > cap { return Err(refused()); }
     let mut raw = Vec::with_capacity(length as usize);
     (&mut held.file).take(length + 1).read_to_end(&mut raw)?;
     if raw.len() as u64 != length || held.file.metadata()?.len() != length {
@@ -409,12 +409,12 @@ fn open_navigation_lock(path: &Path) -> io::Result<Option<Held>> {
 /// New navigation only. Raw fixed local-drive admission, held ordinary
 /// ancestry and fixed config bytes precede any callback. Keep those handles
 /// through acceptance. A missing lock is only an observed absence here.
-pub(crate) fn with_navigation_package<T>(
-    request: &Path, inspect: impl FnOnce(&Path, &[u8], Option<&[u8]>) -> T,
+fn with_navigation_held_package<T>(
+    request: &Path, inspect: impl FnOnce(&Held, &[u8], Option<&[u8]>) -> T,
 ) -> io::Result<T> {
     let path = navigation_manifest_request(request)?;
     let mut manifest = HeldBundleFile::open_bounded(&path, 1, NAVIGATION_CONFIG_BYTES)?;
-    let raw = read_navigation_config(&mut manifest.held)?;
+    let raw = read_navigation_file(&mut manifest.held, NAVIGATION_CONFIG_BYTES)?;
     let root = manifest.parent()?.path.clone();
     if root.as_os_str().encode_wide().count() > MAX_PATH_UNITS - "\\wang.lock".len() {
         return Err(refused());
@@ -426,8 +426,8 @@ pub(crate) fn with_navigation_package<T>(
     if lock.as_ref().is_some_and(|file| file.id.volume != manifest.held.id.volume) {
         return Err(refused());
     }
-    let lock_bytes = lock.as_mut().map(read_navigation_config).transpose()?;
-    let result = inspect(&root, &raw, lock_bytes.as_deref());
+    let lock_bytes = lock.as_mut().map(|file| read_navigation_file(file, NAVIGATION_CONFIG_BYTES)).transpose()?;
+    let result = inspect(manifest.parent()?, &raw, lock_bytes.as_deref());
     manifest.check()?;
     match (&lock, &lock_bytes) {
         (Some(file), Some(bytes)) => {
@@ -438,6 +438,40 @@ pub(crate) fn with_navigation_package<T>(
         _ => return Err(refused()),
     }
     Ok(result)
+}
+
+pub(crate) fn with_navigation_package<T>(
+    request: &Path, inspect: impl FnOnce(&Path, &[u8], Option<&[u8]>) -> T,
+) -> io::Result<T> {
+    with_navigation_held_package(request, |root, config, lock| inspect(&root.path, config, lock))
+}
+
+pub(crate) fn with_navigation_leaf<T>(
+    request: &Path, relative: &str, inspect: impl FnOnce(&Path, &[u8], Option<&[u8]>, &[u8]) -> T,
+) -> io::Result<T> {
+    const LEAF_BYTES: u64 = 1024 * 1024;
+    if relative.len() > MAX_PATH_UNITS || !relative.ends_with(".wang")
+        || !relative.split('/').all(leaf_name)
+    {
+        return Err(refused());
+    }
+    with_navigation_held_package(request, |root, config, lock| {
+        let mut path = root.path.clone();
+        // The caller explicitly supplied this portable label. Every component
+        // passed the ordinary grammar before any package file was opened.
+        for name in relative.split('/') { path.push(name); }
+        let mut leaf = HeldBundleFile::open_bounded(&path, 1, LEAF_BYTES)?;
+        root.check()?;
+        // Require exact held ancestry, not only a string prefix or basename.
+        if !leaf.directories.iter().any(|dir| dir.path == root.path && dir.id == root.id) {
+            return Err(refused());
+        }
+        let raw = read_navigation_file(&mut leaf.held, LEAF_BYTES)?;
+        let result = inspect(&root.path, config, lock, &raw);
+        leaf.check()?;
+        root.check()?;
+        Ok(result)
+    })?
 }
 
 /// Advisory navigation input only. Reuse the existing exact ordinary local

@@ -99,6 +99,60 @@ fn parse(out: Capture, code: i32) -> Value {
 }
 
 #[test]
+fn navigation_site_rechecks_only_the_explicit_held_declaration_leaf() {
+    const PROVIDER: &str = "fn Refresh() -> int32 { return 7; }\r\n";
+    let fixture = Fixture(support::exclusive_temp_dir("checked-refactor-nav-site"));
+    let leaf = fixture.0.join("Provider.wang");
+    fs::write(fixture.0.join("wang.toml"), MANIFEST).unwrap();
+    fs::write(&leaf, PROVIDER).unwrap();
+
+    let site = |file: &str, start: u32, end: u32| {
+        let response = parse(run_refactor(&fixture, &format!(
+            "refactor nav-site . --file {file} --start-byte {start} --end-byte {end} --name Refresh",
+        )), 0);
+        assert_eq!(response["format"], "wang-refactor-nav-site/1");
+        assert_eq!(response["current"], false);
+        assert_eq!(response["complete"], false);
+        assert_eq!(response["resolved"], false);
+        response
+    };
+    let present = |value: Value, start: u32, end: u32| {
+        assert_eq!(value["status"], "site_present");
+        assert_eq!(value["site"], serde_json::json!({
+            "path": "Provider.wang", "start": start, "end": end,
+        }));
+    };
+    let unknown = |value: Value| {
+        assert_eq!(value["status"], "unknown");
+        assert!(value["site"].is_null());
+    };
+
+    // Deliberately no entry file, index packet or any other source. Ordinary
+    // checked find-usages cannot use this incomplete source graph.
+    present(site("Provider.wang", 3, 10), 3, 10);
+    unknown(site("../Provider.wang", 3, 10));
+    unknown(site("Provider.wang:alternate.wang", 3, 10));
+    unknown(site("Provider.wang", 1_048_574, 1_048_581));
+    assert_eq!(fs::read(&leaf).unwrap(), PROVIDER.as_bytes());
+
+    let moved = format!("// moved 😺\r\n{PROVIDER}");
+    fs::write(&leaf, &moved).unwrap();
+    assert_eq!(moved.find("Refresh"), Some(18));
+    unknown(site("Provider.wang", 3, 10));
+    present(site("Provider.wang", 18, 25), 18, 25);
+    assert_eq!(fs::read(&leaf).unwrap(), moved.as_bytes());
+
+    let duplicate = format!("{moved}{PROVIDER}");
+    fs::write(&leaf, &duplicate).unwrap();
+    unknown(site("Provider.wang", 18, 25));
+    assert_eq!(fs::read(&leaf).unwrap(), duplicate.as_bytes());
+    assert_eq!(fs::read(fixture.0.join("wang.toml")).unwrap(), MANIFEST.as_bytes());
+    assert!(!fixture.0.join("main.wang").exists());
+    assert!(!fixture.0.join("Spectator.wang").exists());
+    assert!(!fixture.0.join("Hints.wangnav").exists());
+}
+
+#[test]
 fn portable_navigation_queries_without_checkout_sources_or_edit_authority() {
     const MAIN: &str = concat!(
         "import \"Provider.wang\" as provider;\r\n",

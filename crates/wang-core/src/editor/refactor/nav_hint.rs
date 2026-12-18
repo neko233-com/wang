@@ -10,8 +10,9 @@ use super::{check, decl_span, ensure_current, open_snapshot, path_label, token_s
 use crate::{
     ast::Item,
     checker::CheckedProject,
-    manifest::{portable_release::offline_input::{with_navigation_package, with_navigation_packet}, Manifest},
-    source::{SourceFile, Span},
+    manifest::{portable_release::offline_input::{with_navigation_leaf, with_navigation_package, with_navigation_packet}, Manifest},
+    parser,
+    source::{has_errors, SourceFile, Span},
 };
 
 const MAGIC: &[u8; 8] = b"WANGNV01";
@@ -155,6 +156,38 @@ pub fn navigation_hints(project: &Path, packet: &Path, name: &str) -> Option<Nav
         let pins = held_context(held, manifest, lock)?;
         let result = with_navigation_packet(packet, |raw| Index::decode(raw, pins)?.hints(name)).ok()??;
         (!result.candidates.is_empty()).then_some(result)
+    }).ok()?
+}
+
+/// Prove only one caller-nominated declaration token in the selected held
+/// file's current bytes. This is not a resolved symbol or a graph check.
+pub fn navigation_site(
+    project: &Path, file: &str, start: u32, end: u32, name: &str,
+) -> Option<NavigationCandidate> {
+    if !portable(file) || !ident(name) || end > MAX_SOURCE
+        || end.checked_sub(start)? != name.len() as u32
+    {
+        return None;
+    }
+    with_navigation_leaf(project, file, |root, config, lock, raw| {
+        held_context(root, config, lock)?;
+        let text = std::str::from_utf8(raw).ok()?;
+        let source = SourceFile::new("navigation-leaf.wang", text);
+        let (ast, diagnostics) = parser::parse_file(source.clone());
+        if has_errors(&diagnostics) { return None; }
+        let mut named = ast.items.iter().filter_map(|item| match item {
+            Item::Fn(decl) if decl.name.as_str() == name => Some(decl),
+            _ => None,
+        });
+        let decl = named.next()?;
+        if named.next().is_some() || !ordinary(decl) { return None; }
+        let span = decl_span(&source, decl)?;
+        if span.start != start || span.end != end
+            || text.get(start as usize..end as usize) != Some(name)
+        {
+            return None;
+        }
+        Some(NavigationCandidate { path: file.to_owned(), start, end })
     }).ok()?
 }
 

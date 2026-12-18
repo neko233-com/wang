@@ -6,7 +6,7 @@ use wang_core::editor::refactor::{
     find_usages, plan_rename, rename_patch, rename_patch_multi, rename_patch_with_plan, FORMAT, USAGES_FORMAT,
 };
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
-use wang_core::editor::refactor::{export_navigation_index, navigation_hints};
+use wang_core::editor::refactor::{export_navigation_index, navigation_hints, navigation_site};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -66,6 +66,24 @@ pub(crate) enum Command {
         #[arg(long)]
         index: PathBuf,
         /// Exact ASCII function name. Even no results do not prove absence.
+        #[arg(long)]
+        name: String,
+    },
+    /// Verify one explicit current declaration token, without resolving any usages.
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    NavSite {
+        /// Absolute fixed local NTFS package root, or . for the current directory.
+        project: PathBuf,
+        /// Explicit portable package-relative .wang path; no input packet is read.
+        #[arg(long)]
+        file: String,
+        /// Exact inclusive UTF-8 byte start of the declaration name.
+        #[arg(long)]
+        start_byte: u32,
+        /// Exact exclusive UTF-8 byte end of the declaration name.
+        #[arg(long)]
+        end_byte: u32,
+        /// Exact ASCII function name.
         #[arg(long)]
         name: String,
     },
@@ -140,6 +158,19 @@ pub(crate) fn run(command: Command) -> i32 {
                 "complete": false,
                 "current": false,
                 "hints": hints,
+            }), 0)
+        }
+        #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+        Command::NavSite { project, file, start_byte, end_byte, name } => {
+            let site = navigation_site(&project, &file, start_byte, end_byte, &name);
+            let status = if site.is_some() { "site_present" } else { "unknown" };
+            (json!({
+                "format": "wang-refactor-nav-site/1",
+                "status": status,
+                "complete": false,
+                "current": false,
+                "resolved": false,
+                "site": site,
             }), 0)
         }
         Command::Rename { project, file, at_byte, replacement, expect_snapshot } => {
