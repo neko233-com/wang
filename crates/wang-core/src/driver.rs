@@ -550,7 +550,8 @@ impl HostedSources {
 }
 
 /// Build in-memory source for an ordinary hosted VM, with opt-in support for
-/// direct flat POD `hot var` state. This is not an archive or native-AOT build.
+/// direct local POD `hot var` state with no more than one nested record level.
+/// This is not an archive or native-AOT build.
 /// All other checker rules, including the requirements for typed tasks, apply.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn build_hosted_sources(

@@ -1586,7 +1586,7 @@ impl<H: Host> Vm<H> {
                             Ok(Value::Record(*bits))
                         } else {
                             Err(format!(
-                                "`{}`: hot value record has no unchanged local flat POD layout; load cold",
+                                "`{}`: hot value record has no unchanged local flat POD or one-level nested POD layout; load cold",
                                 global.name,
                             ))
                         }
