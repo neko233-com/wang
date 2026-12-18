@@ -1,6 +1,6 @@
 [package]
 name = "soa-float-policy"
-entry = "raw.wang"
+entry = "Raw.wang"
 
 [modules]
 allow = ["soa", "soa_float", "binary", "Bytes", "Panic", "Simd", "AssertEq", "Math"]

@@ -118,7 +118,7 @@ For ordinary status and media text, `Http.Response(status, media, body)` MUST em
 
 **R5-boundary 约束与验证依据**
 
-- 依据：`builtins.rs` 的 Wasm 分支、`crates/wang-aot/src/lib.rs` 的 `builtin_call`、`runtime_types.c`、`compress_runtime.inc`、`tests/native-compress.test.wang`。
+- 依据：`builtins.rs` 的 Wasm 分支、`crates/wang-aot/src/lib.rs` 的 `builtin_call`、`runtime_types.c`、`compress_runtime.inc`、`tests/NativeCompress.test.wang`。
 - 约束：平台不支持时 MUST 显式错误，不能静默返回空值。
 
 ### Requirement: Text and byte decode boundaries

@@ -18,4 +18,4 @@ None.
 
 ## Impact
 
-Only [the test input](../../../tests/fixtures/baseenc-vectors.wang) and this proposal. No changes to the package, compiler, runtime, consumer, public API, module policy, manifest flags, archive format or default options. No migration.
+Only [the test input](../../../tests/fixtures/BaseencVectors.wang) and this proposal. No changes to the package, compiler, runtime, consumer, public API, module policy, manifest flags, archive format or default options. No migration.

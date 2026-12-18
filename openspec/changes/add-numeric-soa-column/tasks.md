@@ -17,6 +17,6 @@ Use the same candidate throughout. Run `cargo test --locked --offline -j2 -p wan
 
 In a fresh directory copy the suite as `main.wang`. Run `wang run main.wang`, `wang build-lib main.wang -o numeric.wanglib` and `wang build main.wang --no-plugins -o native`. Transfer just the archive to a source-free directory and run `wang run numeric.wanglib`; run the emitted PE separately. All three must exit successfully and emit exactly `soa float32 passed` followed by LF.
 
-In another empty directory copy the two source files from `tests/fixtures/soa-float-policy` and rename a copy of `wang.toml.in` to `wang.toml`. Run `wang check raw.wang --profile raw --json` and `wang check typed.wang --json` (success), then `wang check typed.wang --profile raw --json` (failure with `E_MODULE_DENIED` for Math in `soa_float.wang`, not a missing import). Do not run the denied source.
+In another empty directory copy the two source files from `tests/fixtures/soa-float-policy` and rename a copy of `wang.toml.in` to `wang.toml`. Run `wang check Raw.wang --profile raw --json` and `wang check Typed.wang --json` (success), then `wang check Typed.wang --profile raw --json` (failure with `E_MODULE_DENIED` for Math in `soa_float.wang`, not a missing import). Do not run the denied source.
 
 Use `openspec validate add-numeric-soa-column --strict` and `openspec validate soa --type spec --strict` only.
