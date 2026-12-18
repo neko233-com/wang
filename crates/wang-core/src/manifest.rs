@@ -12,7 +12,9 @@ pub use portable_release::account_policy::{
     ModuleSetupError, ModuleTrustError, ModuleTrustOutcome,
 };
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
-pub use portable_release::offline_input::{import_local_module, ModuleImportError, ModuleImportOutcome};
+pub use portable_release::offline_input::{
+    import_local_module, verify_local_module_bundle, ModuleImportError, ModuleImportOutcome, ModuleVerifyError,
+};
 
 /// Exact ordinary source-only WANGTR01 bytes. The digest identifies content,
 /// not a trusted origin, release approval, project lock or activation.

@@ -153,6 +153,36 @@ impl ModuleTreeManifest {
         self.files.iter().map(|entry| entry.len).sum()
     }
 
+    /// Check a complete ordinary export payload without opening any output.
+    /// The caller owns the independently pinned ID and actual EOF/custody.
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    pub(super) fn verify_ordinary_payload(
+        &self, source: &mut impl Read,
+    ) -> Result<(), super::ModuleVerifyError> {
+        use super::ModuleVerifyError as Error;
+        let [first, second] = self.files.as_slice() else { return Err(Error::Role); };
+        let entry = match (first.path.as_str(), second.path.as_str()) {
+            ("wang.toml", name) | (name, "wang.toml") if name.ends_with(".wang") => name,
+            _ => return Err(Error::Role),
+        };
+        // The canonical index has already bounded the manifest at 64 KiB.
+        // Only that member is retained; every byte of each member is hashed
+        // with the same exact-copy implementation as store publication.
+        let mut manifest = Vec::new();
+        let mut scratch = [0; BUFFER];
+        for file in &self.files {
+            let result = if file.path == "wang.toml" {
+                copy_exact(source, &mut manifest, file.len, &file.sha256, &mut scratch)
+            } else {
+                copy_exact(source, &mut io::sink(), file.len, &file.sha256, &mut scratch)
+            };
+            result.map_err(|_| Error::Payload)?;
+        }
+        let found = windows::bundle_export::verified_ordinary_entry(&manifest).map_err(|_| Error::Role)?;
+        if found != entry { return Err(Error::Role); }
+        Ok(())
+    }
+
     /// Read one bounded canonical prefix, leaving the reader at payload.
     pub(crate) fn read_header(input: &mut impl Read) -> io::Result<Self> {
         fn read<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]> {

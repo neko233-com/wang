@@ -10,7 +10,7 @@ use super::{
     exact_git_object, GitModuleRoute, GitReleaseClaims, PortableHttpsOrigin,
 };
 use crate::{
-    manifest::store::{ModuleTreeManifest, StoreNamespace, StoreRootConfig, MAX_BUNDLE_BYTES},
+    manifest::store::{ContentId, ModuleTreeManifest, StoreNamespace, StoreRootConfig, MAX_BUNDLE_BYTES},
     project::LocalWorkspaceRoot,
 };
 use std::{
@@ -286,6 +286,29 @@ impl Read for HeldPayload {
         self.remaining -= count as u64;
         Ok(count)
     }
+}
+
+/// A refusal of receiver-side content verification, not a trust decision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModuleVerifyError { ExpectedId, Bundle, ContentId, Payload, Role }
+
+/// Verify the canonical index and every actual member against an independent
+/// expected content ID. Does not parse Wang source, publish, or grant trust.
+pub fn verify_local_module_bundle(
+    bundle_path: &Path, expected: &str,
+) -> Result<String, ModuleVerifyError> {
+    use ModuleVerifyError as Error;
+    let expected = ContentId::parse(expected).map_err(|_| Error::ExpectedId)?;
+    let HeldBundleInput { mut source, manifest } = HeldBundleFile::open(bundle_path)
+        .and_then(HeldBundleFile::read_index).map_err(|_| Error::Bundle)?;
+    if manifest.content_id() != expected { return Err(Error::ContentId); }
+    manifest.verify_ordinary_payload(&mut source.held.file)?;
+    let mut extra = [0; 1];
+    if source.held.file.stream_position().map_err(|_| Error::Payload)? != source.length
+        || source.held.file.read(&mut extra).map_err(|_| Error::Payload)? != 0
+    { return Err(Error::Payload); }
+    source.check().map_err(|_| Error::Bundle)?;
+    Ok(expected.to_string())
 }
 
 /// Result of inert source-content import. Neither success is activation.

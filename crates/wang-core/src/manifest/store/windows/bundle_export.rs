@@ -158,6 +158,14 @@ fn parse_direct_package(path: &Path, bytes: &[u8], role: BundleManifestRole) -> 
     Ok(parsed)
 }
 
+// Use the same strict ordinary manifest shape as the exporter, rather than
+// merely searching text for the reserved planning marker. No source is
+// opened or checked by this receiver-side content verification.
+pub(crate) fn verified_ordinary_entry(bytes: &[u8]) -> Result<String, Failure> {
+    parse_direct_package(Path::new("wang.toml"), bytes, BundleManifestRole::OrdinaryLeaf)
+        .map(|manifest| manifest.package.entry)
+}
+
 fn check_exact_leaf(root: &HeldDir, member: &Member) -> Result<(), Failure> {
     let text = std::str::from_utf8(&member.bytes)
         .map_err(|_| refused("module entry is not UTF-8"))?;

@@ -3,8 +3,8 @@ use std::{io::{self, IsTerminal, Write}, path::{Path, PathBuf}};
 use wang_core::manifest::{
     approve_module_from_attached_console, export_local_module_bundle, export_local_range_bundle,
     import_local_module, ModuleRangeExport, ModuleSourceExport,
-    setup_module_policy_from_attached_console,
-    ModuleImportError, ModuleImportOutcome, ModuleSetupError, ModuleTrustError, ModuleTrustOutcome,
+    setup_module_policy_from_attached_console, verify_local_module_bundle,
+    ModuleImportError, ModuleImportOutcome, ModuleSetupError, ModuleTrustError, ModuleTrustOutcome, ModuleVerifyError,
 };
 
 #[derive(Subcommand)]
@@ -17,6 +17,8 @@ pub(crate) enum Command {
     Export(Export),
     /// Write one checked planning-only WANGTR01 frame to non-terminal stdout.
     ExportRange(ExportRange),
+    /// Verify one ordinary local bundle's bytes against an expected content ID; does not confer trust.
+    Verify(Verify),
     /// Explicit account-local offline release trust.
     Trust {
         #[command(subcommand)]
@@ -33,6 +35,7 @@ pub(crate) enum Trust {
 pub(crate) fn run(command: Command) -> i32 {
     match command {
         Command::Import(request) => import(request),
+        Command::Verify(request) => verify(request),
         Command::Export(request) => write_export(&request.root, "module", export_local_module_bundle,
             ModuleSourceExport::bytes, ModuleSourceExport::content_id),
         Command::ExportRange(request) => write_export(&request.root, "range", export_local_range_bundle,
@@ -118,6 +121,38 @@ pub(crate) struct Export {
 pub(crate) struct ExportRange {
     /// Explicit local leaf with package.metadata.wang_resolve v1 in its wang.toml.
     root: PathBuf,
+}
+
+#[derive(Args)]
+pub(crate) struct Verify {
+    /// Absolute plain local ordinary WANGTR01 bundle filename.
+    bundle: PathBuf,
+    /// Expected canonical lowercase content ID, obtained separately.
+    #[arg(long)]
+    content_id: String,
+}
+
+fn verify(request: Verify) -> i32 {
+    let verified = match verify_local_module_bundle(&request.bundle, &request.content_id) {
+        Ok(id) => id,
+        Err(error) => {
+            let message = match error {
+                ModuleVerifyError::ExpectedId => "Expected a canonical lowercase content ID.",
+                ModuleVerifyError::Bundle => "The exact ordinary local WANGTR01 file or its framing was refused.",
+                ModuleVerifyError::ContentId => "The canonical index does not match the expected content ID.",
+                ModuleVerifyError::Payload => "The actual module bytes do not match the canonical index.",
+                ModuleVerifyError::Role => "Expected an ordinary two-member module bundle; planning frames are not admitted.",
+            };
+            eprintln!("[wang] E_STORE_BUNDLE_VERIFY: {message}");
+            return 1;
+        }
+    };
+    let mut stdout = io::stdout().lock();
+    if writeln!(stdout, "verified {verified}").and_then(|()| stdout.flush()).is_err() {
+        eprintln!("[wang] E_STORE_BUNDLE_OUTPUT: could not write the verification result.");
+        return 1;
+    }
+    0
 }
 
 fn write_export<T>(

@@ -114,6 +114,66 @@ fn stock_ordinary_export_writes_exact_frame_without_project_changes() {
 }
 
 #[test]
+fn stock_verify_checks_exact_ordinary_bundle_payload_without_importing() {
+    struct BundleFile(PathBuf);
+    impl Drop for BundleFile {
+        fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
+    }
+
+    let fixture = Fixture(support::exclusive_temp_dir("ordinary-verify-cli"));
+    let root = &fixture.0;
+    let source = b"pub fn Answer() -> int32 { return 42; }\r\n";
+    let ordinary = "[package]\r\nname='tiny'\r\nversion='1.1.0'\r\nentry='Main.wang'\r\n";
+    fs::write(root.join("Main.wang"), source).unwrap();
+    fs::write(root.join("wang.toml"), ordinary).unwrap();
+    let exported = invoke_command(root, "module export .", 0);
+    assert_wire(&exported.stdout, &exported.stderr, "module", source, ordinary.as_bytes());
+    let header_len = exported.stdout.len() - source.len() - ordinary.len();
+    let pin = format!("{:x}", Sha256::digest(&exported.stdout[..header_len]));
+    let path = root.join("Module.wangtr");
+    fs::File::create_new(&path).unwrap();
+    let file = BundleFile(path);
+    let verify = |pin: &str, code| {
+        invoke_command(root, &format!("module verify \"{}\" --content-id {pin}", file.0.display()), code)
+    };
+    let refuse = |pin: &str, bytes: &[u8], reason: &str| {
+        fs::write(&file.0, bytes).unwrap();
+        let out = verify(pin, 1);
+        assert!(out.stdout.is_empty());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("E_STORE_BUNDLE_VERIFY") && error.contains(reason), "{error}");
+        assert_eq!(fs::read(&file.0).unwrap(), bytes);
+    };
+    fs::write(&file.0, &exported.stdout).unwrap();
+    let ok = verify(&pin, 0);
+    assert_eq!(ok.stdout, format!("verified {pin}\n").as_bytes());
+    assert!(ok.stderr.is_empty());
+    assert_eq!(fs::read(&file.0).unwrap(), exported.stdout);
+
+    let wrong_prefix = if pin.starts_with('0') { '1' } else { '0' };
+    let wrong = format!("{wrong_prefix}{}", &pin[1..]);
+    refuse(&wrong, &exported.stdout, "canonical index does not match");
+    let mut body = exported.stdout.clone();
+    body[header_len] ^= 1;
+    refuse(&pin, &body, "actual module bytes do not match");
+    let mut trailing = exported.stdout.clone();
+    trailing.push(0);
+    refuse(&pin, &trailing, "framing was refused");
+
+    let range = format!("{ordinary}\r\n[package.metadata.wang_resolve]\r\nversion=1\r\n");
+    fs::write(root.join("wang.toml"), &range).unwrap();
+    let planned = invoke(root, 0);
+    assert_wire(&planned.stdout, &planned.stderr, "range", source, range.as_bytes());
+    let header_len = planned.stdout.len() - source.len() - range.len();
+    let range_pin = format!("{:x}", Sha256::digest(&planned.stdout[..header_len]));
+    refuse(&range_pin, &planned.stdout, "planning frames are not admitted");
+
+    fs::write(root.join("wang.toml"), ordinary).unwrap();
+    drop(file);
+    only_original_inputs(root, ordinary.as_bytes(), source);
+}
+
+#[test]
 fn stock_range_export_writes_exact_frame_and_never_writes_project_state() {
     let fixture = Fixture(support::exclusive_temp_dir("range-export-cli"));
     let root = &fixture.0;
