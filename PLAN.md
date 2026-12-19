@@ -800,3 +800,11 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - 新增 `libraries/wang-url`：URL 解析/序列化（userinfo、IPv6、端口、query、fragment）、UTF-8 百分号编解码、排序 query 串、相对路径折叠；7 个测试 VM/native/AOT 三模式全部通过；已推送到 `github.com/neko233-com/wang-url`（PUBLIC，main + `v0.1.0`）。
 - 官方库进度：27 个中 15 个源码 + 三模式通过，15 个已有公开远端；剩 12 个 `local_only`（orm、pg、kafka、jwt、mail、prometheus、bytemsg233、qcp、pool、bloom、otel、http）。
 - 公开核对：`neko233-com/wang`、`wang-cache/guava/mysql/redis` 的 GitHub 路径重定向到 `luodoctor/*`，均为 PUBLIC；`luodoctor/wang-excel`、`luodoctor/work-wangxi` 仍为 PRIVATE，当前 `gh` 账号无 admin，无法改可见性；org 下 `wang` 名称已被 GitHub 标记 retired，不能重复建同名库。
+
+### 2026-12-19 · 剩余 12 个官方库补齐并全部公开
+
+- 新增官方库并推送 `neko233-com` PUBLIC（含 main + `v0.1.0`）：`wang-jwt`(6)、`wang-bloom`(4)、`wang-pool`(4)、`wang-http`(5)、`wang-prometheus`(5)、`wang-otel`(5)、`wang-mail`(5)、`wang-bytemsg233`(6)、`wang-qcp`(5)、`wang-kafka`(7)、`wang-pg`(6)、`wang-orm`(6)。
+- 全部库通过 VM / native / AOT 三模式：`verify-libraries.ps1` VM/native/AOT 各 12/12（本轮库），全量 VM 27/27。
+- 能力要点：JWT HS256（baseenc base64url + HMAC）；Bloom sized FPR；HTTP 请求/响应/render/router；Prometheus 文本 registry；OTEL 计数器/span JSON；MIME/RFC2047/SMTP 命令；bytemsg233 wire；QCP CRC32 帧；Kafka 帧 + record batch v2 CRC32C；PostgreSQL startup/SCRAM-SHA-256（RFC 7677 向量通过）/简单查询结果；ORM DDL/CRUD/add-only migration。
+- 公开核对：27/27 官方库 `gh api repos/neko233-com/<name>` 均 `public`；`libraries.json` 中 `local_only` 已清零（27/27 有 tag `v0.1.0`）。
+- 编译器限制记录：泛型类仅支持极简字段/构造，`wang-pool` 改用具体 String/Int/Id 池；native 下 `Json.Order` 不支持，JWT claims 改用 `Json.Parse/Get/Has`。
