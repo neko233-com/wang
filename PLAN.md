@@ -860,3 +860,15 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - 2026-12-19 邮件认证批次：`wang-mail` 新增 EHLO 多行回复读取、`AuthPlainPayload`/`AuthPlainLine`/`SmtpSendAuth`（AUTH PLAIN，回退 AUTH LOGIN），真实回环 sink 验证 EHLO 多行与认证；VM/native 8/8。
 - 2026-12-19 HTTP 表单批次：`wang-http` 新增 `FormFile`/`Multipart`、`EncodeMultipart`、`PostMultipart`/`PostMultipartWithBoundary`（字段排序、文件名/字段名清理、确定性边界、真实回环 POST 验证）；VM/native 12/12。
 - 2026-12-19 AOT 定向回归：`wang-mail`、`wang-http` 最新代码 AOT 2/2 通过。
+
+### 2026-12-19 · 官方库扩展：Protobuf / MongoDB / 加密 / 编码 / 游戏资源
+
+- 新官方库 `wang-protobuf`（公开 `neko233-com/wang-protobuf`）：纯 Wang proto3 wire 编解码，支持 varint（负 int32/int64 十字节符号扩展）、zigzag、fixed32/fixed64、length-delimited、嵌套 message、packed repeated varint 与 unknown field skip；5/5 测试 VM/native，AOT smoke 通过。
+- 新官方库 `wang-mongo`（公开 `neko233-com/wang-mongo`）：BSON 文档树与类型编解码 + MongoDB OP_MSG 明文客户端（Connect/Ping/Hello/Insert/Find/Count/DeleteOne/Close）；VM/native 2/2，AOT smoke 通过；Kiri 限额启动真实 `mongo:7`（768m/0.5 CPU/512 pids，17017 端口）集成测试 VM/native 2/2 通过。
+- `scripts/verify-middleware.ps1` 纳入 `wang-mongo`：占用 768m 可稳定启动，512m 会退出；测试 `-Only wang-mongo -MongoPort 17018` VM+native `2 passed, 0 failed`。
+- 新官方库 `wang-crypto`（公开 `neko233-com/wang-crypto`）：纯 Wang AES-128/192/256 ECB/CBC/CTR、PKCS#7 填充校验、HKDF-SHA256 Extract/Expand、常量时间 hex 比较与随机 hex；覆盖 FIPS 197 与 RFC 5869 向量，VM/native 6/6，AOT smoke 通过。
+- 新官方库 `wang-codec`（公开 `neko233-com/wang-codec`）：LEB128 varint/SLEB128、ZigZag64、Base58（Bitcoin 字母表）与 Base62 编解码（保留前导零，非法字符返回位置）；VM/native 5/5，AOT smoke 通过。
+- 新官方库 `wang-obj`（公开 `neko233-com/wang-obj`）：Wavefront OBJ 几何解析（v/vt/vn/f、正负索引、法线/UV、包围盒、扇形三角化）；VM/native 4/4，AOT smoke 通过。
+- 新官方库 `wang-tiled`（公开 `neko233-com/wang-tiled`）：Tiled JSON 地图解析（tilelayer 数据、objectgroup、1.9 class 字段、TileGid 越界保护）；VM/native 2/2，AOT smoke 通过。
+- `libraries/libraries.json` 登记 6 个新库（共 33 个外部库）；六新库独立仓库均打 `v0.1.0` tag；离线目录定向回归 VM/native/AOT 均 6/6。
+- 下一步优先级：P0 官方库全量 33 库三模式回归 + BlackEngine Workspace 接入 AssetIndex/ImportQueue 压测；P1 AES-GCM / ChaCha20-Poly1305 / Ed25519 与 wang-mongo TLS/SCRAM/update/aggregate；P2 更多游戏资源库（glTF/ASEprite/LZ4）与 Windows 最新 Wang 全链路回归。

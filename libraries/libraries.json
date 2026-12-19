@@ -628,6 +628,72 @@
       "aot": true,
       "tests": 5,
       "description": "HTTP request/response builders, segment router and request descriptors; offline-testable, does not open a live socket"
+    },
+    {
+      "name": "wang-protobuf",
+      "path": "libraries/wang-protobuf",
+      "remote": "https://github.com/neko233-com/wang-protobuf.git",
+      "tag": "v0.1.0",
+      "local_only": false,
+      "status": "partial",
+      "aot": true,
+      "tests": 5,
+      "description": "Pure Wang proto3 wire-format codec: varint/zigzag/fixed/length-delimited/message/packed repeated/unknown skip; no schema or float-bit conversion"
+    },
+    {
+      "name": "wang-mongo",
+      "path": "libraries/wang-mongo",
+      "remote": "https://github.com/neko233-com/wang-mongo.git",
+      "tag": "v0.1.0",
+      "local_only": false,
+      "status": "partial",
+      "aot": true,
+      "tests": 2,
+      "description": "BSON document codec and plaintext MongoDB OP_MSG client (ping/hello/insert/find/count/delete); no TLS/SCRAM/update/cursor"
+    },
+    {
+      "name": "wang-crypto",
+      "path": "libraries/wang-crypto",
+      "remote": "https://github.com/neko233-com/wang-crypto.git",
+      "tag": "v0.1.0",
+      "local_only": false,
+      "status": "partial",
+      "aot": true,
+      "tests": 6,
+      "description": "Pure Wang AES-128/192/256 ECB/CBC/CTR + PKCS7, HKDF-SHA256, constant-time hex compare and random hex; no GCM or asymmetric crypto"
+    },
+    {
+      "name": "wang-codec",
+      "path": "libraries/wang-codec",
+      "remote": "https://github.com/neko233-com/wang-codec.git",
+      "tag": "v0.1.0",
+      "local_only": false,
+      "status": "partial",
+      "aot": true,
+      "tests": 5,
+      "description": "Pure Wang LEB128 varint/SLEB128, ZigZag64 and Base58/Base62 codecs on hex/bytes; O(n^2) BaseX for keys/tokens"
+    },
+    {
+      "name": "wang-obj",
+      "path": "libraries/wang-obj",
+      "remote": "https://github.com/neko233-com/wang-obj.git",
+      "tag": "v0.1.0",
+      "local_only": false,
+      "status": "partial",
+      "aot": true,
+      "tests": 4,
+      "description": "Wavefront OBJ mesh parser with v/vt/vn/f, negative indices, bounds and fan triangulation; no MTL or smoothing groups"
+    },
+    {
+      "name": "wang-tiled",
+      "path": "libraries/wang-tiled",
+      "remote": "https://github.com/neko233-com/wang-tiled.git",
+      "tag": "v0.1.0",
+      "local_only": false,
+      "status": "partial",
+      "aot": true,
+      "tests": 2,
+      "description": "Tiled JSON map loader for tile layers and object layers; no TMX/XML, external tilesets or chunked infinite maps"
     }
   ]
 }

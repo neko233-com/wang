@@ -7,7 +7,8 @@ param(
     [int]$RedisPort = 16379,
     [int]$PgPort = 15432,
     [int]$MySqlPort = 13306,
-    [int]$KafkaPort = 19092
+    [int]$KafkaPort = 19092,
+    [int]$MongoPort = 17017
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -44,9 +45,10 @@ $redisPort = $RedisPort
 $pgPort = $PgPort
 $mysqlPort = $MySqlPort
 $kafkaPort = $KafkaPort
+$mongoPort = $MongoPort
 $started = @()
 try {
-    $names = if ($Only) { $Only.Split(',').Trim() } else { @('wang-redis','wang-pg','wang-mysql','wang-kafka') }
+    $names = if ($Only) { $Only.Split(',').Trim() } else { @('wang-redis','wang-pg','wang-mysql','wang-kafka','wang-mongo') }
     if ($names -contains 'wang-redis') {
         Kiri @('run','-d','--rm','--name','wang-it-redis','--memory','64m','--cpus','0.25','--pids-limit','64',
             '-p',"127.0.0.1:${redisPort}:6379",'redis:7-alpine','redis-server','--save','','--appendonly','no') | Out-Null
@@ -72,6 +74,14 @@ try {
         $env:WANG_MYSQL_PORT = [string]$mysqlPort
         $env:WANG_MYSQL_PASSWORD = 'wangpass'
     }
+    if ($names -contains 'wang-mongo') {
+        $mongoName = "wang-it-mongo-$PID"
+        Kiri @('run','-d','--rm','--name',$mongoName,'--memory','768m','--cpus','0.5','--pids-limit','512',
+            '-p',"127.0.0.1:${mongoPort}:27017",'mongo:7','--bind_ip_all') | Out-Null
+        $started += $mongoName
+        Wait-Port $mongoPort
+        $env:WANG_MONGO_PORT = [string]$mongoPort
+    }
     if ($names -contains 'wang-kafka') {
         Kiri @('run','-d','--rm','--name','wang-it-kafka','--memory','512m','--cpus','0.5','--pids-limit','256',
             '-p',"127.0.0.1:${kafkaPort}:9092",'apache/kafka:3.9.0') | Out-Null
@@ -94,6 +104,7 @@ try {
                 elseif ($name -eq 'wang-pg') { "$root/libraries/wang-pg/integration/PgIntegration.test.wang" }
                 elseif ($name -eq 'wang-mysql') { "$root/libraries/wang-mysql/integration/MysqlIntegration.test.wang" }
                 elseif ($name -eq 'wang-kafka') { "$root/libraries/wang-kafka/integration/KafkaIntegration.test.wang" }
+                elseif ($name -eq 'wang-mongo') { "$root/libraries/wang-mongo/integration/MongoIntegration.test.wang" }
                 else { throw "No integration suite for $name" }
         $modes = if ($Mode -eq 'both') { @('vm','native') } else { @($Mode) }
         foreach ($m in $modes) {
