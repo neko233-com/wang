@@ -793,3 +793,10 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 
 - `neko233-com/BlackEngine` 已确认位于组织下且为 PUBLIC；9 个新 Wang 官方库均在 `neko233-com` 下 PUBLIC 且含 `v0.1.0`。
 - `wang` 及多数 `wang-*` 仓库仍在 `luodoctor` 下 PUBLIC；`luodoctor/wang-excel` 仍为 PRIVATE，当前 `gh` 账号 `Linabellbell` 无该仓 admin 权限（403），无法代为改公开或转移。
+
+### 2026-12-19 · wang-csv / wang-url 官方库 + 公开状态核对
+
+- 新增 `libraries/wang-csv`：RFC 4180 解析/序列化、引号转义、CRLF、UTF-8 BOM、`ParseObjects`；6 个测试 VM/native/AOT 三模式全部通过；已推送到 `github.com/neko233-com/wang-csv`（PUBLIC，main + `v0.1.0`）。
+- 新增 `libraries/wang-url`：URL 解析/序列化（userinfo、IPv6、端口、query、fragment）、UTF-8 百分号编解码、排序 query 串、相对路径折叠；7 个测试 VM/native/AOT 三模式全部通过；已推送到 `github.com/neko233-com/wang-url`（PUBLIC，main + `v0.1.0`）。
+- 官方库进度：27 个中 15 个源码 + 三模式通过，15 个已有公开远端；剩 12 个 `local_only`（orm、pg、kafka、jwt、mail、prometheus、bytemsg233、qcp、pool、bloom、otel、http）。
+- 公开核对：`neko233-com/wang`、`wang-cache/guava/mysql/redis` 的 GitHub 路径重定向到 `luodoctor/*`，均为 PUBLIC；`luodoctor/wang-excel`、`luodoctor/work-wangxi` 仍为 PRIVATE，当前 `gh` 账号无 admin，无法改可见性；org 下 `wang` 名称已被 GitHub 标记 retired，不能重复建同名库。
