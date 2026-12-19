@@ -854,3 +854,4 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - 2026-12-19 MySQL 认证批次：`wang-mysql` 实现 `mysql_native_password` 非空密码 scramble（`SHA1(pw) XOR SHA1(nonce + SHA1(SHA1(pw)))`）、握手 scramble 提取与 AuthSwitchRequest 响应，新增参考向量单测；`verify-middleware.ps1` 改为 MariaDB 非空 root 密码并实测其中间件 VM+native 2/2 通过。
 - 2026-12-19 缓存语义批次：`wang-cache` 有界插入优先回收过期项且不计 `Evictions`，新增 `SetManualNow` 手动时钟用于确定性测试；VM/native 6/6。
 - 2026-12-19 Kafka 客户端批次：`wang-kafka` 新增持久连接 `KafkaClient`（Connect/ApiVersions/Metadata/Produce/Fetch/Close，含 ProduceResponse 解码），真实 Kiri Kafka 集成新增客户端 produce/fetch 用例，VM+native 2/2 通过。
+- 2026-12-19 版本约束批次：`wang-semver` 约束匹配新增 `||` OR、连字符区间、`1.2.x`/`1.*` 部分通配符、预发布同 tuple 规则并保留版本预发布下界；VM/native 8/8。
