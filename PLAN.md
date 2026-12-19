@@ -850,3 +850,4 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - 2026-12-19 数据批次：`wang-csv` 新增可配置分隔符 `ParseWith`/`StringifyWith`/`ParseObjectsWith`、自动探测 `DetectDelimiter`/`ParseAuto` 与按列投影 `SelectColumns`，VM/native 8/8。
 - 2026-12-19 库扩展批次：`wang-validation` 新增 IPv4/hex/公历日期/长度校验与错误集合聚合（VM/native 7/7）；`wang-http` 新增 `EncodeForm`/`PostForm`（UTF-8 URL-encoded 真实回环，VM/native 10/10）；`wang-prometheus` 新增 `CounterInc`/`HandleScrape`（GET/HEAD /metrics、404/405/400、Content-Length，VM/native 6/6）；`wang-bloom` 修复容量上取整并新增 Reset/AddMany/Union（VM/native 5/5）；`wang-url` 新增 RFC3986 风格 `Resolve`、有序 `QueryPairs` 与 `QueryAdd`（VM/native 9/9）。
 - 2026-12-19 全量回归：最新构建官方库 27/27 VM、27/27 native、27/27 AOT（jobs=8）全部通过；Kiri 限额中间件 Redis/PostgreSQL/MySQL/Kafka VM+native 8 passed, 0 failed。
+- 2026-12-19 库扩展二批：`wang-cache` 修复过期 key 的 LRU 元数据清理并新增 `Touch(key, ttl)`（VM/native 5/5）；`wang-semver` 新增 `Satisfies`/`SatisfiesAny`（^、~、比较符、空格/逗号 AND、通配符，VM/native 6/6）；`wang-otel` 新增 W3C traceparent 校验/格式化/解析与子 span 生成（VM/native 7/7）。
