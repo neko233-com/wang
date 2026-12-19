@@ -2097,6 +2097,18 @@ fs_i64 wang_thread_id(void) {
     return t ? t->worker_id : 1;
 }
 
+int64_t wang_available_parallelism(void) {
+    char buf[32];
+    fs_dword n = GetEnvironmentVariableA("NUMBER_OF_PROCESSORS", buf, (fs_dword)sizeof(buf));
+    if (n == 0 || n >= sizeof(buf)) return 1;
+    int64_t value = 0;
+    for (fs_dword i = 0; i < n; ++i) {
+        if (buf[i] < '0' || buf[i] > '9') return 1;
+        value = value * 10 + (buf[i] - '0');
+    }
+    return value > 0 ? value : 1;
+}
+
 /* The heap lock protects ancestor links through terminal publication. */
 static int fs_task_cancel_requested(FsTaskRec *t) {
     for (; t != 0; t = t->parent) {
@@ -4026,6 +4038,19 @@ static _Thread_local int wang_cancel_pending = 0;
 #endif
 
 int64_t wang_thread_id(void) { return wang_worker_id; }
+
+/* Full-hosted runtime is linked with pthreads/Win32 threads; this entry is
+ * also used by single-thread Web/wasm hosts as a capability probe (returns 1). */
+int64_t wang_available_parallelism(void) {
+#if defined(_WIN32)
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return si.dwNumberOfProcessors > 0 ? (int64_t)si.dwNumberOfProcessors : 1;
+#else
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (int64_t)n : 1;
+#endif
+}
 
 static void wang_pool_grow_if_blocked(void);
 

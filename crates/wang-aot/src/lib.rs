@@ -599,6 +599,7 @@ struct Runtime {
     now_ms: RuntimeId,
     now_us: RuntimeId,
     thread_id: RuntimeId,
+    available_parallelism: RuntimeId,
     fail: RuntimeId,
     test_begin: RuntimeId,
     test_failure_pending: RuntimeId,
@@ -876,6 +877,7 @@ impl Runtime {
             now_ms: declare("wang_now_ms", &[], &[types::I64])?,
             now_us: declare("wang_now_us", &[], &[types::I64])?,
             thread_id: declare("wang_thread_id", &[], &[types::I64])?,
+            available_parallelism: declare("wang_available_parallelism", &[], &[types::I64])?,
             fail: declare("wang_fail", &[ptr, types::I64], &[])?,
             test_begin: declare("wang_test_begin", &[], &[])?,
             test_failure_pending: declare("wang_test_failure_pending", &[], &[types::I32])?,
@@ -6160,6 +6162,11 @@ fn map_method(
             return self
                 .call_runtime(builder, self.runtime.thread_id, &[])
                 .ok_or_else(|| "AOT Thread.Id returned no value".to_string());
+        }
+        if name == "Thread.AvailableParallelism" {
+            return self
+                .call_runtime(builder, self.runtime.available_parallelism, &[])
+                .ok_or_else(|| "AOT Thread.AvailableParallelism returned no value".to_string());
         }
         if name == "Time.NowMs" {
             return self

@@ -838,3 +838,5 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - 最新构建官方库回归：VM 27/27、native 27/27 通过（jobs=20）；AOT 定向 4/4（wang-redis/wang-pg/wang-uuid/wang-http）通过，全量 AOT 并发作业卡住已停止待复测。
 - BlackEngine 2.4：`RecoveryStorage.wang` + `recovery_storage.ps1` 增加资产设置与手柄设置真实磁盘草稿的 checkpoint/stale/recover 覆盖，`wang check tests/RecoveryStorage.wang` 通过（65 modules）。
 - 中间件 Kiri 限额真实服务回归（Redis/PG/MySQL/Kafka，VM+native）：8 passed, 0 failed。
+- 多线程基础模型：新增 `src/runtime/Threading.wang`（BlackEngine）Game/Render/RHI 逻辑三车道，solo(1)/paired(2)/split(3) 物理拓扑，帧边界状态机、通道校验、容量受限的跨车道队列；WebGL 单线程强制 solo 但协议不变。`tests/Threading.test.wang` VM 5/5、native 5/5。
+- Wang AOT 补齐 `Thread.AvailableParallelism`：WebAOT freestanding 读 NUMBER_OF_PROCESSORS，托管 Windows 用 GetSystemInfo，POSIX 用 sysconf(_SC_NPROCESSORS_ONLN)；native 测试不再 unsupported。
