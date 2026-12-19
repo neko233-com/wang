@@ -778,3 +778,7 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - 已完成：Kiri linux/amd64 容器 Smoke 通过（commit `45c4bf24`，SSE2 编译执行）；Windows x86_64 MinGW + Wine 实跑 `Hello.exe` 输出 `hello wang, total = 10`。
 - 已完成：长期规范写入 `AGENTS.md`（Wang 与 BlackEngine）及用户长期记忆。
 - 未完成（下轮继续）：剩余 15 个 `local_only` 官方库源码/远端；`scripts/*.py` 7 个迁 Wang；`PLAN.md` 其余未勾项；BlackEngine 引擎能力落地。
+
+### 2026-12-19 · wang-log 官方库补齐
+
+- 新增独立 Git 库 `libraries/wang-log`：级别过滤、派生字段、内存记录、纯文本/JSON 格式化；4 个测试 VM/native/AOT 三模式全部通过。官方库进度 13/27。
