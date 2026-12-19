@@ -5,7 +5,9 @@ param(
     [ValidateSet('vm','native','both')][string]$Mode = 'both',
     [string]$Only,
     [int]$RedisPort = 16379,
-    [int]$PgPort = 15432
+    [int]$PgPort = 15432,
+    [int]$MySqlPort = 13306,
+    [int]$KafkaPort = 19092
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -40,9 +42,11 @@ function Wait-Exec([string]$Name, [string[]]$Check, [int]$Port) {
 }
 $redisPort = $RedisPort
 $pgPort = $PgPort
+$mysqlPort = $MySqlPort
+$kafkaPort = $KafkaPort
 $started = @()
 try {
-    $names = if ($Only) { $Only.Split(',').Trim() } else { @('wang-redis','wang-pg') }
+    $names = if ($Only) { $Only.Split(',').Trim() } else { @('wang-redis','wang-pg','wang-mysql','wang-kafka') }
     if ($names -contains 'wang-redis') {
         Kiri @('run','-d','--rm','--name','wang-it-redis','--memory','64m','--cpus','0.25','--pids-limit','64',
             '-p',"127.0.0.1:${redisPort}:6379",'redis:7-alpine','redis-server','--save','','--appendonly','no') | Out-Null
@@ -59,12 +63,36 @@ try {
         Wait-Exec 'wang-it-pg' @('pg_isready','-U','postgres','-d','wang') $pgPort
         $env:WANG_PG_PORT = [string]$pgPort
     }
+    if ($names -contains 'wang-mysql') {
+        Kiri @('run','-d','--rm','--name','wang-it-mysql','--memory','256m','--cpus','0.5','--pids-limit','128',
+            '-e','MYSQL_ALLOW_EMPTY_PASSWORD=yes','-e','MYSQL_DATABASE=wang',
+            '-p',"127.0.0.1:${mysqlPort}:3306",'mariadb:11','--skip-name-resolve') | Out-Null
+        $started += 'wang-it-mysql'
+        Wait-Exec 'wang-it-mysql' @('mariadb','-h','127.0.0.1','-u','root','-e','SELECT 1') $mysqlPort
+        $env:WANG_MYSQL_PORT = [string]$mysqlPort
+    }
+    if ($names -contains 'wang-kafka') {
+        Kiri @('run','-d','--rm','--name','wang-it-kafka','--memory','512m','--cpus','0.5','--pids-limit','256',
+            '-p',"127.0.0.1:${kafkaPort}:9092",'apache/kafka:3.9.0') | Out-Null
+        $started += 'wang-it-kafka'
+        $ready = $false
+        for ($i = 0; $i -lt 90; $i++) {
+            $logs = (& $docker --context $context logs wang-it-kafka 2>&1 | Out-String)
+            if ($logs -match 'Kafka Server started') { $ready = $true; break }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $ready) { throw 'service wang-it-kafka did not become ready' }
+        Wait-Port $kafkaPort
+        $env:WANG_KAFKA_PORT = [string]$kafkaPort
+    }
     $PSNativeCommandUseErrorActionPreference = $false
     $passed = 0
     $failed = 0
     foreach ($name in $names) {
         $test = if ($name -eq 'wang-redis') { "$root/libraries/wang-redis/integration/RedisIntegration.test.wang" }
                 elseif ($name -eq 'wang-pg') { "$root/libraries/wang-pg/integration/PgIntegration.test.wang" }
+                elseif ($name -eq 'wang-mysql') { "$root/libraries/wang-mysql/integration/MysqlIntegration.test.wang" }
+                elseif ($name -eq 'wang-kafka') { "$root/libraries/wang-kafka/integration/KafkaIntegration.test.wang" }
                 else { throw "No integration suite for $name" }
         $modes = if ($Mode -eq 'both') { @('vm','native') } else { @($Mode) }
         foreach ($m in $modes) {

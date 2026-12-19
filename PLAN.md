@@ -826,3 +826,11 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - 全量回归：`verify-libraries.ps1 -Mode vm|native|aot` 默认 20 并发，VM 27/27、native 27/27、AOT 27/27。
 - Python 策略更新：涉及 Rust 构建/校验胶水的 `scripts/*.py` 不再强制迁移；仅可用 `.wang` 且不依赖 Rust 构建链的工具才迁移。
 - 未完成：BlackEngine 新能力仍待落地；Kafka/MySQL 真实服务集成（目前仅编解码离线验证）待补。
+
+### 2026-12-19 · MySQL/Kafka 真实服务接入 + AOT Windows 预编译修复 + BlackEngine 资产设置草稿
+
+- `wang-mysql`：新增 MySQL/MariaDB wire 客户端 `MySqlClient`（handshake v10、AuthSwitch、COM_QUERY、结果集/EOF 解析，空密码 `mysql_native_password`），新增 `integration/MysqlIntegration.test.wang`；Kiri 限额启动 `mariadb:11`（256m/0.5 CPU/128 pids）实测建表/插入中文/查询/删表。
+- `wang-kafka`：真实 Kafka 实测暴露并修复 3 个协议 bug：RecordBatchV2 缺少 headers count 导致 `INVALID_RECORD`、record 长度应使用 zigzag varint、FetchRequest v4 的 `isolation_level` 应在 topics 数组之前；新增 `integration/KafkaIntegration.test.wang`，Kiri 限额启动 `apache/kafka:3.9.0`（512m/0.5 CPU/256 pids）实测 ApiVersions/Metadata/Produce/Fetch 并读回中文消息；TCP 读取改为循环收满，消除 native 分片抖动。
+- `scripts/verify-middleware.ps1`：纳入 MySQL、Kafka，四个中间件 VM+native 共 `8 passed, 0 failed`；`wang-mysql`/`wang-kafka` 离线目录 VM/native/AOT 2/2 通过。
+- AOT Windows：`runtime_types.c` 在 MSVC freestanding 下不再引入 `emmintrin.h`/`intrin.h`（会拉入 CRT `malloc.h`），保留 GCC/Clang AVX2/SSE2 与 NEON，MSVC 走标量回退；`build-aot-runtime.ps1 -TypesOnly` 重新生成 `runtime-types-x64-windows.obj`（0.41 MB）。
+- BlackEngine：`PostSettings` 新增基于 `Recovery.CheckpointText/RestoreDraft` 的资产设置（`assets/post.json`）草稿恢复，基线绑定已保存文件 revision，900ms checkpoint 接入 Workspace；`wang check src/main.wang` 通过（178 modules / 3582 functions / 318 structs）。
