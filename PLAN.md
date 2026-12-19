@@ -852,3 +852,4 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - 2026-12-19 全量回归：最新构建官方库 27/27 VM、27/27 native、27/27 AOT（jobs=8）全部通过；Kiri 限额中间件 Redis/PostgreSQL/MySQL/Kafka VM+native 8 passed, 0 failed。
 - 2026-12-19 库扩展二批：`wang-cache` 修复过期 key 的 LRU 元数据清理并新增 `Touch(key, ttl)`（VM/native 5/5）；`wang-semver` 新增 `Satisfies`/`SatisfiesAny`（^、~、比较符、空格/逗号 AND、通配符，VM/native 6/6）；`wang-otel` 新增 W3C traceparent 校验/格式化/解析与子 span 生成（VM/native 7/7）。
 - 2026-12-19 MySQL 认证批次：`wang-mysql` 实现 `mysql_native_password` 非空密码 scramble（`SHA1(pw) XOR SHA1(nonce + SHA1(SHA1(pw)))`）、握手 scramble 提取与 AuthSwitchRequest 响应，新增参考向量单测；`verify-middleware.ps1` 改为 MariaDB 非空 root 密码并实测其中间件 VM+native 2/2 通过。
+- 2026-12-19 缓存语义批次：`wang-cache` 有界插入优先回收过期项且不计 `Evictions`，新增 `SetManualNow` 手动时钟用于确定性测试；VM/native 6/6。
