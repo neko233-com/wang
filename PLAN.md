@@ -847,3 +847,4 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - 2026-12-19 继续易做批次：`wang-cache` 新增 `NewBounded(n)` 确定性 LRU 淘汰、Evictions 统计与清理，VM/native 4/4；`wang-timeutil` 新增公历天数互转、星期、严格 YYYY-MM-DD 解析与校验，VM/native 5/5。
 - 2026-12-19 收尾批次：`wang-mail` 新增明文 SMTP 提交客户端 `SmtpSend`（HELO/MAIL FROM/RCPT TO/DATA/QUIT、dot-stuffing、错误码），真实回环 SMTP sink 测试 VM/native 6/6；`scripts/verify-libraries.ps1` 的并行执行从易死锁的 `ForEach-Object -Parallel` 改为独立 worker 子进程分批执行，全量 AOT 27/27（jobs=8）恢复通过。
 - 2026-12-19 网络/认证批次：`wang-http` 新增 `FetchFollow`（真实回环 302 跟随、301/302/303 转 GET、307/308 保留方法体、绝对/根相对/路径相对 Location），VM/native 9/9；`wang-jwt` 新增 `VerifyHs256At`（签名校验 + exp/nbf + clock skew leeway），VM/native 7/7。
+- 2026-12-19 数据批次：`wang-csv` 新增可配置分隔符 `ParseWith`/`StringifyWith`/`ParseObjectsWith`、自动探测 `DetectDelimiter`/`ParseAuto` 与按列投影 `SelectColumns`，VM/native 8/8。
