@@ -65,11 +65,12 @@ try {
     }
     if ($names -contains 'wang-mysql') {
         Kiri @('run','-d','--rm','--name','wang-it-mysql','--memory','256m','--cpus','0.5','--pids-limit','128',
-            '-e','MYSQL_ALLOW_EMPTY_PASSWORD=yes','-e','MYSQL_DATABASE=wang',
+            '-e','MARIADB_ROOT_PASSWORD=wangpass','-e','MYSQL_DATABASE=wang',
             '-p',"127.0.0.1:${mysqlPort}:3306",'mariadb:11','--skip-name-resolve') | Out-Null
         $started += 'wang-it-mysql'
-        Wait-Exec 'wang-it-mysql' @('mariadb','-h','127.0.0.1','-u','root','-e','SELECT 1') $mysqlPort
+        Wait-Exec 'wang-it-mysql' @('mariadb','-h','127.0.0.1','-u','root','-pwangpass','-e','SELECT 1') $mysqlPort
         $env:WANG_MYSQL_PORT = [string]$mysqlPort
+        $env:WANG_MYSQL_PASSWORD = 'wangpass'
     }
     if ($names -contains 'wang-kafka') {
         Kiri @('run','-d','--rm','--name','wang-it-kafka','--memory','512m','--cpus','0.5','--pids-limit','256',
