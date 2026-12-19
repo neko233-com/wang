@@ -3,9 +3,9 @@ import yamlconfig;
 
 fn ledger(sep: string) -> string {
     return "currency: CNY\r\norders:\r\n  -" + sep + "id: '0001#茶'\r\n"
-        + "    status: paid\r\n    price: '19.99'\r\n    quantity: 3\r\n"
-        + "  -" + sep + "id: '0002'\r\n"
-        + "    status: refunded\r\n    price: '4.20'\r\n    quantity: 1\r\n";
+    + "    status: paid\r\n    price: '19.99'\r\n    quantity: 3\r\n"
+    + "  -" + sep + "id: '0002'\r\n"
+    + "    status: refunded\r\n    price: '4.20'\r\n    quantity: 1\r\n";
 }
 
 fn main() {

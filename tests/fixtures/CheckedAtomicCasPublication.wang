@@ -49,7 +49,7 @@ fn observe_publication(ready: int64, order: string) -> bool {
 fn main() {
     let control = int_value(Sys.SyncAtomBoolNew(false));
     Io.Println(bool_value(Sys.SyncAtomBoolCas(mark_handle(control), mark_bool(20),
-        mark_bool(30), mark_order())));
+    mark_bool(30), mark_order())));
 
     let payload = int_value(Sys.SyncAtomI64New(0));
     let ready = int_value(Sys.SyncAtomBoolNew(false));

@@ -47,13 +47,13 @@ fn exercise_tail(count: int32) {
     }
 
     let v = Simd.LoadFloat32Tail(
-        buffer_arg(state, 0, source), scalar_arg(state, 1, 1), scalar_arg(state, 2, count)
+    buffer_arg(state, 0, source), scalar_arg(state, 1, 1), scalar_arg(state, 2, count)
     );
     if (length != 0) {
         source[1] = 199;
     }
     Simd.StoreFloat32Tail(
-        buffer_arg(state, 3, dest), scalar_arg(state, 4, 3), scalar_arg(state, 5, count), vector_arg(state, 6, v)
+    buffer_arg(state, 3, dest), scalar_arg(state, 4, 3), scalar_arg(state, 5, count), vector_arg(state, 6, v)
     );
     Simd.StoreFloat32Tail(exact, 3, count, v);
     Simd.StoreFloat32(unpack, 1, v);

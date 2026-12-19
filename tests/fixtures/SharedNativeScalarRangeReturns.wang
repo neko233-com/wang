@@ -1,5 +1,5 @@
 fn route_range(lo: int, end: int, skip: int, first: int, second: int, stop: int,
-               first_code: int, second_code: int) -> int {
+first_code: int, second_code: int) -> int {
     var total: int = 7;
     for i in lo..end {
         if (i == skip) { continue; }

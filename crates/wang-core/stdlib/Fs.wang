@@ -205,8 +205,8 @@ fn virtual_index_error(code: string, at: int32, other: int32) -> VirtualFileInde
 // trie ignores the common base and compares exact normalized string bytes.
 pub fn index_virtual_files(base: string, members: ReadOnlyList<string>, max_files: int32, max_input_bytes: int32, max_key_bytes: int32) -> VirtualFileIndex {
     if (max_files < 0 || max_files > 4096 ||
-        max_input_bytes < 0 || max_input_bytes > 8388608 ||
-        max_key_bytes < 0 || max_key_bytes > 8388608) {
+    max_input_bytes < 0 || max_input_bytes > 8388608 ||
+    max_key_bytes < 0 || max_key_bytes > 8388608) {
         return virtual_index_error("invalid_limit", -1, -1);
     }
     if (members.Len() > max_files) {

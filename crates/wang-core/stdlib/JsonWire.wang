@@ -108,7 +108,7 @@ class Scanner {
             if (escaped == -1) { self.fail("invalid_escape", self.pos); return false; }
             self.pos += 1;
             if (escaped == 34 || escaped == 92 || escaped == 47 || escaped == 98 ||
-                escaped == 102 || escaped == 110 || escaped == 114 || escaped == 116) { continue; }
+            escaped == 102 || escaped == 110 || escaped == 114 || escaped == 116) { continue; }
             if (escaped != 117) { self.fail("invalid_escape", self.pos - 1); return false; }
             let high = self.unicode_word();
             if (high < 0) { return false; }
@@ -522,7 +522,7 @@ pub fn quote_string_window(data: bytes, offset: int32, length: int32, max_input:
 // The captured input is independent even when source and destination are
 // windows in the same bytes object. Failure changes no destination bytes.
 pub fn quote_string_into(dst: bytes, offset: int32, capacity: int32, data: bytes, start: int32,
-    length: int32, max_input: int32, max_output: int32) -> QuoteWrite {
+length: int32, max_input: int32, max_output: int32) -> QuoteWrite {
     if (offset < 0 || capacity < 0 || offset > dst.Len() - capacity) {
         return new QuoteWrite { ok: false, code: "invalid_destination", at: -1, written: 0 };
     }
@@ -537,7 +537,7 @@ pub fn quote_string_into(dst: bytes, offset: int32, capacity: int32, data: bytes
 // Remove only insignificant framing whitespace from one checked JSON value.
 // Copy the original nonoverlapping lexemes, not reconstructed values.
 pub fn compact_window(data: bytes, offset: int32, length: int32, max_input: int32, max_depth: int32,
-    max_tokens: int32, max_output: int32) -> EncodedJson {
+max_tokens: int32, max_output: int32) -> EncodedJson {
     if (max_output < 0) { return no_json_output("invalid_limit", -1); }
     let scan = scan_window(data, offset, length, max_input, max_depth, max_tokens);
     if (!scan.ok) { return no_json_output(scan.code, scan.at); }

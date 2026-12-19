@@ -24,9 +24,9 @@ fn checked_ext(owner: Arc<int32>, other: Rc<int32>, flag: bool) -> Result<int32,
     let before_a = watch_a.StrongCount();
     let before_b = watch_b.StrongCount();
     let result = Result.Try(owner.Clone().read_result(
-        flag_after_receiver(flag, watch_a, before_a),
-        other.Clone(),
-        delta_after_argument(1, watch_b, before_b)
+    flag_after_receiver(flag, watch_a, before_a),
+    other.Clone(),
+    delta_after_argument(1, watch_b, before_b)
     ));
     AssertEq(watch_a.StrongCount(), before_a);
     AssertEq(watch_b.StrongCount(), before_b);

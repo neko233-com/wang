@@ -112,7 +112,7 @@ fn collect(doc: json, index: Inventory) -> string {
     let ok = Json.Get(doc, "ok");
     let diagnostics = Json.Get(doc, "diagnostics");
     if (Json.Type(ok) != "bool" || !Json.AsBool(ok) || Json.Type(diagnostics) != "array"
-        || Json.Len(diagnostics) != 0) { return "failed or incomplete discovery"; }
+    || Json.Len(diagnostics) != 0) { return "failed or incomplete discovery"; }
     let host = text(doc, "host");
     if (!known_host(host)) { return "missing or unsupported discovery host"; }
     let rows = Json.Get(doc, "tests");
@@ -127,8 +127,8 @@ fn collect(doc: json, index: Inventory) -> string {
     if (rejection != "") { return rejection; }
     // A selected file may have no matching rows. Never synthesize its name.
     if (number(doc, "files") < files.Len() || number(doc, "total") != Json.Len(rows)
-        || number(doc, "runnable") != index.live.Len()
-        || number(doc, "skipped") != Json.Len(rows) - index.live.Len()) {
+    || number(doc, "runnable") != index.live.Len()
+    || number(doc, "skipped") != Json.Len(rows) - index.live.Len()) {
         return "contradictory discovery counts";
     }
     return "";
@@ -285,7 +285,7 @@ pub fn case_parity(discovery: json, receipt: json) -> Plan {
     if (native_issue != "") { return invalid(native_issue); }
 
     let vm_ok = !receipt_mismatch(receipt, "vm_passed", want_passed)
-        && !receipt_mismatch(receipt, "vm_skipped", want_skipped);
+    && !receipt_mismatch(receipt, "vm_skipped", want_skipped);
     let native_ok = !receipt_mismatch(receipt, "native_passed", want_passed);
     let has_cases = want_passed.Len() > 0 && Json.Len(Json.Get(discovery, "excluded")) == 0;
     let allowed = has_cases && vm_ok && native_ok;

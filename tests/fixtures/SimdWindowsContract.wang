@@ -68,16 +68,16 @@ fn float_cases() {
     let c = Simd.Float32x4(0.0, -0.0, 0.0, -1.0);
     // Last lane distinguishes separate multiply/add from FMA.
     Assert(Simd.Float32x4ToRawBits(float_kernel(a, b, c)) ==
-        Simd.Int32x4(0x7fc00000, -2147483648, 2, 0));
+    Simd.Int32x4(0x7fc00000, -2147483648, 2, 0));
     let p = Simd.Float32x4FromRawBits(Simd.Int32x4(0x7f800000, 0, -2147483648, 1));
     let q = Simd.Float32x4FromRawBits(Simd.Int32x4(0x7f800000, 0, -2147483648, 0x40000000));
     Assert(Simd.Float32x4ToRawBits(Simd.SubFloat32Canonical(p, q)) ==
-        Simd.Int32x4(0x7fc00000, 0, 0, -1073741824));
+    Simd.Int32x4(0x7fc00000, 0, 0, -1073741824));
     Assert(Simd.Float32x4ToRawBits(Simd.DivFloat32Canonical(p, q)) ==
-        Simd.Int32x4(0x7fc00000, 0x7fc00000, 0x7fc00000, 0));
+    Simd.Int32x4(0x7fc00000, 0x7fc00000, 0x7fc00000, 0));
     Assert(Simd.Float32x4ToRawBits(a) == raw);
     Assert(Simd.Float32x4ToRawBits(Simd.PermuteFloat32(a, 1, 0, 0, 3)) ==
-        Simd.Int32x4(-2147483648, 0x7f812345, 0x7f812345, 0x3f800001));
+    Simd.Int32x4(-2147483648, 0x7f812345, 0x7f812345, 0x3f800001));
     let ordered = Simd.LessFloat32(Simd.Float32x4(1.0, -0.0, 3.0, -2.0), Simd.Float32x4(2.0, 0.0, 3.0, -1.0));
     Assert(ordered == Simd.Int32x4(-1, 0, 0, -1));
     let picked = Simd.SelectFloat32(Simd.Int32x4(1, 0, -1, 0), a, c);

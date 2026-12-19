@@ -19,12 +19,12 @@ fn mark(step: int32, value: int32) -> int32 {
 // shared storage. The second initializer may read the first table.
 fn positions(index: int32) -> int32 {
     let previous: [TilePose; 2] = [
-        new TilePose { x: mark(1, 1), y: 2, z: 3 },
-        new TilePose { x: mark(2, 4), y: 5, z: 6 },
+    new TilePose { x: mark(1, 1), y: 2, z: 3 },
+    new TilePose { x: mark(2, 4), y: 5, z: 6 },
     ];
     var current: [TilePose; 2] = [
-        new TilePose { x: mark(3, previous[0].x), y: 20, z: 30 },
-        new TilePose { x: mark(4, 40), y: 50, z: 60 },
+    new TilePose { x: mark(3, previous[0].x), y: 20, z: 30 },
+    new TilePose { x: mark(4, 40), y: 50, z: 60 },
     ];
     let copy = current[index];
     current[mark(6, index)] = new TilePose { x: mark(5, 7), y: 8, z: 9 };
@@ -47,12 +47,12 @@ fn positions(index: int32) -> int32 {
 
 fn timestamps(index: int32) -> uint64 {
     let previous: [FrameStamp; 2] = [
-        new FrameStamp { frame: 4294967399 },
-        new FrameStamp { frame: 4294967400 },
+    new FrameStamp { frame: 4294967399 },
+    new FrameStamp { frame: 4294967400 },
     ];
     var current: [FrameStamp; 2] = [
-        new FrameStamp { frame: 4294967499 },
-        new FrameStamp { frame: 4294967500 },
+    new FrameStamp { frame: 4294967499 },
+    new FrameStamp { frame: 4294967500 },
     ];
     let copy = current[index];
     current[index] = new FrameStamp { frame: 4294967700 };
@@ -70,8 +70,8 @@ fn timestamps(index: int32) -> uint64 {
 fn mixed_frame(index: int32) {
     let tile: [TilePose; 1] = [new TilePose { x: 99, y: 98, z: 97 }];
     let time: [FrameStamp; 2] = [
-        new FrameStamp { frame: 4294967998 },
-        new FrameStamp { frame: 4294967999 },
+    new FrameStamp { frame: 4294967998 },
+    new FrameStamp { frame: 4294967999 },
     ];
     let pose_sum = positions(index);
     let timestamp_sum = timestamps(index);

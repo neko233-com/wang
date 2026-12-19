@@ -34,7 +34,7 @@ pub fn options(argv: List<string>) -> Selection {
     var path = args.get_or("baseline", "");
     if (cases) { path = args.get_or("case-results", ""); }
     if (args.positionals.Len() != 1 || ((compare || cases) && path == "")
-        || (cases && (compare || args.enabled("allow-empty")))) {
+    || (cases && (compare || args.enabled("allow-empty")))) {
         reject(p.usage());
         return skipped();
     }

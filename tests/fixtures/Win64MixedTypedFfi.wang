@@ -1,7 +1,7 @@
 // The Rust fixture binds this token once to an exact owned absolute DLL path.
 extern "__WANG_TEST_OWNED_FFI_DLL__" {
     fn wang_ffi_probe_mix(a: int8, b: float32, c: uint16, d: float64,
-        e: uint64, f: int32, g: float32, h: int16) -> uint32;
+    e: uint64, f: int32, g: float32, h: int16) -> uint32;
     fn wang_ffi_probe_return_i8() -> int8;
     fn wang_ffi_probe_return_f32() -> float32;
 }

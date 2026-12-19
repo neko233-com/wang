@@ -174,8 +174,8 @@ pub fn pow(s: string, exponent: int32) -> string {
 
 fn mode_valid(mode: string) -> bool {
     return mode == "exact" || mode == "toward_zero" || mode == "away_zero"
-        || mode == "floor" || mode == "ceiling"
-        || mode == "half_up" || mode == "half_down" || mode == "half_even";
+    || mode == "floor" || mode == "ceiling"
+    || mode == "half_up" || mode == "half_down" || mode == "half_even";
 }
 
 fn check_mode(mode: string) {

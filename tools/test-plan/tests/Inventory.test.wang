@@ -45,7 +45,7 @@ fn compare_literal_identities_and_explain_losses() {
     AssertEq(Json.AsI64(Json.Get(report.value, "lost.count")), 4);
     AssertEq(Json.AsI64(Json.Get(report.value, "gained.count")), 1);
     AssertEq(Json.Stringify(Json.Get(report.value, "lost.by_file")),
-        r#"{"ui/a.b[2].test.wang":{"mouse":"platform:linux","paint":"ignore"},"z.test.wang":{"moved":"excluded:test functions must take no parameters","removed":"missing"}}"#);
+    r#"{"ui/a.b[2].test.wang":{"mouse":"platform:linux","paint":"ignore"},"z.test.wang":{"moved":"excluded:test functions must take no parameters","removed":"missing"}}"#);
     AssertEq(Json.Stringify(Json.Get(report.value, "gained.by_file")), r#"{"z.test.wang":{"added":"skip"}}"#);
 }
 

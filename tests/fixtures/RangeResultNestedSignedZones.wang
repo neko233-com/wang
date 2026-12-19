@@ -7,7 +7,7 @@ fn accept_slot(ok: bool, n: int64) -> Result<int64, int32> {
 }
 
 fn collect_zones(lo: int64, hi: int64, first_slot: int64, last_slot: int64,
-                 fail_zone: int64, fail_slot: int64, sparse: bool) -> Result<int64, int32> {
+fail_zone: int64, fail_slot: int64, sparse: bool) -> Result<int64, int32> {
     var total: Arc<int64> = Arc.New(5000000000);
     for zone in lo..hi {
         let row_owner: Rc<int64> = Rc.New(7000000000);
@@ -21,7 +21,7 @@ fn collect_zones(lo: int64, hi: int64, first_slot: int64, last_slot: int64,
                 continue;
             }
             let saved = Result.Try(accept_slot(zone != fail_zone || slot != fail_slot,
-                                              total.Get() + row_owner.Get() + item.Get()));
+            total.Get() + row_owner.Get() + item.Get()));
             AssertEq(saved, total.Get() + row_owner.Get() + item.Get());
             if (sparse && slot == first_slot + 1) {
                 break;

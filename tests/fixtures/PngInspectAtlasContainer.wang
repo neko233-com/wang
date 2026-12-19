@@ -20,7 +20,7 @@ fn checked(info: png.Container, width: int32, height: int32, offset: int32, coun
 
 fn describe(info: png.Container) {
     Io.Println(ToString(info.width) + "x" + ToString(info.height) + " idat " +
-        ToString(info.idat_offset) + "+" + ToString(info.idat_bytes));
+    ToString(info.idat_offset) + "+" + ToString(info.idat_bytes));
 }
 
 fn main() {

@@ -69,8 +69,8 @@ pub fn decode(data: bytes, offset: int32, length: int32, max_rows: int32, max_by
     // Derive the whole payload from the already checked physical window.
     // Even V1 must be representable as V2 including its header and CRC.
     if (rows_on_wire > (2147483647 - 20) / 12 ||
-        binary.read_le(data, offset + 12, 4) != (body as int64) ||
-        body % width != 0 || rows_on_wire != ((body / width) as int64)) {
+    binary.read_le(data, offset + 12, 4) != (body as int64) ||
+    body % width != 0 || rows_on_wire != ((body / width) as int64)) {
         return bad_input("invalid_layout");
     }
     if (rows_on_wire > (max_rows as int64)) { return bad_input("row_limit"); }
@@ -78,7 +78,7 @@ pub fn decode(data: bytes, offset: int32, length: int32, max_rows: int32, max_by
     if (!fields_fit(data, offset + 16, rows, version == 2)) { return bad_input("invalid_tile"); }
     let crc = checksum.new_crc32c();
     if (!crc.write_window(data, offset, length - 4) ||
-        crc.sum() != binary.read_le(data, offset + length - 4, 4)) {
+    crc.sum() != binary.read_le(data, offset + length - 4, 4)) {
         return bad_input("checksum_mismatch");
     }
 

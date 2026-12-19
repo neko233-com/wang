@@ -149,7 +149,7 @@ pub fn inspect_rgba8_container(data: bytes, offset: int32, length: int32, max_by
         return bad_container("invalid_structure");
     }
     if (data[offset + 24] != 8 || data[offset + 25] != 6 || data[offset + 26] != 0 ||
-        data[offset + 27] != 0 || data[offset + 28] != 0) {
+    data[offset + 27] != 0 || data[offset + 28] != 0) {
         return bad_container("unsupported_format");
     }
     let width = binary.read_be(data, offset + 16, 4);
@@ -166,15 +166,15 @@ pub fn inspect_rgba8_container(data: bytes, offset: int32, length: int32, max_by
     let idat_count = length - 57;
     let iend = offset + length - 12;
     if (binary.read_be(data, offset + 33, 4) != (idat_count as int64) ||
-        binary.read_be(data, offset + 37, 4) != 0x49444154 ||
-        binary.read_be(data, iend, 4) != 0 || binary.read_be(data, iend + 4, 4) != 0x49454e44) {
+    binary.read_be(data, offset + 37, 4) != 0x49444154 ||
+    binary.read_be(data, iend, 4) != 0 || binary.read_be(data, iend + 4, 4) != 0x49454e44) {
         return bad_container("invalid_structure");
     }
 
     let crc = checksum.new_crc32();
     if (!matching_crc(data, offset + 12, 13, crc) ||
-        !matching_crc(data, offset + 37, idat_count, crc) ||
-        !matching_crc(data, iend + 4, 0, crc)) {
+    !matching_crc(data, offset + 37, idat_count, crc) ||
+    !matching_crc(data, iend + 4, 0, crc)) {
         return bad_container("checksum_mismatch");
     }
     return new Container {
@@ -318,7 +318,7 @@ fn verified_idat(data: bytes, offset: int32, length: int32, max_bytes: int32, ma
     let crc = checksum.new_crc32();
     if (!matching_crc(data, offset + 12, 13, crc)) { return bad_idat("checksum_mismatch"); }
     if (data[offset + 24] != 8 || data[offset + 25] != 6 || data[offset + 26] != 0 ||
-        data[offset + 27] != 0 || data[offset + 28] != 0) {
+    data[offset + 27] != 0 || data[offset + 28] != 0) {
         return bad_idat("unsupported_format");
     }
     let width = binary.read_be(data, offset + 16, 4);
@@ -363,7 +363,7 @@ fn verified_idat(data: bytes, offset: int32, length: int32, max_bytes: int32, ma
     while (at < iend) {
         let n = binary.read_be(data, at, 4) as int32;
         if (n < 0 || n > iend - at - 12 || n > joined - copied ||
-            !binary.copy(stream, copied, data, at + 8, n)) { return bad_idat("invalid_structure"); }
+        !binary.copy(stream, copied, data, at + 8, n)) { return bad_idat("invalid_structure"); }
         copied += n;
         at += 12 + n;
     }

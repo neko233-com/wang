@@ -164,19 +164,19 @@ fn index_virtual_file_manifest_preserves_order_and_exact_case() {
 @Test
 fn index_virtual_file_manifest_rejects_duplicates_and_prefixes_in_both_orders() {
     reject_manifest(fs.index_virtual_files("game", manifest_members(["a/b", "x", "a\\./q/../b"]), 3, 128, 128),
-        "duplicate_file", 2, 0);
+    "duplicate_file", 2, 0);
     reject_manifest(fs.index_virtual_files("game", manifest_members(["a", "x", "a/b"]), 3, 128, 128),
-        "file_prefix_collision", 2, 0);
+    "file_prefix_collision", 2, 0);
     reject_manifest(fs.index_virtual_files("game", manifest_members(["a/z", "a/b", "a"]), 3, 128, 128),
-        "file_prefix_collision", 2, 0);
+    "file_prefix_collision", 2, 0);
     reject_manifest(fs.index_virtual_files("game", manifest_members(["valid", "./..\\outer"]), 2, 128, 128),
-        "parent_escape", 1, -1);
+    "parent_escape", 1, -1);
     reject_manifest(fs.index_virtual_files("game", manifest_members(["valid", "x/.."]), 2, 128, 128),
-        "root_member", 1, -1);
+    "root_member", 1, -1);
     reject_manifest(fs.index_virtual_files("game", manifest_members(["valid", "tmp/CON.txt"]), 2, 128, 128),
-        "reserved_name", 1, -1);
+    "reserved_name", 1, -1);
     reject_manifest(fs.index_virtual_files("/outside", manifest_members(["safe"]), 1, 128, 128),
-        "rooted_path", -1, -1);
+    "rooted_path", -1, -1);
 }
 
 @Test

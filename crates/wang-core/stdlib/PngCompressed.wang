@@ -63,7 +63,7 @@ pub fn decode_rgba8(data: bytes, offset: int32, length: int32, max_bytes: int32,
     let remaining = max_work - container_work;
     if (remaining < filter_work) { return bad_decode("work_limit"); }
     let stream = zlib.decode_window(payload.data, 0, payload.data.Len(), payload.data.Len(),
-        filtered as int32, remaining - filter_work);
+    filtered as int32, remaining - filter_work);
     if (!stream.ok) {
         if (stream.code == "output_limit") { return bad_decode("invalid_scanline_length"); }
         return bad_decode(stream.code);

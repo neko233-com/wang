@@ -102,7 +102,7 @@ fn filter_cannot_hide_invalid_rows() {
 @Test
 fn bounded_csv_splits_utf8_crlf_quotes_and_amounts_without_changing_the_ledger() {
     let text = "\u{feff}currency,id,status,price,quantity\r\n" +
-        "USD,\"图,1\",paid,0.01,18446744073709551616\r\nUSD,0002,refunded,0.01,1";
+    "USD,\"图,1\",paid,0.01,18446744073709551616\r\nUSD,0002,refunded,0.01,1";
     let statuses: List<string> = List.New();
     let expected = report.summarize_csv(text, statuses);
     let one = bounded.summarize(Bytes.FromString(text), statuses, 1);

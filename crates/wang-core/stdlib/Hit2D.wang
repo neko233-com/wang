@@ -159,12 +159,12 @@ fn pick_table_fits(table: soa.Int32Table, min_columns: int32) -> bool {
 // Each region row contains (first vertex, vertex count, signed layer).
 // Its contour is independent; hit=2 remains a hit, not a tie-breaker.
 pub fn pick_layered(vertices: soa.Int32Table, x_col: int32, y_col: int32, regions: soa.Int32Table,
-    first_region: int32, region_count: int32, max_regions: int32, max_vertices: int32, query: Point) -> LayerPick {
+first_region: int32, region_count: int32, max_regions: int32, max_vertices: int32, query: Point) -> LayerPick {
     if (!pick_table_fits(vertices, 2) || !pick_table_fits(regions, 3) || regions.columns != 3) {
         return layer_pick(-1, -1);
     }
     if (x_col < 0 || y_col < 0 || x_col >= vertices.columns || y_col >= vertices.columns || x_col == y_col ||
-        first_region < 0 || region_count < 0 || first_region > regions.rows - region_count || max_regions < 0 || max_vertices < 0) {
+    first_region < 0 || region_count < 0 || first_region > regions.rows - region_count || max_regions < 0 || max_vertices < 0) {
         return layer_pick(-1, -1);
     }
     if (region_count > max_regions) { return layer_pick(-1, -2); }

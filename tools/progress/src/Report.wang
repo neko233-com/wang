@@ -146,8 +146,8 @@ fn set_weighted(report: json, prefix: string, numerator: int64, weight: int64) {
 
 fn summarize_basis_points(estimate: json, receipt: json, use_receipt: bool) -> Report {
     if (Json.Has(estimate, "windows_language") || Json.Has(estimate, "windows_runtime") ||
-        Json.Has(estimate, "wang_upper_layers") || Json.Has(estimate, "windows_quality") ||
-        Json.Has(estimate, "other_platform_formal")) {
+    Json.Has(estimate, "wang_upper_layers") || Json.Has(estimate, "windows_quality") ||
+    Json.Has(estimate, "other_platform_formal")) {
         return invalid("basis-point estimates must not include whole-percent score fields");
     }
     let commit = text(estimate, "commit");
