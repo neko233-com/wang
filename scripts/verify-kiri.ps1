@@ -77,9 +77,14 @@ try {
     $image = (Get-Content -LiteralPath $imageIdFile -Raw).Trim()
     if ($image -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Expected local image ID.' }
     $server = Kiri info --format '{{.OSType}}/{{.Architecture}} {{.ServerVersion}}'
-    if ($server -cnotmatch '^linux/(x86_64|amd64) ') { throw "Expected a Linux x86_64 Docker engine: $server" }
+    # Kiri on Apple Silicon reports its Linux/aarch64 engine while running
+    # linux/amd64 containers through its x86 emulation layer; confirm the
+    # candidate container itself is x86_64 before accepting that host.
+    if ($server -cnotmatch '^linux/(x86_64|amd64|aarch64) ') { throw "Expected a Linux Docker engine: $server" }
     $id = Kiri run -d --rm --name $name --pull never --platform linux/amd64 --network bridge --security-opt no-new-privileges --label "org.wang.local-ci=$name" --mount "type=volume,source=$registryVolume,target=/usr/local/cargo/registry" $image sleep 7200
     if ($id -cnotmatch '^[a-f0-9]{64}$') { throw 'Expected an isolated container ID.' }
+    $containerArch = Kiri exec $id uname -sm
+    if ($containerArch -cne 'Linux x86_64') { throw "Expected a Linux x86_64 container: $containerArch" }
     Kiri cp $tar "$($id):/candidate.tar"
     Kiri exec $id sh -ec 'mkdir -p /work /evidence; tar -xf /candidate.tar -C /work'
     # Only locked dependency download has access to the external network.

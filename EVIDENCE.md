@@ -236,7 +236,7 @@
 - [ ] **3.** Windows 语言契约：收口类型、布局与生命周期、泛型与反射、可执行 Typed IR/诊断、运行时任务与原子序；用正例、边界、拒绝用例及真实 VM/PE 记录签收。
 - [ ] **4.** Windows 运行模型：热换回滚、在途与旧代回收，宿主 ABI／裁切与增量确定性；按 §9 分别证明分配、帧尾延迟与长稳。
 - [ ] **5.** Wang 库、工具与消费者：先随语言主线签收必要的 stdlib、工作区/依赖及诊断工具，再验独立库、实际服务和最小宿主消费工程。BlackEngine 产品不作语言前置。Rust 编译器不自举。
-- [ ] **6.** Windows 功能与重构落地后才跑整仓 Stable 和相应门禁；签收后再跑 Kiri/Docker 静态 musl、真实 macOS、iOS/Android 真机矩阵。日常不跑 GitHub Actions。
+- [ ] **6.** Windows 功能与重构落地后才跑整仓 Stable 和相应门禁；签收后再跑 Kiri/Docker 静态自包含 Linux、真实 macOS、iOS/Android 真机矩阵。日常不跑 GitHub Actions。
 - [ ] **7.** 按 §10 单独验收正式发行，平台签名／标签／上架另行授权；游戏主机仅预留接口，不纳入验收。
 
 ## Foshan 批次
@@ -886,7 +886,7 @@
 |---|---|
 | Windows | 第一验收平台。先在 Foshan x64/MSVC 走通真实语言 VM、AOT、FFI/工具/开发热换，默认原生；ARM64 是同 OS 的独立架构验证，不用 x64 代替。 |
 | macOS | Windows 功能闭合后用真实 Apple Silicon/native 和承诺的 x64 宿主验证；Darwin 链接与平台 SDK 独立。 |
-| Linux | Windows 功能闭合后，先 Kiri 验证 x64 静态 musl，再验证承诺架构与实际服务器负载；不以 GNU 构建冒充 static musl。 |
+| Linux | Windows 功能闭合后，先 Kiri 验证 x64 静态自包含产物，再验证承诺架构与实际服务器负载；只看产物是否静态、不依赖系统库，不把 musl 当语言或用户关注点。 |
 | iOS | Windows 后，用 iOS ARM64 真机、SDK 与正式应用链接验证。默认发行 AOT；VM 能力仅按允许的发行配置选择，不默认开远程代码或 JIT。 |
 | Android | Windows 后，用 Android ARM64 真机、NDK 与正式 APK/AAB 生命周期验证；AOT 优先，VM/更新与签名按实际方案另验。 |
 

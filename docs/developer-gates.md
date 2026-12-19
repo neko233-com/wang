@@ -151,7 +151,7 @@ cargo test
   - **自举宿主与泛型**：原型专项验收时执行上述门禁。三代编译用 `--stdlib crates/wang-core/stdlib` 读取实际 fs、os 包；检查编译器自身未保留文件写入和创建子进程的代码。fs、io、os 用原始测试复核；子进程用例只在可信临时目录运行。保持 `tests/StringAlias.test.wang` VM 与原生对照，并将泛型函数和类的实例化样例与 VM 逐字节比较。不得把平台跳过算作执行通过。
   - **macOS ARM64**：Windows 上安装 Rust 目标并配置目标 C 编译器和归档器后，运行 `cargo check --locked -p wang-cli --target aarch64-apple-darwin`，只能记作交叉检查。Kiri 的 `linux/arm64` 不是 macOS。实机或 macOS CI 在 pwsh 下确认 `uname -sm` 为 `Darwin arm64`，再运行 `cargo build --locked -p wang-cli --target aarch64-apple-darwin` 和 `./target/aarch64-apple-darwin/debug/wang run examples/Hello.wang`，退出 0 且输出同上才算原生通过。
 
-- **交叉编译必须使用 Rust musl**：Linux 发布产物必须由 `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl` 构建；Rust 工具链、CI 与本地验证统一 musl，不得用 glibc 目标替代。`.cargo/config.toml` 的 `+crt-static` 与 `release.yml` 的 musl target 是发布基线。
+- **打包必须原生跨平台且自包含**：Wang 不把 musl 当作语言能力或开发关注点。发布产物按平台原生构建，Linux 二进制必须静态链接、不依赖目标机 glibc 或其他系统库；当前 Rust musl target、`.cargo/config.toml` 的 `+crt-static` 与 `release.yml` 的 target 都只是实现这一打包约束的手段。验证看实际产物是否自包含（`file`/`readelf` 无动态解释器、无 glibc 依赖），不要求用户代码或 AOT 目标模型出现 musl。
 
 - **Wasm 冒烟**：`build --target wasm` 后必须用 Node 实际执行 bundle，不能只看文件是否生成：
 

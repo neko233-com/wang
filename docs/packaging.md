@@ -82,4 +82,4 @@ VM bundles use an exclusively created staging file in the destination directory.
   sibling runtime file at build or run time.
 - Native executables are not embeddable source files. See the [BlackEngine migration note](aot.md#consumers).
 - Cross-compilation still follows [`cross-compilation.md`](cross-compilation.md):
-  Linux release binaries must be built with Rust musl targets.
+  packaging is native per platform and self-contained. Linux release binaries must not depend on the target machine glibc or other system libraries; static linking (for example through musl) is a packaging implementation detail, not a Wang language requirement.

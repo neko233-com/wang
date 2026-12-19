@@ -1,6 +1,6 @@
 # 本机 CI 与稳定主线
 
-当前先在 Foshan 完成 Windows x64 语言和宿主功能。功能或重构还没全部落地时，只跑受影响的局部测试组，不跑整仓脚本；下面的命令是最终验收入口。Windows 签收后再启动 Kiri Linux x86_64 musl、真实 macOS 与移动平台验证。Linux Docker 不替代 macOS/Darwin 或真机。GitHub Actions 不承担日常验证。
+当前先在 Foshan 完成 Windows x64 语言和宿主功能。功能或重构还没全部落地时，只跑受影响的局部测试组，不跑整仓脚本；下面的命令是最终验收入口。Windows 签收后再启动 Kiri Linux x86_64（自包含静态打包）、真实 macOS 与移动平台验证。Linux Docker 不替代 macOS/Darwin 或真机。GitHub Actions 不承担日常验证。
 
 ```powershell
 pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 6 -Stable

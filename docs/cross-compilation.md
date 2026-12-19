@@ -7,14 +7,14 @@
 
 | 平台 | Rust target | 产物 | 运行时依赖 |
 |---|---|---|---|
-| Linux x86_64 | `x86_64-unknown-linux-musl` | `wang-<ver>-x86_64-unknown-linux-musl.tar.gz` | 无（静态 musl） |
-| Linux arm64 | `aarch64-unknown-linux-musl` | `wang-<ver>-aarch64-unknown-linux-musl.tar.gz` | 无（静态 musl） |
+| Linux x86_64 | `x86_64-unknown-linux-musl` | `wang-<ver>-x86_64-unknown-linux-musl.tar.gz` | 无（静态自包含） |
+| Linux arm64 | `aarch64-unknown-linux-musl` | `wang-<ver>-aarch64-unknown-linux-musl.tar.gz` | 无（静态自包含） |
 | Windows x64 | `x86_64-pc-windows-msvc` | `wang-<ver>-x86_64-pc-windows-msvc.msi` | 系统 CRT |
 | Windows ARM64 | `aarch64-pc-windows-msvc` | `wang-<ver>-aarch64-pc-windows-msvc.msi` | 系统 CRT；v0.1.1 起纳入矩阵 |
 | macOS arm64 | `aarch64-apple-darwin` | `wang-<ver>-aarch64-apple-darwin.tar.gz` | 系统 libc |
 | macOS x64 | `x86_64-apple-darwin` | `wang-<ver>-x86_64-apple-darwin.tar.gz` | 系统 libc |
 
-Linux 选 musl 不是偏好，是发行约束：游戏后端机器、容器基础镜像、老旧发行版的 glibc 版本不可控，静态 musl 把“能不能跑”从环境问题变成拷贝问题。
+打包原则是原生跨平台、自包含、不依赖目标系统环境：游戏后端机器、容器基础镜像、老旧发行版的库版本不可控，Linux 发布产物必须静态链接，不依赖 glibc 等系统库。Rust musl target 只是当前实现静态 Linux CLI 打包的细节，不属于 Wang 语言、源码或 AOT 目标模型的一部分。
 
 ## 2. 本机交叉检查
 
