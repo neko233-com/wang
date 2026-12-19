@@ -845,3 +845,4 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - 说明：PLAN.md 剩余条目是长期多平台/多发布门禁清单（含 Windows/Linux/macOS 真机、真实 collector、百 GB/TB 模拟、代码保护、完整语言特性等），本轮只完成可本机验证的上述底层能力，未谎报全量签收。
 - 2026-12-19 易做高影响批次：`wang-http` 修复 UTF-8 请求/响应 Content-Length 按字节计（原按 Unicode 标量数），VM/native 8/8；`wang-qcp` 新增明文 UDP 传输与有界 ARQ 会话（ACK、去重、窗口、重传、过期、对端/路径校验），真实回环 UDP 测试 VM/native 8/8；`wang-orm` 新增 DropColumn/DropTable/Index/Count/分页查询/迁移批量执行，VM/native 7/7。
 - 2026-12-19 继续易做批次：`wang-cache` 新增 `NewBounded(n)` 确定性 LRU 淘汰、Evictions 统计与清理，VM/native 4/4；`wang-timeutil` 新增公历天数互转、星期、严格 YYYY-MM-DD 解析与校验，VM/native 5/5。
+- 2026-12-19 收尾批次：`wang-mail` 新增明文 SMTP 提交客户端 `SmtpSend`（HELO/MAIL FROM/RCPT TO/DATA/QUIT、dot-stuffing、错误码），真实回环 SMTP sink 测试 VM/native 6/6；`scripts/verify-libraries.ps1` 的并行执行从易死锁的 `ForEach-Object -Parallel` 改为独立 worker 子进程分批执行，全量 AOT 27/27（jobs=8）恢复通过。
