@@ -844,3 +844,4 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - `wang-http` 新增明文 HTTP/1.1 客户端 `Fetch`/`Get`/`PostJson` 与 `ParseResponse`（chunked 解码、头解析、坏响应错误），真实回环测试 VM 7/7、native 7/7。
 - 说明：PLAN.md 剩余条目是长期多平台/多发布门禁清单（含 Windows/Linux/macOS 真机、真实 collector、百 GB/TB 模拟、代码保护、完整语言特性等），本轮只完成可本机验证的上述底层能力，未谎报全量签收。
 - 2026-12-19 易做高影响批次：`wang-http` 修复 UTF-8 请求/响应 Content-Length 按字节计（原按 Unicode 标量数），VM/native 8/8；`wang-qcp` 新增明文 UDP 传输与有界 ARQ 会话（ACK、去重、窗口、重传、过期、对端/路径校验），真实回环 UDP 测试 VM/native 8/8；`wang-orm` 新增 DropColumn/DropTable/Index/Count/分页查询/迁移批量执行，VM/native 7/7。
+- 2026-12-19 继续易做批次：`wang-cache` 新增 `NewBounded(n)` 确定性 LRU 淘汰、Evictions 统计与清理，VM/native 4/4；`wang-timeutil` 新增公历天数互转、星期、严格 YYYY-MM-DD 解析与校验，VM/native 5/5。
