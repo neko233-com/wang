@@ -9,12 +9,12 @@ pub fn signed_error(ok: bool, code: int64) -> Result<uint32, int64> {
     if (ok) {
         return Result.Ok(4294967295);
     }
-    return Result.Err(code);
+    return Result.Error(code);
 }
 
 pub fn unsigned_error(ok: bool, value: int64, code: uint64) -> Result<int64, uint64> {
     if (ok) {
         return Result.Ok(value);
     }
-    return Result.Err(code);
+    return Result.Error(code);
 }

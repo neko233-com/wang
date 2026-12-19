@@ -49,17 +49,17 @@ fn result_and_option_share_a_tag_above_low_unboxed_payload() {
 fn result_match_requires_both_unconditional_tags_and_binding_is_local() {
     for source in [
         "fn f(v: Result<int32,int32>) -> int32 { return match(v) { Result.Ok(x) => x }; }",
-        "fn f(v: Result<int32,int32>) -> int32 { return match(v) { Result.Ok(x) => x, Result.Err(y) if(y<0) => y }; }",
+        "fn f(v: Result<int32,int32>) -> int32 { return match(v) { Result.Ok(x) => x, Result.Error(y) if(y<0) => y }; }",
     ] {
         rejects(source, "E_MATCH_MISSING");
     }
-    rejects("fn f(v: Result<int32,int32>) -> int32 { return match(v) { Result.Ok(_) => 4, Result.Err(_) => 7, Result.Err(x) => x }; }", "E_MATCH_UNREACHABLE");
+    rejects("fn f(v: Result<int32,int32>) -> int32 { return match(v) { Result.Ok(_) => 4, Result.Error(_) => 7, Result.Error(x) => x }; }", "E_MATCH_UNREACHABLE");
     rejects(
         "fn f(v: Option<bool>) -> int32 { return match(v) { Result.Ok(x) => x, _ => 0 }; }",
         "E_MATCH_PATTERN",
     );
-    rejects("class T { id: int32; } fn f(var used: T, r: Result<int32,int32>) -> int32 { return match(r) { Result.Ok(used) => used, Result.Err(e) => e }; }", "E_RESULT_PATTERN_SHADOW");
-    let outside = checked("fn f(r: Result<int32,int32>) -> int32 { let a = match(r) { Result.Ok(x) => x, Result.Err(e) => e }; return x; }").unwrap_err();
+    rejects("class T { id: int32; } fn f(var used: T, r: Result<int32,int32>) -> int32 { return match(r) { Result.Ok(used) => used, Result.Error(e) => e }; }", "E_RESULT_PATTERN_SHADOW");
+    let outside = checked("fn f(r: Result<int32,int32>) -> int32 { let a = match(r) { Result.Ok(x) => x, Result.Error(e) => e }; return x; }").unwrap_err();
     assert!(outside
         .iter()
         .any(|d| d.message.contains("unknown variable `x`")));
@@ -72,13 +72,13 @@ fn widths_and_boundaries_reject_wrong_payloads_without_boxing() {
         "E_RESULT_PAYLOAD",
     );
     rejects(
-        "fn f() -> Result<int32, Option<bool>> { return Result.Err(0); }",
+        "fn f() -> Result<int32, Option<bool>> { return Result.Error(0); }",
         "E_RESULT_PAYLOAD",
     );
-    rejects("fn f() { let r = Result.Err(); }", "E_RESULT_CONSTRUCTOR");
+    rejects("fn f() { let r = Result.Error(); }", "E_RESULT_CONSTRUCTOR");
     for source in [
         "fn f() { let r = Result.Ok(2147483648); }",
-        "fn f() { let r = Result.Err(-2147483649); }",
+        "fn f() { let r = Result.Error(-2147483649); }",
     ] {
         assert!(checked(source)
             .unwrap_err()
@@ -90,10 +90,10 @@ fn widths_and_boundaries_reject_wrong_payloads_without_boxing() {
         "class T { v: Result<int32,int32>; }",
         "extern fn f(x: Result<int32,int32>);",
         "async fn f() { let r = Result.Ok(0); }",
-        "fn f() { let erased: any = Result.Err(0); }",
+        "fn f() { let erased: any = Result.Error(0); }",
         "fn f() { let packed = [Result.Ok(0)]; }",
         "fn f(v: Channel<Result<int32,int32>>) {}",
-        "fn g(x: Result<int32,int32>) {} fn f() { wang func g(Result.Err(0)); }",
+        "fn g(x: Result<int32,int32>) {} fn f() { wang func g(Result.Error(0)); }",
     ] {
         rejects(source, "E_RESULT_CONTEXT");
     }
@@ -101,5 +101,26 @@ fn widths_and_boundaries_reject_wrong_payloads_without_boxing() {
 
 #[test]
 fn preexisting_result_enum_keeps_unparenthesized_variants() {
+    checked("enum Result { Ok = 0, Err = 1 } fn f(v: Result) -> int32 { return match(v) { Result.Ok => 1, Result.Err => 0 }; }").unwrap();
+}
+
+#[test]
+fn builtin_result_uses_error_and_rejects_removed_err() {
+    checked("fn f(v: int32) -> Result<int32,int32> { if (v < 0) { return Result.Error(v); } return Result.Ok(v); } fn g(r: Result<int32,int32>) -> int32 { return match(r) { Result.Ok(x) => x, Result.Error(e) => e }; }").unwrap();
+    for source in [
+        "fn f() -> Result<int32,int32> { return Result.Err(0); }",
+        "fn f() { let r = Result.Err; }",
+        "fn f(r: Result<int32,int32>) -> int32 { return match(r) { Result.Ok(x) => x, Result.Err(e) => e }; }",
+        "fn f(r: Result<int32,int32>) -> int32 { return match(r) { Result.Ok(x) => x, Result.Err => 0 }; }",
+    ] {
+        rejects(source, "E_RESULT_ERR_REMOVED");
+    }
+    let issues = checked("fn f(r: Result<int32,int32>) -> int32 { return match(r) { Result.Ok(x) => x }; }").unwrap_err();
+    assert!(
+        issues.iter().any(|d| d.code.as_deref() == Some("E_MATCH_MISSING")
+            && d.message.contains("Result.Error(_)")),
+        "{issues:?}"
+    );
+    checked("enum Result { Ok = 0, Error = 1 } fn f(v: Result) -> int32 { return match(v) { Result.Ok => 1, Result.Error => 0 }; }").unwrap();
     checked("enum Result { Ok = 0, Err = 1 } fn f(v: Result) -> int32 { return match(v) { Result.Ok => 1, Result.Err => 0 }; }").unwrap();
 }

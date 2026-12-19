@@ -1,7 +1,7 @@
 // A reported missing SKU is business data, not a failed background job.
 fn catalog(sku: int64) -> Result<int64, int32> {
     if (sku == 0) {
-        return Result.Err(14);
+        return Result.Error(14);
     }
     return Result.Ok(sku * 2);
 }
@@ -17,11 +17,11 @@ fn checkout_batch() {
     let unavailable = quote(0);
     let charge = match (stocked) {
         Result.Ok(n) => n,
-        Result.Err(_) => -1,
+        Result.Error(_) => -1,
     };
     let missing = match (unavailable) {
         Result.Ok(_) => 0,
-        Result.Err(code) => code,
+        Result.Error(code) => code,
     };
     AssertEq(charge, 5000000042);
     AssertEq(missing, 14);

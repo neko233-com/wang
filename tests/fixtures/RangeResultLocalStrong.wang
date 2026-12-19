@@ -2,7 +2,7 @@ fn decide_batch(allowed: bool, n: int64) -> Result<int64, int32> {
     if (allowed) {
         return Result.Ok(n);
     }
-    return Result.Err(-23);
+    return Result.Error(-23);
 }
 
 fn collect_batches(lo: int64, end: int64, fail_at: int64) -> Result<int64, int32> {
@@ -20,7 +20,7 @@ fn collect_batches(lo: int64, end: int64, fail_at: int64) -> Result<int64, int32
 
 fn main() {
     let complete: Result<int64, int32> = Result.Ok(11000000000);
-    let rejected_batch: Result<int64, int32> = Result.Err(-23);
+    let rejected_batch: Result<int64, int32> = Result.Error(-23);
     let empty: Result<int64, int32> = Result.Ok(5000000000);
     Assert(collect_batches(0, 3, 9) == complete);
     Assert(collect_batches(0, 3, 1) == rejected_batch);

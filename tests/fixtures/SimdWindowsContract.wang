@@ -140,7 +140,7 @@ fn ordered_dot() {
     let score = soa_float.dot_bits(left, 0, right, 0, 5);
     let word:uint32 = match (score) {
         Result.Ok(bits) => bits,
-        Result.Err(code) => code as uint32,
+        Result.Error(code) => code as uint32,
     };
     AssertEq(word, 0x3f800000 as uint32);
 }

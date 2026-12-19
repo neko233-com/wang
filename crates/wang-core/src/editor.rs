@@ -1033,9 +1033,9 @@ mod tests {
              Option.Some(payload) if (payload) => payload, \
              Option.Some(other) => false, Option.None() => false }; }",
             "fn f(v: Result<uint64, int64>) -> uint64 { return match (v) { \
-             Result.Ok(payload) => payload, Result.Err(code) => code as uint64 }; }",
+             Result.Ok(payload) => payload, Result.Error(code) => code as uint64 }; }",
             "fn f(v: Result<uint64, int64>) -> int64 { return match (v) { \
-             Result.Ok(code) => code as int64, Result.Err(payload) => payload }; }",
+             Result.Ok(code) => code as int64, Result.Error(payload) => payload }; }",
             "enum Flag { Off(), On(bool) } fn f(v: Flag) -> bool { return match (v) { \
              Flag.On(payload) => payload, Flag.Off() => false }; }",
         ];
@@ -1065,7 +1065,7 @@ mod tests {
 
     #[test]
     fn split_result_pattern_bindings_keep_checked_payload_types() {
-        let src = "fn f(v: Result<uint64, int64>) -> uint64 { return match (v) { Result.Ok(raw) => raw, Result.Err(code) => code as uint64 }; }";
+        let src = "fn f(v: Result<uint64, int64>) -> uint64 { return match (v) { Result.Ok(raw) => raw, Result.Error(code) => code as uint64 }; }";
         let index = Index::new(src).unwrap();
         assert_eq!(index.query(src.rfind("raw").unwrap(), None).unwrap().ty.as_deref(), Some("uint64"));
         assert_eq!(index.query(src.rfind("code").unwrap(), None).unwrap().ty.as_deref(), Some("int64"));

@@ -349,7 +349,7 @@ fn assert_clif_edges(build: &Build, name: &str, integer: Integer, range: bool) {
     assert!(dom.dominates(*replace_at, *call, &f.layout));
     let carried = HashSet::from([*initial, *current]);
 
-    // The established loop-entry poll is distinct from Result.Err. The
+    // The established loop-entry poll is distinct from Result.Error. The
     // header's true arm polls before any body owner exists; only its clear
     // path reaches the iteration allocations and the checked helper.
     let [poll] = polls.as_slice() else { panic!("expected one actual loop-entry poll") };

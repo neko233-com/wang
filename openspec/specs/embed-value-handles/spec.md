@@ -87,5 +87,5 @@ After source or archive checks, an error evaluating a global initializer MUST re
 
 #### Scenario: A recoverable application error stays in Wang
 
-- **WHEN** a Wang function handles a normal `Result.Err` internally and returns a supported scalar
+- **WHEN** a Wang function handles a normal `Result.Error` internally and returns a supported scalar
 - **THEN** the call succeeds without a runtime diagnostic

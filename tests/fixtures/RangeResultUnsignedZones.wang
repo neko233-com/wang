@@ -3,12 +3,12 @@ fn allow_batch(ok: bool, n: int64) -> Result<int64, int32> {
     if (ok) {
         return Result.Ok(n);
     }
-    return Result.Err(-23);
+    return Result.Error(-23);
 }
 
 fn stop_batch(stop: bool, n: int64) -> Result<int64, int32> {
     if (stop) {
-        return Result.Err(-23);
+        return Result.Error(-23);
     }
     return Result.Ok(n);
 }
@@ -41,7 +41,7 @@ fn collect_u64(lo: uint64, end: uint64, fail_at: uint64) -> Result<int64, int32>
 
 fn main() {
     let complete: Result<int64, int32> = Result.Ok(11000000000);
-    let err: Result<int64, int32> = Result.Err(-23);
+    let err: Result<int64, int32> = Result.Error(-23);
     let empty: Result<int64, int32> = Result.Ok(5000000000);
 
     let first32: uint32 = 4294967292;

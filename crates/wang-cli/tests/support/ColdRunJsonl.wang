@@ -16,7 +16,7 @@ fn operand(fail: bool, stop: bool) -> Result<int32, int32> {
         Panic("archive operand");
     }
     if (fail) {
-        return Result.Err(0);
+        return Result.Error(0);
     }
     return Result.Ok(0);
 }
@@ -41,7 +41,7 @@ fn main() -> int32 {
     Assert(empty != some);
     let shared: Arc<int32> = Arc.New(42);
     let base = shared.StrongCount();
-    let error: Result<int32, int32> = Result.Err(0);
+    let error: Result<int32, int32> = Result.Error(0);
     let zero: Result<int32, int32> = Result.Ok(0);
     Assert(error != zero);
     Assert(through(shared, true, false) == error);

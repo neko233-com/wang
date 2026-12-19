@@ -350,7 +350,7 @@ mod tests {
             SOURCE.replace("let copied = Result.Try(", "var copied = Result.Try("),
             format!("{forwarding}{}", SOURCE.replace(CALL, "forward(flag, live.Get() + nested.Get())")),
             format!("{borrow}{}", SOURCE.replace(CALL, "borrow(flag, live, nested.Get())")),
-            format!("let default_error: int32 = -23;\n{}", SOURCE.replace("Result.Err(-23)", "Result.Err(default_error)")),
+            format!("let default_error: int32 = -23;\n{}", SOURCE.replace("Result.Error(-23)", "Result.Error(default_error)")),
         ] {
             let build = in_memory_build(&source);
             assert!(checked(&build).is_none(), "{source}");
@@ -487,7 +487,7 @@ mod tests {
             TWO_STAGE_SOURCE.replace(SECOND, &format!(
                 "{SECOND}\n        let third = Result.Try(apply(allow_apply, applied));")),
             TWO_STAGE_SOURCE.replace(SECOND, "        var applied = Result.Try(apply(allow_apply, stock.Get() + reservation.Get()));"),
-            TWO_STAGE_SOURCE.replace(SECOND, &format!("        return Result.Err(-31);\n{SECOND}")),
+            TWO_STAGE_SOURCE.replace(SECOND, &format!("        return Result.Error(-31);\n{SECOND}")),
             TWO_STAGE_SOURCE.replace(block_start, "    if (allow_apply) {\n        let reservation").replace(main_tail, suffix),
             TWO_STAGE_SOURCE.replace(block_start, "    for row in 0..1 {\n        let reservation").replace(main_tail, suffix),
             TWO_STAGE_SOURCE.replace(

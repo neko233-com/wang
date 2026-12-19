@@ -78,7 +78,7 @@ fn half_width_narrowing_and_private_carrier_escapes_are_not_new_conversions() {
             "E_OPTION_CONTEXT",
         ),
         (
-            "fn make()->Result<bool,uint64> { return Result.Err(0); } fn f<T>(unused:T) { let result = make(); }",
+            "fn make()->Result<bool,uint64> { return Result.Error(0); } fn f<T>(unused:T) { let result = make(); }",
             "E_RESULT_CONTEXT",
         ),
         ("fn f<T>(value:T) {} fn main() { let r: Result<int64,uint64> = Result.Ok(0); f(r); }", "E_RESULT_CONTEXT"),

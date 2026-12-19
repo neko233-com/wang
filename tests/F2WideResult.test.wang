@@ -37,12 +37,12 @@ fn forward(shared: Arc<int32>, ok: bool, raw: uint64, code: int32) -> Result<uin
 @Test
 fn wide_result_calls_match_and_compare_the_active_payload() {
     let zero: Result<uint64, int32> = Result.Ok(0);
-    let zero_err: Result<uint64, int32> = Result.Err(0);
+    let zero_err: Result<uint64, int32> = Result.Error(0);
     let high: uint64 = (9223372036854775807 as uint64) + 1;
     let largest: uint64 = (-1) as uint64;
     let maximum: Result<uint64, int32> = Result.Ok(largest);
-    let min_error: Result<uint64, int32> = Result.Err(-2147483648);
-    let max_error: Result<uint64, int32> = Result.Err(2147483647);
+    let min_error: Result<uint64, int32> = Result.Error(-2147483648);
+    let max_error: Result<uint64, int32> = Result.Error(2147483647);
     Assert(zero != zero_err);
     Assert(zero != maximum);
     Assert(min_error != max_error);
@@ -56,11 +56,11 @@ fn wide_result_calls_match_and_compare_the_active_payload() {
     let recovered = match (save) {
         Result.Ok(raw) if (raw == high) => raw,
         Result.Ok(other) => other - 1,
-        Result.Err(_) => 0,
+        Result.Error(_) => 0,
     };
     let code = match (bridge.relay(min_error)) {
         Result.Ok(_) => 0,
-        Result.Err(err) => err,
+        Result.Error(err) => err,
     };
     AssertEq(recovered, high);
     AssertEq(code, -2147483648);
@@ -74,9 +74,9 @@ fn propagation_evaluates_once_repacks_and_cleans_on_each_edge() {
     let all: uint64 = (-1) as uint64;
     let wide_ok: Result<uint64, int32> = Result.Ok(all);
     let wide_low: Result<uint64, int32> = Result.Ok(4294967295);
-    let wide_err: Result<uint64, int32> = Result.Err(-2147483648);
+    let wide_err: Result<uint64, int32> = Result.Error(-2147483648);
     let narrow_ok: Result<uint32, int32> = Result.Ok(4294967295);
-    let narrow_err: Result<uint32, int32> = Result.Err(-2147483648);
+    let narrow_err: Result<uint32, int32> = Result.Error(-2147483648);
     Assert(widen(narrow_ok) == wide_low);
     Assert(widen(narrow_err) == wide_err);
     trace = 0;

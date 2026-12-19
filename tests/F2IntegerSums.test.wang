@@ -17,7 +17,7 @@ fn forward_flag(input: Result<bool, uint64>) -> Result<bool, uint64> {
 }
 
 fn narrow_signed(code: int64) -> Result<int64, int32> {
-    let packed: Result<int32, int32> = Result.Err(code as int32);
+    let packed: Result<int32, int32> = Result.Error(code as int32);
     return Result.Ok(Result.Try(packed));
 }
 
@@ -64,19 +64,19 @@ fn results_keep_both_full_width_arms_and_exact_error_propagation() {
     let min: int64 = -9223372036854775807 - 1;
     let max: uint64 = (-1) as uint64;
     let wide_ok: Result<int64, uint64> = Result.Ok(min);
-    let wide_err: Result<int64, uint64> = Result.Err(max);
+    let wide_err: Result<int64, uint64> = Result.Error(max);
     let zero_ok: Result<int64, uint64> = Result.Ok(0);
-    let zero_err: Result<int64, uint64> = Result.Err(0);
-    let packed_err_widened: Result<int64, int32> = Result.Err(-2147483648);
+    let zero_err: Result<int64, uint64> = Result.Error(0);
+    let packed_err_widened: Result<int64, int32> = Result.Error(-2147483648);
     let false_ok: Result<bool, uint64> = Result.Ok(false);
-    let flag_err: Result<bool, uint64> = Result.Err(max);
+    let flag_err: Result<bool, uint64> = Result.Error(max);
     Assert(zero_ok != zero_err);
     Assert(wide_ok != wide_err);
     Assert(forward_flag(false_ok) == false_ok);
     Assert(forward_flag(flag_err) == flag_err);
     let flag = match (forward_flag(false_ok)) {
         Result.Ok(payload) => payload,
-        Result.Err(_) => true,
+        Result.Error(_) => true,
     };
     Assert(!flag);
     Assert(narrow_signed(-2147483648) == packed_err_widened);
@@ -85,13 +85,13 @@ fn results_keep_both_full_width_arms_and_exact_error_propagation() {
 
     let actual_unsigned = match (wide_err) {
         Result.Ok(_) => 0,
-        Result.Err(payload) => payload,
+        Result.Error(payload) => payload,
     };
     AssertEq(actual_unsigned, max);
 
     let shared: Arc<int32> = Arc.New(9);
     let before = shared.StrongCount();
-    let signed_err: Result<uint64, int64> = Result.Err(min);
+    let signed_err: Result<uint64, int64> = Result.Error(min);
     let signed_ok: Result<uint64, int64> = Result.Ok(4294967295);
     trace = 0;
     Assert(keep_signed_err(shared, false, min) == signed_err);
@@ -99,8 +99,8 @@ fn results_keep_both_full_width_arms_and_exact_error_propagation() {
     AssertEq(shared.StrongCount(), before);
     let actual_signed = match (signed_err) {
         Result.Ok(_) => 0,
-        Result.Err(payload) if (payload < 0) => payload,
-        Result.Err(_) => 0,
+        Result.Error(payload) if (payload < 0) => payload,
+        Result.Error(_) => 0,
     };
     AssertEq(actual_signed, min);
     trace = 0;

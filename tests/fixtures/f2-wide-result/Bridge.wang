@@ -1,7 +1,7 @@
 pub fn relay(input: Result<uint64, int32>) -> Result<uint64, int32> {
     return match (input) {
         Result.Ok(raw) => Result.Ok(raw),
-        Result.Err(code) => Result.Err(code),
+        Result.Error(code) => Result.Error(code),
     };
 }
 
@@ -9,5 +9,5 @@ pub fn choose(ok: bool, raw: uint64, code: int32) -> Result<uint64, int32> {
     if (ok) {
         return Result.Ok(raw);
     }
-    return Result.Err(code);
+    return Result.Error(code);
 }

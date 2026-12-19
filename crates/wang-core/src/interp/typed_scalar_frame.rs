@@ -590,7 +590,7 @@ mod tests {
                     fn decode(v: Result<int64, int32>, want: int64, rejects: bool) -> int32 {{
                         return match (v) {{
                             Result.Ok(n) => same(n, want, rejects),
-                            Result.Err(code) => rejected(code, rejects),
+                            Result.Error(code) => rejected(code, rejects),
                         }};
                     }}
                     fn main() -> int32 {{
@@ -631,7 +631,7 @@ mod tests {
                         for i in start..end {{
                             let t: Task<int32> = Task.Launch(worker, i);
                             let r = Task.JoinResult(t);
-                            sum += match (r) {{ Result.Ok(n) => n, Result.Err(code) => code }};
+                            sum += match (r) {{ Result.Ok(n) => n, Result.Error(code) => code }};
                         }}
                         let v: Task<int32> = Task.Launch(increment, sum);
                         let done = await v;
@@ -649,7 +649,7 @@ mod tests {
                             if (seed > 10) {{
                                 let t: Task<int32> = Task.Launch(rejected, seed);
                                 let a = Task.JoinResult(t);
-                                seed = match (a) {{ Result.Ok(x) => x, Result.Err(reason) => reason }};
+                                seed = match (a) {{ Result.Ok(x) => x, Result.Error(reason) => reason }};
                             }} else {{ seed = seed + 2; }}
                         }} else {{ seed = 9; }}
                         let v: Task<int32> = Task.Launch(next, seed);
@@ -667,11 +667,11 @@ mod tests {
                         if (seed > 10) {{
                             let t: Task<int32> = Task.Launch(rejected, seed);
                             let a = Task.JoinResult(t);
-                            seed = match (a) {{ Result.Ok(x) => x, Result.Err(reason) => reason }};
+                            seed = match (a) {{ Result.Ok(x) => x, Result.Error(reason) => reason }};
                         }} else {{
                             let t: Task<int32> = Task.Launch(next, seed);
                             let a = Task.JoinResult(t);
-                            seed = match (a) {{ Result.Ok(x) => x, Result.Err(reason) => reason }};
+                            seed = match (a) {{ Result.Ok(x) => x, Result.Error(reason) => reason }};
                         }}
                         let v: Task<int32> = Task.Launch(next, seed);
                         let n = await v;
@@ -687,11 +687,11 @@ mod tests {
                         {{
                             let t: Task<int32> = Task.Launch(reject, 6);
                             let a = Task.JoinResult(t);
-                            seed = match (a) {{ Result.Ok(n) => n, Result.Err(code) => code }};
+                            seed = match (a) {{ Result.Ok(n) => n, Result.Error(code) => code }};
                             {{
                                 let u: Task<int32> = Task.Launch(next, seed);
                                 let b = Task.JoinResult(u);
-                                seed = match (b) {{ Result.Ok(n) => n, Result.Err(code) => code }};
+                                seed = match (b) {{ Result.Ok(n) => n, Result.Error(code) => code }};
                             }}
                         }}
                         let v: Task<int32> = Task.Launch(next, seed);
@@ -706,11 +706,11 @@ mod tests {
                     fn main() -> int32 {{
                         let ticket: Task<int32> = Task.Launch(first, 12);
                         let a: Result<int32, int32> = Task.JoinResult(ticket);
-                        var seed: int32 = match (a) {{ Result.Ok(value) => value, Result.Err(reason) => reason }};
+                        var seed: int32 = match (a) {{ Result.Ok(value) => value, Result.Error(reason) => reason }};
                         if (seed == 1) {{ seed = seed + 5; }} else {{ seed = 0; }}
                         let next: Task<int32> = Task.Launch(second, seed);
                         let b: Result<int32, int32> = Task.JoinResult(next);
-                        return match (b) {{ Result.Ok(value) => value, Result.Err(reason) => reason }};
+                        return match (b) {{ Result.Ok(value) => value, Result.Error(reason) => reason }};
                     }}
                 "#)
             } else if name.starts_with("join_result_") {
@@ -721,7 +721,7 @@ mod tests {
                         let result: Result<int32, int32> = Task.JoinResult(ticket);
                         return match (result) {{
                             Result.Ok(value) => value,
-                            Result.Err(reason) => reason,
+                            Result.Error(reason) => reason,
                         }};
                     }}
                 "#)
@@ -773,12 +773,12 @@ mod tests {
                     fn up(n: int32) -> int32 {{
                         let t: Task<int32> = Task.Launch(left, n);
                         let r = Task.JoinResult(t);
-                        return match (r) {{ Result.Ok(v) => v, Result.Err(e) => e }};
+                        return match (r) {{ Result.Ok(v) => v, Result.Error(e) => e }};
                     }}
                     fn down(n: int32) -> int32 {{
                         let t: Task<int32> = Task.Launch(right, n);
                         let r = Task.JoinResult(t);
-                        return match (r) {{ Result.Ok(v) => v, Result.Err(e) => e }};
+                        return match (r) {{ Result.Ok(v) => v, Result.Error(e) => e }};
                     }}
                     fn main() -> int32 {{
                         let first: Task<int32> = Task.Launch(inc, {start});
@@ -802,7 +802,7 @@ mod tests {
                     fn decorate(n: int32) -> int32 {{
                         let task: Task<int32> = Task.Launch(reject, n);
                         let observed = Task.JoinResult(task);
-                        return match (observed) {{ Result.Ok(v) => v, Result.Err(e) => n + e }};
+                        return match (observed) {{ Result.Ok(v) => v, Result.Error(e) => n + e }};
                     }}
                     fn main() -> int32 {{
                         let first: Task<int32> = Task.Launch(inc, 7);
@@ -827,11 +827,11 @@ mod tests {
                         for i in start..n {{
                             let t: Task<int32> = Task.Launch(worker, i);
                             let r = Task.JoinResult(t);
-                            sum += match (r) {{ Result.Ok(v) => v, Result.Err(e) => e }};
+                            sum += match (r) {{ Result.Ok(v) => v, Result.Error(e) => e }};
                         }}
                         let last: Task<int32> = Task.Launch(worker, sum);
                         let r = Task.JoinResult(last);
-                        return match (r) {{ Result.Ok(v) => v, Result.Err(e) => e }};
+                        return match (r) {{ Result.Ok(v) => v, Result.Error(e) => e }};
                     }}
                     fn main() -> int32 {{
                         let first = convert({first});
@@ -847,13 +847,13 @@ mod tests {
                     fn zeta(n: int32) -> int32 {{
                         let t: Task<int32> = Task.Launch(increment, n);
                         let r = Task.JoinResult(t);
-                        let seed = match (r) {{ Result.Ok(v) => v, Result.Err(e) => e }};
+                        let seed = match (r) {{ Result.Ok(v) => v, Result.Error(e) => e }};
                         return {nested};
                     }}
                     fn alpha(n: int32) -> int32 {{
                         let t: Task<int32> = Task.Launch(twice, n);
                         let r = Task.JoinResult(t);
-                        return match (r) {{ Result.Ok(v) => v, Result.Err(e) => e }};
+                        return match (r) {{ Result.Ok(v) => v, Result.Error(e) => e }};
                     }}
                     fn main() -> int32 {{
                         let first = zeta(6);
@@ -872,7 +872,7 @@ mod tests {
                     fn convert(n: int32) -> int32 {{
                         let t: Task<int32> = Task.Launch(worker, n);
                         let r = Task.JoinResult(t);
-                        return match (r) {{ Result.Ok(v) => v, Result.Err(e) => e }};
+                        return match (r) {{ Result.Ok(v) => v, Result.Error(e) => e }};
                     }}
                     fn main() -> int32 {{
                         let first = convert(7);
@@ -886,7 +886,7 @@ mod tests {
                     async fn worker(n: int32) -> int32 {{ {check} return n; }}
                     async fn next(n: int32) -> int32 {{ return n + 10; }}
                     fn decode(r: Result<int32, int32>) -> int32 {{
-                        return match (r) {{ Result.Ok(n) => n, Result.Err(e) => e }};
+                        return match (r) {{ Result.Ok(n) => n, Result.Error(e) => e }};
                     }}
                     fn convert(n: int32) -> int32 {{
                         var seed: int32 = n;

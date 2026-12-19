@@ -30,7 +30,7 @@ fn checked_value(value: Rc<int32>, accept: bool) -> Result<int32, int32> {
     if (accept) {
         return Result.Ok(value.Get());
     }
-    return Result.Err(value.Get());
+    return Result.Error(value.Get());
 }
 
 @Test
@@ -64,7 +64,7 @@ fn direct_observers() {
     let success = checked_value(right.Clone(), true);
     let failure = checked_value(right.Clone(), false);
     let expected_ok: Result<int32, int32> = Result.Ok(2);
-    let expected_err: Result<int32, int32> = Result.Err(2);
+    let expected_err: Result<int32, int32> = Result.Error(2);
     Assert(success == expected_ok);
     Assert(failure == expected_err);
     AssertEq(weak_left.StrongCount(), before_left);

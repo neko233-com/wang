@@ -2,14 +2,14 @@ fn reserve_local(available: bool, reserved: int64) -> Result<int64, int32> {
     if (available) {
         return Result.Ok(reserved);
     }
-    return Result.Err(-17);
+    return Result.Error(-17);
 }
 
 fn reserve_batch(available: bool, reserved: int64) -> Result<int64, int32> {
     if (available) {
         return Result.Ok(reserved);
     }
-    return Result.Err(-31);
+    return Result.Error(-31);
 }
 
 fn route_reservation(local: bool, available: bool) -> Result<int64, int32> {
@@ -33,7 +33,7 @@ fn route_reservation(local: bool, available: bool) -> Result<int64, int32> {
 fn outcome(value: Result<int64, int32>) -> int64 {
     return match (value) {
         Result.Ok(amount) => amount,
-        Result.Err(code) => code as int64,
+        Result.Error(code) => code as int64,
     };
 }
 

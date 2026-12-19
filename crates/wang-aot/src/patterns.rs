@@ -226,13 +226,13 @@ mod tests {
             pub fn relay(input: Result<uint64, int32>) -> Result<uint64, int32> {
                 return match (input) {
                     Result.Ok(raw) => Result.Ok(raw),
-                    Result.Err(code) => Result.Err(code),
+                    Result.Error(code) => Result.Error(code),
                 };
             }
             fn main() -> int32 {
                 let all: Result<uint64, int32> = Result.Ok((-1) as uint64);
-                let error: Result<uint64, int32> = Result.Err(-2147483648);
-                let packed: Result<uint32, int32> = Result.Err(-2147483648);
+                let error: Result<uint64, int32> = Result.Error(-2147483648);
+                let packed: Result<uint32, int32> = Result.Error(-2147483648);
                 if (widen(packed) != error || narrow(error) != packed) { return 2; }
                 if (relay(all) == all) { return 0; }
                 return 1;
@@ -301,7 +301,7 @@ mod tests {
             pub fn combine(left: Option<uint32>, right: Result<int8, uint32>) -> Result<bool, uint32> {
                 return match (right) {
                     Result.Ok(signed) => Result.Ok(signed < 0),
-                    Result.Err(unsigned) => Result.Err(unsigned),
+                    Result.Error(unsigned) => Result.Error(unsigned),
                 };
             }
             fn main() -> int32 {
@@ -309,7 +309,7 @@ mod tests {
                 return match (combine(wide, Result.Ok(-128))) {
                     Result.Ok(flag) if (flag) => 0,
                     Result.Ok(_) => 1,
-                    Result.Err(_) => 2,
+                    Result.Error(_) => 2,
                 };
             }
         "#);
@@ -332,13 +332,13 @@ mod tests {
             pub fn relay(value: Result<int32, int32>) -> Result<int32, int32> { return value; }
             fn choose(ok: bool) -> Result<int32, int32> {
                 if (ok) { return Result.Ok(-2147483648); }
-                return Result.Err(2147483647);
+                return Result.Error(2147483647);
             }
             fn main() -> int32 {
                 return match (relay(choose(true))) {
                     Result.Ok(payload) if (payload < 0) => 0,
                     Result.Ok(_) => 1,
-                    Result.Err(_) => 2,
+                    Result.Error(_) => 2,
                 };
             }
         "#);

@@ -1327,6 +1327,28 @@ impl Checker {
         );
     }
 
+    /// Built-in `Result.Err` was renamed to `Result.Error`. Reject the old
+    /// spelling explicitly unless a user declaration named `Result` shadows
+    /// the built-in namespace in this module.
+    fn reject_removed_result_err(&mut self, namespace: &str, member: &str, span: Span) -> bool {
+        if namespace != "Result" || member != "Err" {
+            return false;
+        }
+        let module = self.current_module;
+        if self.is_local(namespace)
+            || self.modules[module].aliases.contains_key(namespace)
+            || self.globals.contains_key(&format!("m{module}::{namespace}"))
+            || self.enums.contains_key(&format!("m{module}::Result"))
+            || self.structs.contains_key(&format!("m{module}::Result"))
+            || self.interfaces.contains_key(&format!("m{module}::Result"))
+        {
+            return false;
+        }
+        self.error_code(module, span, "E_RESULT_ERR_REMOVED",
+            "built-in `Result.Err` was renamed to `Result.Error`");
+        true
+    }
+
     fn resolve_enum_variant(&mut self, expr: &Expr, base: &Expr, member: &str) -> Option<Type> {
         let module = self.current_module;
         let (owner, name, _) = self.enum_qualifier(base)?;
@@ -3521,6 +3543,11 @@ impl Checker {
                 if let Some(ty) = self.resolve_enum_variant(e, base, name) {
                     return ty;
                 }
+                if let ExprKind::Ident(namespace) = &base.kind {
+                    if self.reject_removed_result_err(namespace, name, e.span) {
+                        return Type::Error;
+                    }
+                }
                 if let ExprKind::Ident(alias) = &base.kind {
                     if !self.is_local(alias) {
                         if let Some(&target) = self.modules[module].aliases.get(alias) {
@@ -4377,6 +4404,9 @@ impl Checker {
                     {
                         return self.check_sum_constructor(call, variant, args, expected);
                     }
+                }
+                if self.reject_removed_result_err(namespace, name, callee.span) {
+                    return Type::Error;
                 }
             }
         }

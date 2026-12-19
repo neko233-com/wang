@@ -126,19 +126,19 @@ fn unsupported_shapes_erasure_aliases_and_shadowed_payloads_are_rejected() {
         "E_OPTION_CONTEXT",
     );
     rejects("fn f(x: Option<uint32>, payload:uint32)->uint32 { return match(x) { Option.Some(payload) => payload, Option.None() => 0 }; }", "E_OPTION_PATTERN_SHADOW");
-    rejects("fn f(x:Result<int8,uint32>)->uint32 { return match(x) { Result.Err(v) if (v!=0) => v, Result.Ok(_) => 0 }; }", "E_MATCH_MISSING");
+    rejects("fn f(x:Result<int8,uint32>)->uint32 { return match(x) { Result.Error(v) if (v!=0) => v, Result.Ok(_) => 0 }; }", "E_MATCH_MISSING");
     for source in [
         "fn f() -> Option<uint32> { return Option.Some(-1); }",
         "fn f() -> Option<uint32> { return Option.Some(4294967296); }",
         "fn f() -> Option<int32> { return Option.Some(2147483648); }",
-        "fn f() -> Result<uint8,int8> { return Result.Err(-129); }",
+        "fn f() -> Result<uint8,int8> { return Result.Error(-129); }",
     ] {
         assert!(checked(source)
             .unwrap_err()
             .iter()
             .any(|error| error.message.contains("does not fit")));
     }
-    let bad = "fn f(x:int8) -> Result<int8,uint32> { return Result.Err(x); }";
+    let bad = "fn f(x:int8) -> Result<int8,uint32> { return Result.Error(x); }";
     assert!(checked(bad)
         .unwrap_err()
         .iter()

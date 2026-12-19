@@ -14,34 +14,34 @@ fn ok_score(value: float32) -> Result<float32, int32> {
 }
 
 fn err_score(code: int32) -> Result<float32, int32> {
-    return Result.Err(code);
+    return Result.Error(code);
 }
 
 fn score_bits(score: Result<float32, int32>) -> uint32 {
     return match (score) {
         Result.Ok(value) => Math.Float32ToBits(value),
-        Result.Err(_) => 4294967295 as uint32,
+        Result.Error(_) => 4294967295 as uint32,
     };
 }
 
 fn error_code(score: Result<float32, int32>) -> int32 {
     return match (score) {
         Result.Ok(_) => 0,
-        Result.Err(code) => code,
+        Result.Error(code) => code,
     };
 }
 
 fn compatibility_bits(score: Result<uint32, int32>) -> uint32 {
     return match (score) {
         Result.Ok(bits) => bits,
-        Result.Err(_) => 4294967295 as uint32,
+        Result.Error(_) => 4294967295 as uint32,
     };
 }
 
 fn compatibility_error(score: Result<uint32, int32>) -> int32 {
     return match (score) {
         Result.Ok(_) => 0,
-        Result.Err(code) => code,
+        Result.Error(code) => code,
     };
 }
 

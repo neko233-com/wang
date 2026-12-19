@@ -3,7 +3,7 @@ var parse_trace: int32 = 0;
 fn digit(code: uint8, zero: uint8) -> Result<int8, uint16> {
     let difference = (code as int32) - (zero as int32);
     if (difference < 0 || difference > 9) {
-        return Result.Err(65535);
+        return Result.Error(65535);
     }
     return Result.Ok(difference as int8);
 }
@@ -50,7 +50,7 @@ fn parsed(value: uint32) -> Result<uint32, uint16> {
 }
 
 fn bad_parse() -> Result<uint32, uint16> {
-    return Result.Err(65535);
+    return Result.Error(65535);
 }
 
 fn signed_value(value: int32) -> Result<int32, int8> {
@@ -58,7 +58,7 @@ fn signed_value(value: int32) -> Result<int32, int8> {
 }
 
 fn signed_error() -> Result<int32, int8> {
-    return Result.Err(-128);
+    return Result.Error(-128);
 }
 
 fn unwrap_narrow(input: Result<int8, uint16>) -> Result<int32, uint16> {
@@ -77,7 +77,7 @@ fn typed_result_try_reads_decimal_pairs_and_repacks_err() {
     Assert(unwrap_narrow(narrowed) == widened);
     Assert(bool_and_signed_payload(Result.Ok(false)) == signed_value(-2147483648));
     Assert(bool_and_signed_payload(Result.Ok(true)) == signed_value(1));
-    Assert(bool_and_signed_payload(Result.Err(-128)) == signed_error());
+    Assert(bool_and_signed_payload(Result.Error(-128)) == signed_error());
 }
 
 @Test

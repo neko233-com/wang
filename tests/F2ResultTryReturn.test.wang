@@ -2,10 +2,10 @@ var return_trace: int32 = 0;
 
 fn quotient(a: int8, b: int8) -> Result<int8, uint16> {
     if (b == 0) {
-        return Result.Err(65535);
+        return Result.Error(65535);
     }
     if (a == -128 && b == -1) {
-        return Result.Err(1);
+        return Result.Error(1);
     }
     return Result.Ok(a / b);
 }
@@ -40,10 +40,10 @@ fn guarded_return(shared: Arc<int32>, a: int8, b: int8) -> Result<int32, uint16>
 @Test
 fn return_composes_checked_arithmetic_and_keeps_ok_and_err_distinct() {
     let zero: Result<int32, uint16> = Result.Ok(0);
-    let err_zero: Result<int32, uint16> = Result.Err(0);
-    let raw_error_zero: Result<int8, uint16> = Result.Err(0);
+    let err_zero: Result<int32, uint16> = Result.Error(0);
+    let raw_error_zero: Result<int8, uint16> = Result.Error(0);
     let minimum: Result<int32, uint16> = Result.Ok(-128);
-    let overflow: Result<int32, uint16> = Result.Err(1);
+    let overflow: Result<int32, uint16> = Result.Error(1);
     Assert(forward_signed(quotient(0, 1)) == zero);
     Assert(forward_signed(raw_error_zero) == err_zero);
     Assert(zero != err_zero);
@@ -60,7 +60,7 @@ fn return_composes_checked_arithmetic_and_keeps_ok_and_err_distinct() {
 fn direct_result_return_evaluates_one_operand_and_cleans_nested_scopes() {
     let shared: Arc<int32> = Arc.New(9);
     let before = shared.StrongCount();
-    let bad: Result<int32, uint16> = Result.Err(65535);
+    let bad: Result<int32, uint16> = Result.Error(65535);
     let good: Result<int32, uint16> = Result.Ok(-4);
     return_trace = 0;
     Assert(guarded_return(shared, -8, 0) == bad);

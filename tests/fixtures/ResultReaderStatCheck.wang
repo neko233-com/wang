@@ -20,7 +20,7 @@ fn validate_stat(allowed: bool, player: Arc<int64>, bonus: int64) -> Result<int6
     if (allowed) {
         return Result.Ok(proposed);
     }
-    return Result.Err(-77);
+    return Result.Error(-77);
 }
 
 fn commit_stat(player: Arc<int64>, ready: bool) -> Result<int64, int32> {
@@ -32,7 +32,7 @@ fn commit_stat(player: Arc<int64>, ready: bool) -> Result<int64, int32> {
 fn outcome(result: Result<int64, int32>) -> int64 {
     return match (result) {
         Result.Ok(value) => value,
-        Result.Err(code) => code as int64,
+        Result.Error(code) => code as int64,
     };
 }
 

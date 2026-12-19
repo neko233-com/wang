@@ -318,7 +318,7 @@ fn main() -> int32 {
     return match (result) {
         Result.Ok(value) if (value == 9007199254740993) => 42,
         Result.Ok(_) => 17,
-        Result.Err(code) => code + 50,
+        Result.Error(code) => code + 50,
     };
 }
 "#;
@@ -392,7 +392,7 @@ fn main() -> int32 {
     let result: Result<int32, int32> = Task.JoinResult(ticket);
     return match (result) {
         Result.Ok(value) => value,
-        Result.Err(code) => code + 50,
+        Result.Error(code) => code + 50,
     };
 }
 "#;

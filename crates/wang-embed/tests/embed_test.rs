@@ -62,7 +62,7 @@ pub fn accepts(value: Option<bool>) -> bool {
     touched += 2;
     return match (value) { Option.Some(flag) => flag, Option.None() => true };
 }
-pub fn result() -> Result<int32, int32> { touched += 4; return Result.Err(0); }
+pub fn result() -> Result<int32, int32> { touched += 4; return Result.Error(0); }
 pub fn count() -> int32 { return touched; }
 pub fn internally() -> bool { return accepts(optional()); }
 "#, std::ptr::null_mut());

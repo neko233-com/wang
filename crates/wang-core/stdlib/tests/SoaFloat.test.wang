@@ -77,7 +77,7 @@ fn overlapping_dot_uses_pairwise_rows_without_changing_the_column() {
     let answer = soa_float.dot_bits(column, 0, column, 1, 5);
     let bits: uint32 = match (answer) {
         Result.Ok(word) => word,
-        Result.Err(code) => code as uint32,
+        Result.Error(code) => code as uint32,
     };
     // 1*2 + 2*3 + 3*4 + 4*5 + 5*6 = 70.
     AssertEq(bits, 0x428c_0000 as uint32);

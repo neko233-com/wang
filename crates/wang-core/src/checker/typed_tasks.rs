@@ -1089,7 +1089,7 @@ mod tests {
             fn main() -> int32 {
                 let t: Task<int32> = Task.Launch(worker, 7);
                 let r: Result<int32, int32> = Task.JoinResult(t);
-                return match (r) { Result.Ok(value) => value, Result.Err(code) => code };
+                return match (r) { Result.Ok(value) => value, Result.Error(code) => code };
             }
         "#;
         let stock = ExecutorProfile::FreshSourceTypedDeadline;
@@ -1121,11 +1121,11 @@ mod tests {
             fn main() -> int32 {
                 let first: Task<int32> = Task.Launch(reject, 12);
                 let a: Result<int32, int32> = Task.JoinResult(first);
-                var seed: int32 = match (a) { Result.Ok(value) => value, Result.Err(reason) => reason };
+                var seed: int32 = match (a) { Result.Ok(value) => value, Result.Error(reason) => reason };
                 if (seed == 1) { seed = seed + 5; } else { seed = 0; }
                 let next: Task<int32> = Task.Launch(use_value, seed);
                 let b: Result<int32, int32> = Task.JoinResult(next);
-                return match (b) { Result.Ok(value) => value, Result.Err(reason) => reason };
+                return match (b) { Result.Ok(value) => value, Result.Error(reason) => reason };
             }
         "#;
         let stock = ExecutorProfile::FreshSourceTypedDeadline;
@@ -1154,11 +1154,11 @@ mod tests {
                 {
                     let ticket: Task<int32> = Task.Launch(reject, 6);
                     let seen = Task.JoinResult(ticket);
-                    seed = match (seen) { Result.Ok(n) => n, Result.Err(code) => code };
+                    seed = match (seen) { Result.Ok(n) => n, Result.Error(code) => code };
                     {
                         let ticket2: Task<int32> = Task.Launch(next, seed);
                         let seen2 = Task.JoinResult(ticket2);
-                        seed = match (seen2) { Result.Ok(n) => n, Result.Err(code) => code };
+                        seed = match (seen2) { Result.Ok(n) => n, Result.Error(code) => code };
                     }
                 }
                 let ticket3: Task<int32> = Task.Launch(next, seed);
@@ -1191,11 +1191,11 @@ mod tests {
                 if (seed > 10) {
                     let t: Task<int32> = Task.Launch(rejected, seed);
                     let a = Task.JoinResult(t);
-                    seed = match (a) { Result.Ok(x) => x, Result.Err(reason) => reason };
+                    seed = match (a) { Result.Ok(x) => x, Result.Error(reason) => reason };
                 } else {
                     let t: Task<int32> = Task.Launch(next, seed);
                     let a = Task.JoinResult(t);
-                    seed = match (a) { Result.Ok(x) => x, Result.Err(reason) => reason };
+                    seed = match (a) { Result.Ok(x) => x, Result.Error(reason) => reason };
                 }
                 let v: Task<int32> = Task.Launch(next, seed);
                 let n = await v;
@@ -1250,7 +1250,7 @@ mod tests {
                 for index in start..end {
                     let t: Task<int32> = Task.Launch(worker, index);
                     let a = Task.JoinResult(t);
-                    sum += match (a) { Result.Ok(n) => n, Result.Err(code) => code };
+                    sum += match (a) { Result.Ok(n) => n, Result.Error(code) => code };
                 }
                 let next: Task<int32> = Task.Launch(worker, sum);
                 let n = await next;
@@ -1320,7 +1320,7 @@ mod tests {
                 let ticket: Task<int64> = Task.Launch(worker, expected);
                 let result: Result<int64, int32> = Task.JoinResult(ticket);
                 return match (result) { Result.Ok(n) if (n == expected) => 1,
-                    Result.Ok(n) => 2, Result.Err(code) => code };
+                    Result.Ok(n) => 2, Result.Error(code) => code };
             }
         "#;
         let stock = ExecutorProfile::FreshSourceTypedDeadline;
@@ -1637,7 +1637,7 @@ mod tests {
             async fn worker(n: int32) -> int32 { Assert(false); return n; }
             async fn next(n: int32) -> int32 { return n + 10; }
             fn decode(r: Result<int32, int32>) -> int32 {
-                return match (r) { Result.Ok(n) => n, Result.Err(e) => e };
+                return match (r) { Result.Ok(n) => n, Result.Error(e) => e };
             }
             fn helper(n: int32) -> int32 {
                 var seed: int32 = n;
@@ -1684,7 +1684,7 @@ mod tests {
             fn helper(n: int32) -> int32 {
                 let ticket: Task<int32> = Task.Launch(worker, n);
                 let seen = Task.JoinResult(ticket);
-                return match (seen) { Result.Ok(v) => v, Result.Err(e) => e };
+                return match (seen) { Result.Ok(v) => v, Result.Error(e) => e };
             }
             fn main() -> int32 {
                 let first = helper(7);
@@ -1710,7 +1710,7 @@ mod tests {
             src.replace("helper(first)", "helper(first + 1)"),
             src.replace("let second = helper(first);", "let alias = helper; let second = alias(first);"),
             src.replace("let seen = Task.JoinResult(ticket);", "let only = await ticket; return only;")
-                .replace("return match (seen) { Result.Ok(v) => v, Result.Err(e) => e };", ""),
+                .replace("return match (seen) { Result.Ok(v) => v, Result.Error(e) => e };", ""),
         ] { assert!(checked(invalid.clone(), profile).is_err(), "unexpectedly accepted: {invalid}"); }
         for profile in [ExecutorProfile::FreshSourceTyped, ExecutorProfile::ColdTypedRoot,
             ExecutorProfile::FreestandingWin64Typed, ExecutorProfile::Ordinary]
@@ -1726,12 +1726,12 @@ mod tests {
             fn zeta(n: int32) -> int32 {
                 let t: Task<int32> = Task.Launch(increment, n);
                 let r = Task.JoinResult(t);
-                return match (r) { Result.Ok(v) => v, Result.Err(e) => e };
+                return match (r) { Result.Ok(v) => v, Result.Error(e) => e };
             }
             fn alpha(n: int32) -> int32 {
                 let t: Task<int32> = Task.Launch(twice, n);
                 let r = Task.JoinResult(t);
-                return match (r) { Result.Ok(v) => v, Result.Err(e) => e };
+                return match (r) { Result.Ok(v) => v, Result.Error(e) => e };
             }
             fn main() -> int32 {
                 let first = zeta(6);
@@ -1780,12 +1780,12 @@ mod tests {
                 for i in start..n {
                     let t: Task<int32> = Task.Launch(worker, i);
                     let r = Task.JoinResult(t);
-                    let value = match (r) { Result.Ok(v) => v, Result.Err(e) => e };
+                    let value = match (r) { Result.Ok(v) => v, Result.Error(e) => e };
                     sum += value;
                 }
                 let final: Task<int32> = Task.Launch(worker, sum);
                 let r = Task.JoinResult(final);
-                return match (r) { Result.Ok(v) => v, Result.Err(e) => e };
+                return match (r) { Result.Ok(v) => v, Result.Error(e) => e };
             }
             fn main() -> int32 {
                 let first = helper(2);
@@ -1823,7 +1823,7 @@ mod tests {
             fn decorate(n: int32) -> int32 {
                 let task: Task<int32> = Task.Launch(reject, n);
                 let observed = Task.JoinResult(task);
-                return match (observed) { Result.Ok(v) => v, Result.Err(e) => n + e };
+                return match (observed) { Result.Ok(v) => v, Result.Error(e) => n + e };
             }
             fn main() -> int32 {
                 let first: Task<int32> = Task.Launch(inc, 7);
@@ -1864,7 +1864,7 @@ mod tests {
             fn step(n: int32) -> int32 {
                 let t: Task<int32> = Task.Launch(inc, n);
                 let r = Task.JoinResult(t);
-                return match (r) { Result.Ok(v) => v, Result.Err(e) => e };
+                return match (r) { Result.Ok(v) => v, Result.Error(e) => e };
             }
             fn main() -> int32 {
                 let t: Task<int32> = Task.Launch(inc, 7);

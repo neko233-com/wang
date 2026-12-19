@@ -62,7 +62,7 @@ fn checked_propagation_retains_distinct_source_and_return_layouts() {
 #[test]
 fn propagation_is_not_an_arbitrary_expression_or_conversion() {
     for source in [
-        "fn f(x: Result<int8,uint16>) -> Result<int8,uint16> { return Result.Err(Result.Try(x)); }",
+        "fn f(x: Result<int8,uint16>) -> Result<int8,uint16> { return Result.Error(Result.Try(x)); }",
         "fn f(x: Result<int8,uint16>) -> Result<int8,uint16> { return Result.Ok(Result.Try(x) + 1); }",
         "fn f(x: Result<int8,uint16>) { let y = Result.Try(x); }",
         "async fn f() { let y = Result.Try(x); }",

@@ -2,14 +2,14 @@ fn prepare(permit: bool, captured: int64) -> Result<int64, int32> {
     if (permit) {
         return Result.Ok(captured);
     }
-    return Result.Err(-17);
+    return Result.Error(-17);
 }
 
 fn apply(permit: bool, amount: int64) -> Result<int64, int32> {
     if (permit) {
         return Result.Ok(amount);
     }
-    return Result.Err(-31);
+    return Result.Error(-31);
 }
 
 // Recovery before the replacement and after the inner allocation is different.
@@ -29,7 +29,7 @@ fn update_stock(allow_prepare: bool, allow_apply: bool) -> Result<int64, int32> 
 fn outcome(value: Result<int64, int32>) -> int64 {
     return match (value) {
         Result.Ok(amount) => amount,
-        Result.Err(code) => code as int64,
+        Result.Error(code) => code as int64,
     };
 }
 

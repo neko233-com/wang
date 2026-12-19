@@ -366,7 +366,7 @@ async fn echo(n: int32) -> int32 { return n; }
 fn main() -> int32 {
     let ticket: Task<int32> = Task.Launch(echo, 7);
     let result = Task.JoinResult(ticket);
-    return match (result) { Result.Ok(value) => value, Result.Err(code) => code + 50 };
+    return match (result) { Result.Ok(value) => value, Result.Error(code) => code + 50 };
 }
 "#.into();
         let checked = encode(&h).unwrap();
@@ -378,8 +378,8 @@ fn main() -> int32 {
         for invalid in [
             source.replace("let result = Task.JoinResult(ticket);",
                 "let alias = ticket; let result = Task.JoinResult(alias);"),
-            source.replace("Result.Err(code) => code + 50", "Result.Err(code) => 51"),
-            source.replace("Result.Err(code) => code + 50", "Result.Err(code) => code + 25 + 25"),
+            source.replace("Result.Error(code) => code + 50", "Result.Error(code) => 51"),
+            source.replace("Result.Error(code) => code + 50", "Result.Error(code) => code + 25 + 25"),
         ] {
             h.files[0].source = invalid;
             assert!(verify(&encode(&h).unwrap(), &host, true).is_err());

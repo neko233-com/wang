@@ -279,7 +279,7 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 | 9 | `WANG_ERR_STALE_HANDLE` | 给存活引擎传了已释放的值句柄、另一个引擎的值句柄或旧引擎遗留的值句柄 |
 | 10 | `WANG_ERR_ABI_MISMATCH` | 新初始化入口拒绝所请求的嵌入 ABI 版本或结构体大小 |
 
-`wang_embed_eval` 与 `wang_embed_load_bytecode` 冷装载时，源码检查、归档校验或 VM 预检失败返回 3。已经开始求值的全局初始化式若失败（例如注册的配置回调返回非零），入口与诊断回调均报告 4；不改写 `eval` 的输出槽，旧程序、全局状态和已持有的值句柄仍可用。宿主回调已发生的外部效果不会撤销。应用在 Wang 内处理 `Result.Err` 并正常返回可跨界标量，不产生运行期诊断。这不改变热更、资源签名拒绝或 `main` 执行失败的处理。
+`wang_embed_eval` 与 `wang_embed_load_bytecode` 冷装载时，源码检查、归档校验或 VM 预检失败返回 3。已经开始求值的全局初始化式若失败（例如注册的配置回调返回非零），入口与诊断回调均报告 4；不改写 `eval` 的输出槽，旧程序、全局状态和已持有的值句柄仍可用。宿主回调已发生的外部效果不会撤销。应用在 Wang 内处理 `Result.Error` 并正常返回可跨界标量，不产生运行期诊断。这不改变热更、资源签名拒绝或 `main` 执行失败的处理。
 
 ### 6.4 `WangConfig` 字段
 

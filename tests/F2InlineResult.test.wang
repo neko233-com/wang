@@ -8,10 +8,10 @@ fn mark(value: int32) -> int32 {
 
 fn try_divide(numerator: int32, denominator: int32) -> Result<int32, int32> {
     if (denominator == 0) {
-        return Result.Err(mark(0));
+        return Result.Error(mark(0));
     }
     if (numerator == -2147483648 && denominator == -1) {
-        return Result.Err(mark(-2147483648));
+        return Result.Error(mark(-2147483648));
     }
     return Result.Ok(mark(numerator / denominator));
 }
@@ -23,8 +23,8 @@ fn pass(input: Result<int32, int32>) -> Result<int32, int32> {
 fn payload(input: Result<int32, int32>) -> int32 {
     return match (input) {
         Result.Ok(value) => value,
-        Result.Err(error) if (error == 0) => 11,
-        Result.Err(error) => error,
+        Result.Error(error) if (error == 0) => 11,
+        Result.Error(error) => error,
     };
 }
 
@@ -42,29 +42,29 @@ fn signed_result_is_not_a_sentinel_or_panic() {
     let high = try_divide(2147483647, 1);
     Assert(zero != error);
     Assert(zero == Result.Ok(0));
-    Assert(error == Result.Err(0));
-    Assert(low == Result.Err(-2147483648));
+    Assert(error == Result.Error(0));
+    Assert(low == Result.Error(-2147483648));
     Assert(high == Result.Ok(2147483647));
     AssertEq(payload(pass(zero)), 0);
     AssertEq(payload(pass(error)), 11);
     AssertEq(payload(pass(low)), -2147483648);
     AssertEq(payload(pass(high)), 2147483647);
     AssertEq(payload(Result.Ok(-2147483648)), -2147483648);
-    AssertEq(payload(Result.Err(2147483647)), 2147483647);
+    AssertEq(payload(Result.Error(2147483647)), 2147483647);
     AssertEq(evaluations, 4);
 }
 
 @Test
 fn result_and_option_share_lazy_match_without_sharing_types() {
     guards = 0;
-    var result: Result<int32, int32> = Result.Err(0);
+    var result: Result<int32, int32> = Result.Error(0);
     let copied = result;
     result = Result.Ok(-15);
     let selected: int32 = match (result) {
         Result.Ok(number) if (count_guard(number)) => 21,
         Result.Ok(other) => other,
-        Result.Err(unused) if (count_guard(unused)) => 22,
-        Result.Err(_) => 23,
+        Result.Error(unused) if (count_guard(unused)) => 22,
+        Result.Error(_) => 23,
     };
     AssertEq(selected, -15);
     AssertEq(guards, 1);

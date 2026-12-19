@@ -367,7 +367,7 @@ impl InlineVariant {
             ("Option", "None") => Some(Self::None),
             ("Option", "Some") => Some(Self::Some),
             ("Result", "Ok") => Some(Self::Ok),
-            ("Result", "Err") => Some(Self::Err),
+            ("Result", "Error") => Some(Self::Err),
             _ => None,
         }
     }
@@ -384,7 +384,7 @@ impl InlineVariant {
             Self::None => "Option.None()",
             Self::Some => "Option.Some(_)",
             Self::Ok => "Result.Ok(_)",
-            Self::Err => "Result.Err(_)",
+            Self::Err => "Result.Error(_)",
         }
     }
 }

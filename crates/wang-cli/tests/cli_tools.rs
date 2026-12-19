@@ -228,13 +228,13 @@ fn specialized_scalar_sums_match_in_source_archive_and_native_artifacts() {
     let dir = &project.0;
     std::fs::write(dir.join("numeric_sums.wang"), r#"
 pub fn tagged(error: bool) -> Result<int8, uint32> {
-    if (error) { return Result.Err(4294967295); }
+    if (error) { return Result.Error(4294967295); }
     return Result.Ok(-128);
 }
 pub fn view(tag: Result<int8, uint32>) -> int64 {
     return match (tag) {
         Result.Ok(signed) => signed as int64,
-        Result.Err(unsigned) => unsigned as int64,
+        Result.Error(unsigned) => unsigned as int64,
     };
 }
 "#).unwrap();
@@ -273,13 +273,13 @@ fn signed_inline_result_crosses_wang_modules_in_vm_archive_and_native() {
     std::fs::write(dir.join("result_api.wang"), r#"
 pub fn choose(ok: bool, value: int32) -> Result<int32, int32> {
     if (ok) { return Result.Ok(value); }
-    return Result.Err(value);
+    return Result.Error(value);
 }
 pub fn read(value: Result<int32, int32>) -> int32 {
     return match (value) {
         Result.Ok(payload) => payload,
-        Result.Err(error) if (error == 0) => 1,
-        Result.Err(error) => error,
+        Result.Error(error) if (error == 0) => 1,
+        Result.Error(error) => error,
     };
 }
 "#).unwrap();

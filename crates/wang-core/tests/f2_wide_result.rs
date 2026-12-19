@@ -72,7 +72,7 @@ fn wide_result_rejects_unsupported_payloads_and_escape_contexts() {
             "E_MATCH_MISSING",
         ),
         (
-            "fn f(x:Result<uint64,int32>, e:int32)->int32 { return match (x) { Result.Ok(_) => 0, Result.Err(e) => e }; }",
+            "fn f(x:Result<uint64,int32>, e:int32)->int32 { return match (x) { Result.Ok(_) => 0, Result.Error(e) => e }; }",
             "E_RESULT_PATTERN_SHADOW",
         ),
     ] {
@@ -174,7 +174,7 @@ fn binary32_result_does_not_admit_other_payloads_or_ownership_authority() {
             "E_RESULT_PROPAGATION_ERROR_TYPE",
         ),
         (
-            "fn inspect(p:Arc<int64>)->Result<float32,int32> { return Result.Err(3); } fn f(p:Arc<int64>)->Result<float32,int32> { let value = Result.Try(inspect(p.Clone())); return Result.Ok(value); }",
+            "fn inspect(p:Arc<int64>)->Result<float32,int32> { return Result.Error(3); } fn f(p:Arc<int64>)->Result<float32,int32> { let value = Result.Try(inspect(p.Clone())); return Result.Ok(value); }",
             "E_RESULT_TEMP_BORROW",
         ),
     ] {

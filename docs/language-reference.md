@@ -855,7 +855,7 @@ fn action(state: Status, attempts: int) -> string {
 - 整数和字符串可按字面量匹配，必须兜底。动态表达式请放到守卫中；函数调用、插值字符串和变量不能作为常量模式。
 - 数组、`List<T>`、`ReadOnlyList<T>` 支持 `[]`、`[1, _, 3]`、`[1, .., 3]` 和嵌套模式。先判长度再读取元素；`_` 匹配一个元素，`..` 匹配任意多个元素（包括零个），每层最多一个，不复制中间切片。可用 `_` 或 `[..]` 兜底，也能用 `[]` 加 `[_, ..]` 覆盖全部长度。复杂组合若无法静态证明覆盖，请显式兜底。
 - 元素类型确切为 `bool` 的数组、`List<bool>` 或 `ReadOnlyList<bool>`，可以用无守卫的 `[]`、`[true, ..]`、`[false, ..]` 覆盖全部取值：空模式覆盖长度 0，两个首元素模式一起覆盖所有非空序列。守卫不计入覆盖；这条规则不推导嵌套模式、尾元素或其它位置的组合。
-- 可选值的 `Option.Some(name)` 与结果的 `Result.Ok(name)`、`Result.Err(name)` 模式绑定当前分支的只读标量，其类型取对应臂的载荷；私有载荷枚举的具名载荷绑定另见 §4.7；其余模式不支持绑定新变量。Windows VM 与 Cranelift 已用[共用匹配计划](checked-match-execution.md)对照；其他执行路径和移动宿主仍待单独验收。不引入额外内置包。native 保留所有候选分支可达的函数，不在编译时执行守卫。
+- 可选值的 `Option.Some(name)` 与结果的 `Result.Ok(name)`、`Result.Error(name)` 模式绑定当前分支的只读标量，其类型取对应臂的载荷；私有载荷枚举的具名载荷绑定另见 §4.7；其余模式不支持绑定新变量。Windows VM 与 Cranelift 已用[共用匹配计划](checked-match-execution.md)对照；其他执行路径和移动宿主仍待单独验收。不引入额外内置包。native 保留所有候选分支可达的函数，不在编译时执行守卫。
 
 普通同步标量函数中，以无守卫 `_` 结尾的整型或布尔 `match`，在所有结果类型都与受检标量执行兼容时可运行于[私有寄存器程序](scalar-register-vm.md)。其他匹配仍使用原执行路径，语言求值规则不变。
 
@@ -894,27 +894,27 @@ fn label(value: Option<bool>) -> string {
 
 ```wang
 fn checked(value: int32) -> Result<int32, int32> {
-    if (value < 0) { return Result.Err(value); }
+    if (value < 0) { return Result.Error(value); }
     return Result.Ok(value);
 }
 
 fn read(value: Result<int32, int32>) -> int32 {
     return match (value) {
         Result.Ok(number) => number,
-        Result.Err(code) => code,
+        Result.Error(code) => code,
     };
 }
 ```
 
-`Result.Ok(0)` 与 `Result.Err(0)` 不相等。Ok 和 Err 可分别指定受支持的标量（例如 `Result<int8, uint32>`）；匹配按当前变体的类型恢复载荷，不丢失对应范围。必须区分两个无守卫变体，或显式使用通配。没有类型上下文时构造器仍默认 `Result<int32, int32>`。与 Optional 一样，命中分支后才绑定载荷，该名字不可遮盖已有局部或参数。
+`Result.Ok(0)` 与 `Result.Error(0)` 不相等。内建错误臂的构造器与模式名是 `Result.Error`；旧名 `Result.Err` 已移除，检查期报 `E_RESULT_ERR_REMOVED`，不影响用户自定义同名枚举的 `Error` / `Err` 变体，也不改变内部标签位、布局或 C ABI。Ok 和 Error 可分别指定受支持的标量（例如 `Result<int8, uint32>`）；匹配按当前变体的类型恢复载荷，不丢失对应范围。必须区分两个无守卫变体，或显式使用通配。没有类型上下文时构造器仍默认 `Result<int32, int32>`。与 Optional 一样，命中分支后才绑定载荷，该名字不可遮盖已有局部或参数。
 
 32 位及以下的 Option 和 Result 采用同一规则：低位为当前臂的原始载荷，未占用的位清零，判别位紧邻最宽载荷之上。既有 `Result<int32, int32>` 仍用第 32 位区分成功与失败，Cranelift 仍用一个内部 I64 槽。
 
-Ok 和 Err 可独立选用 `bool` 或有符号/无符号 8、16、32、64 位整数。任一臂是 64 位时，VM 内联存放载荷和独立判别状态；Windows x64 原生复用宽 Option 的内部 128 位载体，不保留任何特殊值、不分配 Result 堆对象。两臂都可以是 64 位，如 `Result<int64, uint64>`。所有 Result 都不改变 C/宿主 ABI，不接受全局、字段、集合、擦除、异步、任务与外部签名；宽载体也不可用于未特化的泛型函数体。此切片不是通用 `Result<T,E>`，也不改变现有标准库的错误信封。
+Ok 和 Error 可独立选用 `bool` 或有符号/无符号 8、16、32、64 位整数。任一臂是 64 位时，VM 内联存放载荷和独立判别状态；Windows x64 原生复用宽 Option 的内部 128 位载体，不保留任何特殊值、不分配 Result 堆对象。两臂都可以是 64 位，如 `Result<int64, uint64>`。所有 Result 都不改变 C/宿主 ABI，不接受全局、字段、集合、擦除、异步、任务与外部签名；宽载体也不可用于未特化的泛型函数体。此切片不是通用 `Result<T,E>`，也不改变现有标准库的错误信封。
 
 另支持一个明确的数值布局 `Result<float32, int32>`：`Ok` 手中是原宽度的 binary32 数值，`Err` 仍是有符号 32 位错误码。先比较变体，再比较该变体的值：`Ok(+0)` 和 `Ok(-0)` 相等但保留各自的位型，`Ok(NaN)` 与自身不相等，`Ok(0)` 与 `Err(0)` 不相等。此布局复用 32 位载荷加标签的内部载体；其他浮点 `Result` 组合及原有的存储、擦除、任务、ABI、拥有者临时借用限制不变。
 
-`let value = Result.Try(input);`（也可用局部 `var`）在返回内联 Result 的非泛型同步函数中显式传播错误，并且只求值 `input` 一次。用于局部变量时必须是整个初始化式，`Ok` 绑定原有载荷类型；声明类型时必须完全相同。`Err` 保留原来的错误载荷，以当前函数的返回布局重新编码，然后像普通 `return` 一样清理作用域并返回。输入和返回的错误类型必须相同，成功类型可不同；窄错误可跨打包和宽布局传播，例如 `Result<int32, int32>` → `Result<int64, int32>`；64 位错误保持原符号和完整位宽。
+`let value = Result.Try(input);`（也可用局部 `var`）在返回内联 Result 的非泛型同步函数中显式传播错误，并且只求值 `input` 一次。用于局部变量时必须是整个初始化式，`Ok` 绑定原有载荷类型；声明类型时必须完全相同。`Error` 臂保留原来的错误载荷，以当前函数的返回布局重新编码，然后像普通 `return` 一样清理作用域并返回。输入和返回的错误类型必须相同，成功类型可不同；窄错误可跨打包和宽布局传播，例如 `Result<int32, int32>` → `Result<int64, int32>`；64 位错误保持原符号和完整位宽。
 
 ```wang
 fn double_digit(input: Result<int8, uint16>) -> Result<uint32, uint16> {
@@ -923,9 +923,9 @@ fn double_digit(input: Result<int8, uint16>) -> Result<uint32, uint16> {
 }
 ```
 
-也可以直接写 `return Result.Ok(Result.Try(input));`。两条分支都退出当前函数并清理局部变量；`Ok` 按返回类型编码，可以保持原类型，或用通常的同符号整数无损拓宽，例如 `int8` 到 `int32`。`Err` 仍必须是完全相同的类型。不支持后缀 `?`、普通调用实参中的传播、其他表达式嵌套、隐式错误类型转换、异步函数或已检查的任务清理/挂起路径。导入同名模块时，其 `Result.Try` 仍是普通限定调用。
+也可以直接写 `return Result.Ok(Result.Try(input));`。两条分支都退出当前函数并清理局部变量；`Ok` 按返回类型编码，可以保持原类型，或用通常的同符号整数无损拓宽，例如 `int8` 到 `int32`。错误臂仍必须是完全相同的类型。不支持后缀 `?`、普通调用实参中的传播、其他表达式嵌套、隐式错误类型转换、异步函数或已检查的任务清理/挂起路径。导入同名模块时，其 `Result.Try` 仍是普通限定调用。
 
-如果 `Result.Try` 的输入直接调用普通 Wang 函数，且能证明被调用方只读取整数 `rc` / `arc` 的标量值，内联 `Rc.New`、`Arc.New` 或局部句柄的 `Clone()` 临时值会在该调用结束时释放，再走 Ok 或 Err 分支。无法证明临时借用时会报 `E_RESULT_TEMP_BORROW`；如果被调用方只借用句柄，可先把它绑定到局部变量，按原有作用域管理。此规则不扩大普通调用、外部调用或逃逸句柄的所有权保证。
+如果 `Result.Try` 的输入直接调用普通 Wang 函数，且能证明被调用方只读取整数 `rc` / `arc` 的标量值，内联 `Rc.New`、`Arc.New` 或局部句柄的 `Clone()` 临时值会在该调用结束时释放，再走 Ok 或 Error 分支。无法证明临时借用时会报 `E_RESULT_TEMP_BORROW`；如果被调用方只借用句柄，可先把它绑定到局部变量，按原有作用域管理。此规则不扩大普通调用、外部调用或逃逸句柄的所有权保证。
 
 ## 8. 运算符优先级
 

@@ -5,7 +5,7 @@ import soa_float;
 fn report(answer: Result<uint32, int32>) {
     let line: int64 = match (answer) {
         Result.Ok(word) => word as int64,
-        Result.Err(code) => (0 as int64) - (code as int64),
+        Result.Error(code) => (0 as int64) - (code as int64),
     };
     Io.Println(line);
 }

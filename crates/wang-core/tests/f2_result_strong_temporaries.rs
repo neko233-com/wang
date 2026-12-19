@@ -43,7 +43,7 @@ fn unproved_inline_references_are_rejected_at_the_owning_expression() {
             "owner.Clone()",
         ),
         (
-            "var saved: Arc<int32> = Arc.New(0); fn observe(x:Arc<int32>)->Result<int32,int32> { saved = x; return Result.Err(0); }",
+            "var saved: Arc<int32> = Arc.New(0); fn observe(x:Arc<int32>)->Result<int32,int32> { saved = x; return Result.Error(0); }",
             "owner.Clone()",
         ),
         (
@@ -101,7 +101,7 @@ fn implicit_result_extension_cleans_up_only_ordered_fresh_operand_slots() {
 #[test]
 fn implicit_result_extension_denies_unproved_lifetime_and_unrelated_method() {
     for prefix in [
-        "var saved: Arc<int32> = Arc.New(0); fn read_result(first: Arc<int32>) -> Result<int32,int32> { saved = first; return Result.Err(1); }",
+        "var saved: Arc<int32> = Arc.New(0); fn read_result(first: Arc<int32>) -> Result<int32,int32> { saved = first; return Result.Error(1); }",
         "fn read_nested(first: Arc<int32>) -> int32 { return first.Get(); } fn read_result(first: Arc<int32>) -> Result<int32,int32> { return Result.Ok(read_nested(first)); }",
         "fn read_result(first: any) -> Result<int32,int32> { return Result.Ok(0); }",
     ] {

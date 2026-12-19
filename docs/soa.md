@@ -173,7 +173,7 @@ fn main() {
 let score = soa_float.dot_bits(features, 8, weights, 0, 5);
 let line: int64 = match (score) {
     Result.Ok(bits) => bits as int64,
-    Result.Err(code) => (0 as int64) - (code as int64),
+    Result.Error(code) => (0 as int64) - (code as int64),
 };
 Io.Println(line);
 ```
