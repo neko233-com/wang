@@ -431,7 +431,7 @@ pub struct FloatLiteral {
 }
 
 impl FloatLiteral {
-    pub(crate) const fn new(binary64: f64, binary32: f32) -> Self {
+    pub const fn new(binary64: f64, binary32: f32) -> Self {
         Self { binary64, binary32 }
     }
 

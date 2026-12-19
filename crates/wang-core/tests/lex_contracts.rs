@@ -114,7 +114,7 @@ cases! {
     keyword_case => ("Class", Ident("Class".into())),
     large_int => ("9223372036854775807", Int(i64::MAX)),
     zero => ("0", Int(0)),
-    fraction => ("10.25", Float(10.25)),
+    fraction => ("10.25", Float(wang_core::ast::FloatLiteral::new(10.25, 10.25))),
     bytes_unicode => ("b\"猫🦀\"",BytesLit("猫🦀".into())),
     bytes_escape => ("b\"\\n\\t\"",BytesLit("\n\t".into())),
 }

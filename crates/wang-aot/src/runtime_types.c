@@ -2244,36 +2244,144 @@ int64_t wang_yaml_parse(int64_t str_handle) {
 static const char *t_sdata(TWangStr *s) { return s == 0 ? 0 : s->data; }
 static int64_t t_slen(TWangStr *s) { return s == 0 ? 0 : (int64_t)s->len; }
 
-#if defined(__SSE2__)
+#if defined(_M_X64) || defined(__SSE2__)
 #include <emmintrin.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
+#define T_HAVE_SSE2 1
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && (defined(__x86_64__) || defined(_M_X64))
+#include <immintrin.h>
+#define T_HAVE_AVX2 1
+#endif
 #elif defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
+#define T_HAVE_NEON 1
+#endif
+
+static int t_ctz32(unsigned v) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    unsigned long index = 0;
+    _BitScanForward(&index, v);
+    return (int)index;
+#else
+    return __builtin_ctz(v);
+#endif
+}
+
+static int t_popcount32(unsigned v) {
+    v = v - ((v >> 1) & 0x55555555u);
+    v = (v & 0x33333333u) + ((v >> 2) & 0x33333333u);
+    return (int)((((v + (v >> 4)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24);
+}
+
+static int t_cp_len(unsigned char c);
+
+#if defined(T_HAVE_AVX2)
+__attribute__((target("avx2")))
+static int64_t t_find_byte_avx2(const char *hay, int64_t from, int64_t limit,
+                                char c) {
+    int64_t i = from;
+    __m256i target = _mm256_set1_epi8(c);
+    while (i + 32 <= limit) {
+        __m256i chunk = _mm256_loadu_si256((const __m256i *)(const void *)(hay + i));
+        unsigned mask = (unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, target));
+        if (mask != 0) {
+            return i + (int64_t)t_ctz32(mask);
+        }
+        i += 32;
+    }
+    if (i + 16 <= limit) {
+        __m128i target128 = _mm_set1_epi8(c);
+        __m128i chunk = _mm_loadu_si128((const __m128i *)(const void *)(hay + i));
+        unsigned mask = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(chunk, target128));
+        if (mask != 0) {
+            return i + (int64_t)t_ctz32(mask);
+        }
+        i += 16;
+    }
+    while (i < limit) {
+        if (hay[i] == c) {
+            return i;
+        }
+        ++i;
+    }
+    return -1;
+}
+
+__attribute__((target("avx2")))
+static int64_t t_cp_count_avx2(const char *d, int64_t n) {
+    int64_t c = 0;
+    int64_t i = 0;
+    __m256i class_mask = _mm256_set1_epi8((char)0xC0);
+    __m256i cont_mask = _mm256_set1_epi8((char)0x80);
+    for (; i + 32 <= n; i += 32) {
+        __m256i chunk = _mm256_loadu_si256((const __m256i *)(const void *)(d + i));
+        __m256i is_cont = _mm256_cmpeq_epi8(_mm256_and_si256(chunk, class_mask), cont_mask);
+        unsigned mask = (unsigned)_mm256_movemask_epi8(is_cont);
+        c += 32 - (int64_t)t_popcount32(mask);
+    }
+    if (i + 16 <= n) {
+        __m128i chunk = _mm_loadu_si128((const __m128i *)(const void *)(d + i));
+        __m128i is_cont = _mm_cmpeq_epi8(
+            _mm_and_si128(chunk, _mm_set1_epi8((char)0xC0)), _mm_set1_epi8((char)0x80));
+        unsigned mask = (unsigned)_mm_movemask_epi8(is_cont) & 0xFFFFu;
+        c += 16 - (int64_t)t_popcount32(mask);
+        i += 16;
+    }
+    while (i < n) {
+        int k = t_cp_len((unsigned char)d[i]);
+        if (k > n - i) {
+            k = (int)(n - i);
+        }
+        i += k;
+        ++c;
+    }
+    return c;
+}
+
+static int t_have_avx2(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        __builtin_cpu_init();
+        cached = __builtin_cpu_supports("avx2") ? 1 : 0;
+    }
+    return cached;
+}
 #endif
 
 /* Return the first index >= from with hay[i] == c, bounded by limit (exclusive). */
 static int64_t t_find_byte(const char *hay, int64_t from, int64_t limit,
                            char c) {
     int64_t i = from;
-#if defined(__SSE2__)
+#if defined(T_HAVE_AVX2)
+    if (t_have_avx2()) {
+        return t_find_byte_avx2(hay, from, limit, c);
+    }
+#endif
+#if defined(T_HAVE_SSE2)
     __m128i target = _mm_set1_epi8(c);
     while (i + 16 <= limit) {
         __m128i chunk = _mm_loadu_si128((const __m128i *)(const void *)(hay + i));
         unsigned mask = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(chunk, target));
         if (mask != 0) {
-            return i + (int64_t)__builtin_ctz(mask);
+            return i + (int64_t)t_ctz32(mask);
         }
         i += 16;
     }
-#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+#elif defined(T_HAVE_NEON)
     uint8x16_t target = vdupq_n_u8((uint8_t)c);
     while (i + 16 <= limit) {
         uint8x16_t chunk = vld1q_u8((const uint8_t *)(hay + i));
         uint8x16_t eq = vceqq_u8(chunk, target);
-        uint8_t lanes[16];
-        vst1q_u8(lanes, eq);
-        for (int lane = 0; lane < 16; ++lane) {
-            if (lanes[lane] != 0) {
-                return i + lane;
+        /* Common miss path has no stack spill. */
+        if (vmaxvq_u8(eq) != 0) {
+            uint8_t lanes[16];
+            vst1q_u8(lanes, eq);
+            for (int lane = 0; lane < 16; ++lane) {
+                if (lanes[lane] != 0) {
+                    return i + lane;
+                }
             }
         }
         i += 16;
@@ -2334,30 +2442,29 @@ static int t_cp_len(unsigned char c) {
 
 static int64_t t_cp_count(const char *d, int64_t n) {
     /* Valid UTF-8 scalar count: every byte that is not a continuation byte. */
+#if defined(T_HAVE_AVX2)
+    if (t_have_avx2()) {
+        return t_cp_count_avx2(d, n);
+    }
+#endif
     int64_t c = 0;
     int64_t i = 0;
-#if defined(__SSE2__)
+#if defined(T_HAVE_SSE2)
     __m128i class_mask = _mm_set1_epi8((char)0xC0);
     __m128i cont_mask = _mm_set1_epi8((char)0x80);
     for (; i + 16 <= n; i += 16) {
         __m128i chunk = _mm_loadu_si128((const __m128i *)(const void *)(d + i));
         __m128i is_cont = _mm_cmpeq_epi8(_mm_and_si128(chunk, class_mask), cont_mask);
         unsigned mask = (unsigned)_mm_movemask_epi8(is_cont) & 0xFFFFu;
-        c += 16 - (int64_t)__builtin_popcount(mask);
+        c += 16 - (int64_t)t_popcount32(mask);
     }
-#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+#elif defined(T_HAVE_NEON)
     uint8x16_t class_mask = vdupq_n_u8(0xC0);
     uint8x16_t cont_mask = vdupq_n_u8(0x80);
     for (; i + 16 <= n; i += 16) {
         uint8x16_t chunk = vld1q_u8((const uint8_t *)(d + i));
         uint8x16_t is_cont = vceqq_u8(vandq_u8(chunk, class_mask), cont_mask);
-        uint8_t lanes[16];
-        vst1q_u8(lanes, is_cont);
-        for (int lane = 0; lane < 16; ++lane) {
-            if (lanes[lane] == 0) {
-                ++c;
-            }
-        }
+        c += 16 - (int64_t)vaddvq_u8(vshrq_n_u8(is_cont, 7));
     }
 #endif
     while (i < n) {
@@ -6984,6 +7091,104 @@ static slot_t t_win_env(const char *name, int64_t len) {
     return value;
 }
 
+
+typedef struct TWinMemStatus {
+    unsigned long length;
+    unsigned long memory_load;
+    unsigned long long total_phys;
+    unsigned long long avail_phys;
+    unsigned long long total_page_file;
+    unsigned long long avail_page_file;
+    unsigned long long total_virtual;
+    unsigned long long avail_virtual;
+    unsigned long long avail_extended_virtual;
+} TWinMemStatus;
+extern int GlobalMemoryStatusEx(TWinMemStatus *status);
+
+static void t_win_rt_set(slot_t m, const char *key, slot_t value) {
+    wang_json_set((int64_t)m, t_sys_str(key, (int64_t)strlen(key)), value);
+}
+
+static int64_t t_win_env_i64(const char *name, int64_t fallback) {
+    slot_t value = t_win_env(name, (int64_t)strlen(name));
+    if (!value) return fallback;
+    TWangStr *s = (TWangStr *)(intptr_t)value;
+    if (!s->data || !s->len) return fallback;
+    char *end = 0;
+    long parsed = strtol(s->data, &end, 10);
+    return end != s->data && parsed > 0 ? (int64_t)parsed : fallback;
+}
+
+static slot_t t_win_rt_platform(void) {
+    slot_t m = (slot_t)wang_map_new();
+    t_win_rt_set(m, "os", t_sys_str("windows", 7));
+#if defined(_M_ARM64) || defined(__aarch64__)
+    t_win_rt_set(m, "arch", t_sys_str("aarch64", 7));
+#elif defined(_M_X64) || defined(__x86_64__)
+    t_win_rt_set(m, "arch", t_sys_str("x86_64", 6));
+#else
+    t_win_rt_set(m, "arch", t_sys_str("x86", 3));
+#endif
+    t_win_rt_set(m, "family", t_sys_str("windows", 7));
+    t_win_rt_set(m, "endian", t_sys_str("little", 6));
+    t_win_rt_set(m, "pointer_bits", t_json_int((int64_t)(sizeof(void *) * 8)));
+    return m;
+}
+
+static slot_t t_win_rt_cpu(void) {
+    slot_t m = (slot_t)wang_map_new();
+    int64_t cores = t_win_env_i64("NUMBER_OF_PROCESSORS", 1);
+    t_win_rt_set(m, "logical_cores", t_json_int(cores));
+#if defined(_M_ARM64) || defined(__aarch64__)
+    t_win_rt_set(m, "arch", t_sys_str("aarch64", 7));
+#elif defined(_M_X64) || defined(__x86_64__)
+    t_win_rt_set(m, "arch", t_sys_str("x86_64", 6));
+#else
+    t_win_rt_set(m, "arch", t_sys_str("x86", 3));
+#endif
+    slot_t brand = t_win_env("PROCESSOR_IDENTIFIER", 19);
+    t_win_rt_set(m, "brand", brand ? brand : t_sys_str("unknown", 7));
+    slot_t features = wang_list_new();
+#if defined(_M_X64) || defined(__x86_64__)
+    wang_list_push(features, t_sys_str("sse2", 4));
+#endif
+#if defined(_M_ARM64) || defined(__aarch64__)
+    wang_list_push(features, t_sys_str("neon", 4));
+#endif
+    t_win_rt_set(m, "features", features);
+    t_win_rt_set(m, "simd_baseline", t_sys_str("vector-baseline+runtime-dispatch", 31));
+    return m;
+}
+
+static slot_t t_win_rt_memory(void) {
+    TWinMemStatus status;
+    memset(&status, 0, sizeof(status));
+    status.length = (unsigned long)sizeof(status);
+    uint64_t total = 0, available = 0;
+    if (GlobalMemoryStatusEx(&status)) {
+        total = (uint64_t)status.total_phys;
+        available = (uint64_t)status.avail_phys;
+        if (available > total) available = total;
+    }
+    slot_t m = (slot_t)wang_map_new();
+    t_win_rt_set(m, "total_bytes", t_json_int((int64_t)total));
+    t_win_rt_set(m, "available_bytes", t_json_int((int64_t)available));
+    t_win_rt_set(m, "used_bytes", t_json_int((int64_t)(total - available)));
+    return m;
+}
+
+static slot_t t_win_rt_info(void) {
+    slot_t m = (slot_t)wang_map_new();
+    t_win_rt_set(m, "version", t_sys_str("1.0.0", 5));
+    t_win_rt_set(m, "language", t_sys_str("wang/1.0.0", 10));
+    t_win_rt_set(m, "platform", t_win_rt_platform());
+    t_win_rt_set(m, "cpu", t_win_rt_cpu());
+    t_win_rt_set(m, "memory", t_win_rt_memory());
+    t_win_rt_set(m, "gpus", wang_list_new());
+    t_win_rt_set(m, "disks", wang_list_new());
+    return m;
+}
+
 slot_t wang_win_os(int64_t op, slot_t a, slot_t b, slot_t c) {
     (void)c;
     t_sys_wstr *sa = t_sys_arg_str(a);
@@ -7060,6 +7265,12 @@ slot_t wang_win_os(int64_t op, slot_t a, slot_t b, slot_t c) {
             ExitProcess((unsigned int)a);
             return 0;
     }
+    else if (op == 210) return t_sys_str("1.0.0", 5);
+    else if (op == 211) return t_win_rt_platform();
+    else if (op == 212) return t_win_rt_cpu();
+    else if (op == 213) return t_win_rt_memory();
+    else if (op == 214 || op == 215) return wang_list_new();
+    else if (op == 216) return t_win_rt_info();
     return t_sys_err("IoError", "unknown OS operation", "");
 }
 
