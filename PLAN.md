@@ -855,3 +855,4 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - 2026-12-19 缓存语义批次：`wang-cache` 有界插入优先回收过期项且不计 `Evictions`，新增 `SetManualNow` 手动时钟用于确定性测试；VM/native 6/6。
 - 2026-12-19 Kafka 客户端批次：`wang-kafka` 新增持久连接 `KafkaClient`（Connect/ApiVersions/Metadata/Produce/Fetch/Close，含 ProduceResponse 解码），真实 Kiri Kafka 集成新增客户端 produce/fetch 用例，VM+native 2/2 通过。
 - 2026-12-19 版本约束批次：`wang-semver` 约束匹配新增 `||` OR、连字符区间、`1.2.x`/`1.*` 部分通配符、预发布同 tuple 规则并保留版本预发布下界；VM/native 8/8。
+- 2026-12-19 全量回归：最新构建官方库 27/27 VM、27/27 native、27/27 AOT（jobs=8）全部通过。
