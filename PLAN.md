@@ -782,3 +782,9 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 ### 2026-12-19 · wang-log 官方库补齐
 
 - 新增独立 Git 库 `libraries/wang-log`：级别过滤、派生字段、内存记录、纯文本/JSON 格式化；4 个测试 VM/native/AOT 三模式全部通过。官方库进度 13/27。
+
+### 2026-12-19 · neko233-com 组织成员激活 + 9 个新官方库推送远端
+
+- 已接受并激活 neko233-com 组织成员资格（active member）；此前被权限阻塞的 GitHub 建库恢复。
+- 已创建并推送 9 个独立公开库到 `github.com/neko233-com/`：wang-semver、wang-retry、wang-ringbuffer、wang-timeutil、wang-validation、wang-uuid、wang-id、wang-base64、wang-log，均含 main 分支与 `v0.1.0` 标签；`libraries.json` 移除对应 `local_only` 并写入 tag。
+- 官方库进度：27 个中 13 个已有源码且 VM/native/AOT 三模式通过，其中 9 个已有公开远端；剩 14 个待补源码/远端。
