@@ -804,7 +804,7 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 ### 2026-12-19 · 剩余 12 个官方库补齐并全部公开
 
 - 新增官方库并推送 `neko233-com` PUBLIC（含 main + `v0.1.0`）：`wang-jwt`(6)、`wang-bloom`(4)、`wang-pool`(4)、`wang-http`(5)、`wang-prometheus`(5)、`wang-otel`(5)、`wang-mail`(5)、`wang-bytemsg233`(6)、`wang-qcp`(5)、`wang-kafka`(7)、`wang-pg`(6)、`wang-orm`(6)。
-- 全部库通过 VM / native / AOT 三模式：`verify-libraries.ps1` VM/native/AOT 各 12/12（本轮库），全量 VM 27/27。
+- 全量目录通过 VM / native / AOT 三模式：`verify-libraries.ps1` 输出 VM 27/27、native 27/27、AOT 27/27（本轮 12 库三模式各 12/12）。
 - 能力要点：JWT HS256（baseenc base64url + HMAC）；Bloom sized FPR；HTTP 请求/响应/render/router；Prometheus 文本 registry；OTEL 计数器/span JSON；MIME/RFC2047/SMTP 命令；bytemsg233 wire；QCP CRC32 帧；Kafka 帧 + record batch v2 CRC32C；PostgreSQL startup/SCRAM-SHA-256（RFC 7677 向量通过）/简单查询结果；ORM DDL/CRUD/add-only migration。
 - 公开核对：27/27 官方库 `gh api repos/neko233-com/<name>` 均 `public`；`libraries.json` 中 `local_only` 已清零（27/27 有 tag `v0.1.0`）。
 - 编译器限制记录：泛型类仅支持极简字段/构造，`wang-pool` 改用具体 String/Int/Id 池；native 下 `Json.Order` 不支持，JWT claims 改用 `Json.Parse/Get/Has`。
