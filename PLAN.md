@@ -767,3 +767,14 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - **生产签收。** 一次开发回归不替代 §2、§5、§8–10 的 Windows 正式证据。Windows 完成后只运行 §5 H 两项 Linux x64 独立验收，以实际目标执行和资源回收留证。本轮按 Windows 必做清单及这两项实证判断；不表示 ARM64、macOS、iOS、Android 或产品发行已签收。
 - **产品边界。** 可用小型宿主验证真实 C／.NET、运行时热换、裁切和 ABI，但不提前开发引擎。Wang 达到 100% 生产稳定并完成规定验收后，才考虑 vbuilder、BlackEngine 和 Windows Editor；Windows 使用独立 Windows 版本，直接启动引擎／编辑器，工作流参考 Godot。BlackEngine-Hub 不再维护、不进验收、不依赖它启动或安装；历史代码与证据保留，不动其他仓库。
 - **进程与资源约束。** 回归复用一个已有的温热 Cargo 目标目录，只允许一个写入者；编译和测试按本机资源排队，互不共享可变状态的测试组才并行。按 §5 的小样本和逻辑边界约束设字节上限，禁止分配真实 GB/TB 测试数据。每组预先登记独占临时目录和上限，用超时及 `finally`／RAII 收完本组进程和句柄，再按 §7 只清理身份可证的测试副本与空目录，核对不存在并记录未清项。保留最小原始证据、活动缓存与未知内容；禁止按进程名杀进程、递归扫盘或跨车道清理。
+
+## 14. 执行日志（每次完成后追加）
+
+### 2026-12-19 · SIMD 字符串加速 + workspace 并行构建 + 官方库补齐
+
+- 已完成：解释器 `Len/Contains/IndexOf` 与 AOT C 运行时 `t_find`/`t_cp_count` 接入 SSE2/NEON；`tests/SimdStrings.test.wang` VM/native 各 2/2。
+- 已完成：`wang build --all` 多成员并行（`WANG_BUILD_JOBS`），4 成员实测 3.25 s → 0.96 s（约 3.4×）。
+- 已完成：官方库 12/27 在 VM/native/AOT 三模式全部通过（cache、guava、mysql、redis + 新增 semver、retry、ringbuffer、timeutil、validation、uuid、id、base64）。
+- 已完成：Kiri linux/amd64 容器 Smoke 通过（commit `45c4bf24`，SSE2 编译执行）；Windows x86_64 MinGW + Wine 实跑 `Hello.exe` 输出 `hello wang, total = 10`。
+- 已完成：长期规范写入 `AGENTS.md`（Wang 与 BlackEngine）及用户长期记忆。
+- 未完成（下轮继续）：剩余 15 个 `local_only` 官方库源码/远端；`scripts/*.py` 7 个迁 Wang；`PLAN.md` 其余未勾项；BlackEngine 引擎能力落地。
