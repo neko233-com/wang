@@ -14,6 +14,8 @@
 /* ------------------------------------------------------------------ */
 
 #include <stdatomic.h>
+#include <stddef.h>
+#include <stdint.h>
 
 typedef long t_long;
 

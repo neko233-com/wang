@@ -85,7 +85,7 @@ file dist/wang
 |---|---|---|---|
 | Cranelift（默认） | `wang build-bin --target <t>` | Cranelift 目标 `.obj`/`.o` + 用交叉 cc 编译的 `runtime.c`/`runtime_types.c` | 目标平台 `cc` |
 
-Windows x64 是唯一零外部工具链目标：Cranelift 产物由仓库内自研 PE 链接器直接落成 `.exe`，不调用 `cl.exe`/`link.exe`。
+Windows x64 在 Windows 本机是零外部工具链目标：Cranelift 产物由仓库内自研 PE 链接器直接落成 `.exe`，不调用 `cl.exe`/`link.exe`。跨主机交叉构建（已在 Kiri `linux/amd64` 容器用 MinGW-w64 + Wine 实测）需要目标 C 编译器；链接会编译 `sync_runtime.c` 并静态链接 `kernel32` 与 `ws2_32`，产物不依赖 MinGW 运行时 DLL。
 
 ### 7.2 目标短名
 
@@ -115,7 +115,7 @@ $env:CC_aarch64_linux_android = "$env:ANDROID_NDK\...\aarch64-linux-android21-cl
 
 ### 7.4 交叉目标的运行时边界（不得写成已支持）
 
-- Cranelift 的 TCP/UDP 已在 Windows x64 Winsock 与 Kiri Linux x86_64 musl 上实跑；后者使用 hosted C 运行时、pthread 与静态 libc。macOS ARM64 只有交叉检查，未实跑。不得推断 Android/iOS 或 WebSocket/TLS 支持。
+- Cranelift 的 TCP/UDP 已在 Windows x64 Winsock 与 Kiri Linux x86_64 上实跑；后者使用 hosted C 运行时、pthread 与静态 libc。macOS ARM64 已在本机实跑 `verify-aot.ps1`（27 samples / 32 workers 通过）与 Kiri Wine 交叉验证的 Windows x86_64 PE。不得推断 Android/iOS 或 WebSocket/TLS 支持。
 - `ws.*` 在 Cranelift 上不支持；不要把解释器的 WebSocket 结果算作原生通过。
 - `https://` / `wss://` 在原生后端显式拒绝，错误文本含 `not available in the AOT backend yet`。
 - 交叉产物不含宿主插件、不含 profiler 插桩。

@@ -8040,8 +8040,22 @@ fn link_hosted(
         compile_c(from, to, &[], target, cross, "")
     })?;
 
+    let cross_sync_obj = if cross && target.operating_system == OperatingSystem::Windows {
+        let source = include_str!("sync_runtime.c");
+        let mut hash = DefaultHasher::new();
+        source.hash(&mut hash);
+        target.to_string().hash(&mut hash);
+        runtime_c_flags(target).hash(&mut hash);
+        let object = cache.join(format!("runtime_sync_{:016x}.{obj_ext}", hash.finish()));
+        runtime_cache::materialize(&object, source, |from, to| {
+            compile_c(from, to, &[], target, cross, "")
+        })?;
+        Some(object)
+    } else {
+        None
+    };
     if cross {
-        cross_link(obj, exe, &runtime_obj, &rt_types_obj, target)?;
+        cross_link(obj, exe, &runtime_obj, &rt_types_obj, cross_sync_obj.as_deref(), target)?;
     } else {
         #[cfg(windows)]
         {
@@ -8183,6 +8197,7 @@ fn cross_link(
     exe: &Path,
     runtime_obj: &Path,
     rt_types_obj: &Path,
+    sync_obj: Option<&Path>,
     target: &Triple,
 ) -> Result<(), AotError> {
     let cc = target_cc(target);
@@ -8195,15 +8210,20 @@ fn cross_link(
         .arg("-DNDEBUG")
         .arg(obj)
         .arg(runtime_obj)
-        .arg(rt_types_obj)
-        .arg("-o")
-        .arg(exe);
+        .arg(rt_types_obj);
+    if let Some(sync) = sync_obj {
+        command.arg(sync);
+    }
+    command.arg("-o").arg(exe);
     match target.operating_system {
         OperatingSystem::Linux => {
             linux_link_flags(&mut command, target);
         }
         OperatingSystem::Windows => {
-            command.arg("-lkernel32");
+            // The hosted Windows runtime imports Winsock for networking and
+            // sync_runtime.c for std.sync primitives. Keep the produced PE
+            // self-contained instead of requiring MinGW runtime DLLs.
+            command.args(["-static", "-lkernel32", "-lws2_32"]);
         }
         _ => {}
     }
