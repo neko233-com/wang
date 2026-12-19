@@ -333,6 +333,14 @@ fn sys_op(name: &str) -> Option<(i64, usize)> {
         "Sys.ServerFrameLen" => (207, 1),
         "Sys.ServerPackI64" => (208, 2),
         "Sys.ServerUnpackI64" => (209, 1),
+        // Host runtime introspection (plain JSON / string, no Sys envelope).
+        "Runtime.Version" => (210, 0),
+        "Runtime.Platform" => (211, 0),
+        "Runtime.Cpu" => (212, 0),
+        "Runtime.Memory" => (213, 0),
+        "Runtime.Disks" => (214, 0),
+        "Runtime.Gpus" => (215, 0),
+        "Runtime.Info" => (216, 0),
         _ => return None,
     })
 }
@@ -5857,7 +5865,7 @@ fn map_method(
                 61 if matches!(platform, OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)) => "wang_darwin_exec",
                 63 if windows => "wang_win_read_buffer",
                 64 if windows => "wang_win_fs",
-                35..=38 | 40..=45 => if windows { "wang_win_os" } else { "wang_posix_os" },
+                35..=38 | 40..=45 | 210..=216 => if windows { "wang_win_os" } else { "wang_posix_os" },
                 1..=34 | 39 | 60 | 62 | 63 => if windows { "wang_win_fs" } else { "wang_posix_fs" },
                 _ => return Err(format!("AOT {name} has no hosted POSIX implementation yet")),
             };

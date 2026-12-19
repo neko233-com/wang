@@ -2996,6 +2996,17 @@ pub fn call_builtin<H: Host>(
             drop(borrowed);
             write.apply(project, args).map_err(|message| err(module, span, message))
         }
+        name if name.starts_with("Runtime.") => {
+            if !args.is_empty() {
+                return Err(err(module, span, format!("{name} expects no arguments")));
+            }
+            match name {
+                "Runtime.Version" => Ok(Value::str(crate::runtime_info::LANGUAGE_VERSION)),
+                _ => crate::runtime_info::call(name)
+                    .map(Value::json)
+                    .ok_or_else(|| err(module, span, format!("builtin namespace `Runtime` has no function `{}`", &name[8..]))),
+            }
+        }
         "Sys.Exec" => sys_exec(&args, module, span),
         name if name.starts_with("Sys.Sync") => {
             #[cfg(not(target_arch = "wasm32"))]

@@ -1,0 +1,28 @@
+@Test
+fn runtime_version_and_platform_are_present() {
+    AssertEq(Runtime.Version(), "1.0.0");
+    let platform = Runtime.Platform();
+    Assert(Json.AsString(Json.Get(platform, "os")) != "");
+    Assert(Json.AsString(Json.Get(platform, "arch")) != "");
+    Assert(Json.AsI64(Json.Get(platform, "pointer_bits")) == 64);
+}
+
+@Test
+fn runtime_cpu_memory_gpu_disk_info_is_structured() {
+    let cpu = Runtime.Cpu();
+    Assert(Json.AsI64(Json.Get(cpu, "logical_cores")) >= 1);
+    Assert(Json.AsString(Json.Get(cpu, "brand")) != "");
+    let memory = Runtime.Memory();
+    Assert(Json.AsI64(Json.Get(memory, "total_bytes")) > 0);
+    Assert(Json.AsI64(Json.Get(memory, "available_bytes")) >= 0);
+    let gpus = Runtime.Gpus();
+    AssertEq(Json.Type(gpus), "array");
+    let disks = Runtime.Disks();
+    AssertEq(Json.Type(disks), "array");
+    let info = Runtime.Info();
+    AssertEq(Json.AsString(Json.Get(info, "language")), "wang/1.0.0");
+    AssertEq(Json.Type(Json.Get(info, "cpu")), "object");
+    AssertEq(Json.Type(Json.Get(info, "memory")), "object");
+    AssertEq(Json.Type(Json.Get(info, "gpus")), "array");
+    AssertEq(Json.Type(Json.Get(info, "disks")), "array");
+}

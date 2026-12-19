@@ -93,6 +93,7 @@ pub fn is_builtin_namespace(name: &str) -> bool {
             | "Rc"
             | "Arc"
             | "Arena"
+            | "Runtime"
     )
 }
 
@@ -6701,6 +6702,18 @@ impl Checker {
                     }
                 }
                 Type::Json
+            }
+            name if name.starts_with("Runtime.") => {
+                let known = matches!(name,
+                    "Runtime.Version" | "Runtime.Platform" | "Runtime.Cpu" | "Runtime.Memory"
+                    | "Runtime.Disks" | "Runtime.Gpus" | "Runtime.Info");
+                if !known {
+                    self.error(module, span, format!("builtin namespace `Runtime` has no function `{}`", &name[8..]));
+                } else if !args.is_empty() {
+                    self.error(module, span, format!("`{name}` expects no arguments, found {}", args.len()));
+                }
+                for arg in args { self.check_expr(arg, None); }
+                if name == "Runtime.Version" { Type::Str } else { Type::Json }
             }
             name if name.starts_with("Sys.") => {
                 for arg in args {
