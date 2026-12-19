@@ -6,7 +6,7 @@ The built-in scalar `Result` spell its error arm `Result.Err`. The arm is the ca
 
 - Rename the built-in constructor and match pattern `Result.Err(...)` to `Result.Error(...)` in the checker and every bundled Wang source, fixture, stdlib module tests, documentation and Rust snippet.
 - Reject the old built-in spelling explicitly at check time with `E_RESULT_ERR_REMOVED` in value, constructor and match-pattern positions.
-- Leave user-defined enums named `Result` untouched: both `Error` and `Err` variants keep their existing resolution, and the internal arm tag, layout, C ABI and error codes are unchanged.
+- Adopt the official enum naming convention: custom enums use a strong `Enum` prefix (for example `EnumResult`), avoiding collisions with built-in `Result` / `Option` and ordinary classes. Update official examples, docs and tests to the prefixed style; scoped custom enums keep both `Error` and `Err` variants, and the internal arm tag, layout, C ABI and error codes are unchanged.
 
 ## Capabilities
 

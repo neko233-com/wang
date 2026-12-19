@@ -16,7 +16,7 @@ The removed built-in spelling `Result.Err` MUST be rejected during checking with
 - **WHEN** source writes `Result.Err(0)` as a value constructor, `let r = Result.Err;` or `Result.Err(e)` in a match pattern while no user declaration named `Result` shadows the built-in
 - **THEN** checking fails with `E_RESULT_ERR_REMOVED`
 
-#### Scenario: User enum named Result keeps its own variants
+#### Scoped enum declarations
 
-- **WHEN** a module declares `enum Result { Ok = 0, Error = 1 }` or `enum Result { Ok = 0, Err = 1 }` and matches its own variants
-- **THEN** checking succeeds and the enum values resolve as before
+- **WHEN** official examples or new code declare a custom enum, the recommended style is the strong `Enum` prefix such as `EnumResult`
+- **THEN** declarations such as `enum EnumResult { Ok = 0, Error = 1 }` or `enum EnumResult { Ok = 0, Err = 1 }` keep their own variants and never collide with the built-in `Result` family

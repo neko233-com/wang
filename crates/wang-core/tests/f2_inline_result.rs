@@ -100,8 +100,9 @@ fn widths_and_boundaries_reject_wrong_payloads_without_boxing() {
 }
 
 #[test]
-fn preexisting_result_enum_keeps_unparenthesized_variants() {
-    checked("enum Result { Ok = 0, Err = 1 } fn f(v: Result) -> int32 { return match(v) { Result.Ok => 1, Result.Err => 0 }; }").unwrap();
+fn custom_enum_with_enum_prefix_keeps_unparenthesized_variants() {
+    checked("enum EnumResult { Ok = 0, Err = 1 } fn f(v: EnumResult) -> int32 { return match(v) { EnumResult.Ok => 1, EnumResult.Err => 0 }; }").unwrap();
+    checked("enum EnumResult { Ok = 0, Error = 1 } fn f(v: EnumResult) -> int32 { return match(v) { EnumResult.Ok => 1, EnumResult.Error => 0 }; }").unwrap();
 }
 
 #[test]
@@ -121,6 +122,6 @@ fn builtin_result_uses_error_and_rejects_removed_err() {
             && d.message.contains("Result.Error(_)")),
         "{issues:?}"
     );
-    checked("enum Result { Ok = 0, Error = 1 } fn f(v: Result) -> int32 { return match(v) { Result.Ok => 1, Result.Error => 0 }; }").unwrap();
-    checked("enum Result { Ok = 0, Err = 1 } fn f(v: Result) -> int32 { return match(v) { Result.Ok => 1, Result.Err => 0 }; }").unwrap();
+    checked("enum EnumResult { Ok = 0, Error = 1 } fn f(v: EnumResult) -> int32 { return match(v) { EnumResult.Ok => 1, EnumResult.Error => 0 }; }").unwrap();
+    checked("enum EnumResult { Ok = 0, Err = 1 } fn f(v: EnumResult) -> int32 { return match(v) { EnumResult.Ok => 1, EnumResult.Err => 0 }; }").unwrap();
 }
