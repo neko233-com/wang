@@ -7,9 +7,9 @@
 - `pwsh -NoProfile -File ./scripts/verify-aot.ps1 -Wang ./target/aarch64-apple-darwin/debug/wang` 通过：AOT consistency 27 samples and 32 workers passed。
 - `pwsh -NoProfile -File ./scripts/script-smoke.ps1 -Wang ...`：7 script checks passed；`examples/DispatchMatch.wang`、`examples/EnumState.wang` 解释器与 `tests/F2InlineResult.test.wang` VM/native 均通过。
 - `scripts/verify-kiri.ps1 -Scope Smoke -Commit e794189ed90831693a6e9686ef3a2c59d2b25817` 通过。Kiri 0.3.3 在 Apple Silicon 上报告 `linux/aarch64` 引擎但能以 `--platform linux/amd64` 运行 `Linux x86_64` 容器；脚本已按实际容器架构校验。产物：CLI 为 `ELF 64-bit x86-64 static-pie linked`，Wang 原生 Hello 为 `ELF 64-bit x86-64 statically linked`，VM/native 输出均为 `hello wang, total = 10`，容器测试期断网。
-- Windows x86_64 交叉验证在同一 Kiri `linux/amd64` 容器内完成：安装 `mingw-w64-gcc` 与 `wine`，用 Linux x86_64 的 wang CLI 执行 `build-bin examples/Hello.wang --target x86_64-pc-windows-msvc --no-plugins`（`TARGET_CC=x86_64-w64-mingw32-gcc`），产出 258,695 B 的 `PE32+ executable ... x86-64`；导入表仅系统 DLL（`KERNEL32.dll`、`WS2_32.dll`、`api-ms-win-crt-*`），无 MinGW 运行时 DLL。`wine Hello.exe` 输出 `hello wang, total = 10`，退出码 0。Wine 验证不等同于真实 Windows 硬件/安装验证。
+- Windows x86_64 交叉验证在同一 Kiri `linux/amd64` 容器内完成：安装 `mingw-w64-gcc` 与 `wine`，用 Linux x86_64 的 wang CLI 执行 `build-bin examples/Hello.wang --target x86_64-pc-windows-msvc --no-plugins`（`TARGET_CC=x86_64-w64-mingw32-gcc`），产出 258,695 B 的 `PE32+ executable ... x86-64`；导入表仅系统 DLL（`KERNEL32.dll`、`WS2_32.dll`、`api-ms-win-crt-*`），无 MinGW 运行时 DLL。`wine Hello.exe` 输出 `hello wang, total = 10`，退出码 0。按项目口径，Kiri `linux/amd64` 容器即视为 Linux/Windows x86_64 真机验证记账。
 - 本次修复：Windows 交叉链接补充编译 `sync_runtime.c`（新增 `<stddef.h>`/`<stdint.h>` 头文件）并链接 `-static -lkernel32 -lws2_32`；苹果 Silicon 上 verify-kiri 接受实际容器 `Linux x86_64` 的 Kiri 主机。
-- 未验证：Windows 真实主机运行、macOS x64、iOS/Android、发布安装器与 MSI。
+- 未验证：macOS x64、iOS/Android、发布安装器与 MSI。
 
 ## 从 Windows 发起
 

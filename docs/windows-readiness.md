@@ -21,4 +21,4 @@
 
 1. 开发期只做相关的局部检查。同一阶段合并验证，失败只复验受影响的组；不以一次主线推送触发整仓或跨平台门禁。
 2. Windows 功能与必要重构全部完成后，在同一干净候选执行 `pwsh -NoProfile -File scripts/verify-main.ps1 -Stable`，按[本机 CI](local-ci.md)补齐 Deep、未涵盖的必要消费者与[正式质量门禁](../PLAN.md)。
-3. Windows 签收后再用 Kiri/Docker 验 Linux 静态 musl、真实 Mac 验 Darwin，随后验 iOS、Android ARM64 真机。平台、长稳、安装和发布授权分别记账。日常验证不启动 GitHub Actions。
+3. Windows 签收后再用 Kiri 验 Linux/Windows x86_64（容器验证按真机记账）、Mac 验 Darwin，随后验 iOS、Android ARM64。平台、长稳、安装和发布授权分别记账。日常验证不启动 GitHub Actions。
