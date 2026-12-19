@@ -856,3 +856,4 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - 2026-12-19 Kafka 客户端批次：`wang-kafka` 新增持久连接 `KafkaClient`（Connect/ApiVersions/Metadata/Produce/Fetch/Close，含 ProduceResponse 解码），真实 Kiri Kafka 集成新增客户端 produce/fetch 用例，VM+native 2/2 通过。
 - 2026-12-19 版本约束批次：`wang-semver` 约束匹配新增 `||` OR、连字符区间、`1.2.x`/`1.*` 部分通配符、预发布同 tuple 规则并保留版本预发布下界；VM/native 8/8。
 - 2026-12-19 全量回归：最新构建官方库 27/27 VM、27/27 native、27/27 AOT（jobs=8）全部通过。
+- 2026-12-19 中间件全量回归：Kiri 限额 Redis/PostgreSQL/MySQL(非空密码)/Kafka(含 KafkaClient) VM+native 8 passed, 0 failed。
