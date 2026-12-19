@@ -808,3 +808,10 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - 能力要点：JWT HS256（baseenc base64url + HMAC）；Bloom sized FPR；HTTP 请求/响应/render/router；Prometheus 文本 registry；OTEL 计数器/span JSON；MIME/RFC2047/SMTP 命令；bytemsg233 wire；QCP CRC32 帧；Kafka 帧 + record batch v2 CRC32C；PostgreSQL startup/SCRAM-SHA-256（RFC 7677 向量通过）/简单查询结果；ORM DDL/CRUD/add-only migration。
 - 公开核对：27/27 官方库 `gh api repos/neko233-com/<name>` 均 `public`；`libraries.json` 中 `local_only` 已清零（27/27 有 tag `v0.1.0`）。
 - 编译器限制记录：泛型类仅支持极简字段/构造，`wang-pool` 改用具体 String/Int/Id 池；native 下 `Json.Order` 不支持，JWT claims 改用 `Json.Parse/Get/Has`。
+
+### 2026-12-19 · SIMD 升级（AVX2 + NEON 降栈）+ 官方库验证并行化
+
+- `crates/wang-core/src/simd_bytes.rs`：x86_64 新增 AVX2 运行时派发（UTF-8 字符计数、字节搜索），保留 SSE2 回退；aarch64 NEON 计数改为 `vshrq_n_u8` + `vaddvq_u8` 水平归约，字节搜索未命中不再每 16 字节落栈，仅命中时定位 lane。`cargo test -p wang-core --lib simd_bytes` 2/2；`SimdStrings.test.wang` VM/native 各 2/2。
+- `scripts/verify-libraries.ps1`：按库并行执行，新增 `-Jobs`（0 时依次读 `WANG_VERIFY_JOBS`、`WANG_BUILD_JOBS`、CPU 数），按目录原序汇总，日志与失败详情按库归档。4 库 AOT 实测 4.65 s → 1.96 s（2.37×）。
+- 全量回归：`verify-libraries.ps1 -Mode vm|native|aot -Jobs 8` 输出 VM 27/27、native 27/27、AOT 27/27。
+- 未完成（下轮继续）：`scripts/*.py` 7 个迁 Wang；`PLAN.md` 其余未勾项；BlackEngine 引擎能力落地。
