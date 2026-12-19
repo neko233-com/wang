@@ -858,3 +858,4 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - 2026-12-19 全量回归：最新构建官方库 27/27 VM、27/27 native、27/27 AOT（jobs=8）全部通过。
 - 2026-12-19 中间件全量回归：Kiri 限额 Redis/PostgreSQL/MySQL(非空密码)/Kafka(含 KafkaClient) VM+native 8 passed, 0 failed。
 - 2026-12-19 邮件认证批次：`wang-mail` 新增 EHLO 多行回复读取、`AuthPlainPayload`/`AuthPlainLine`/`SmtpSendAuth`（AUTH PLAIN，回退 AUTH LOGIN），真实回环 sink 验证 EHLO 多行与认证；VM/native 8/8。
+- 2026-12-19 HTTP 表单批次：`wang-http` 新增 `FormFile`/`Multipart`、`EncodeMultipart`、`PostMultipart`/`PostMultipartWithBoundary`（字段排序、文件名/字段名清理、确定性边界、真实回环 POST 验证）；VM/native 12/12。
