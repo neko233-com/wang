@@ -2244,13 +2244,13 @@ int64_t wang_yaml_parse(int64_t str_handle) {
 static const char *t_sdata(TWangStr *s) { return s == 0 ? 0 : s->data; }
 static int64_t t_slen(TWangStr *s) { return s == 0 ? 0 : (int64_t)s->len; }
 
-#if defined(_M_X64) || defined(__SSE2__)
+/* MSVC freestanding cannot include emmintrin.h (it pulls CRT headers such as
+   malloc.h). Keep the portable scalar path there; GCC/Clang and NEON targets
+   still use the SIMD paths below. */
+#if defined(__SSE2__) && !defined(_MSC_VER)
 #include <emmintrin.h>
-#if defined(_MSC_VER) && !defined(__clang__)
-#include <intrin.h>
-#endif
 #define T_HAVE_SSE2 1
-#if (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && (defined(__x86_64__) || defined(_M_X64))
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(_M_X64))
 #include <immintrin.h>
 #define T_HAVE_AVX2 1
 #endif
@@ -2260,12 +2260,18 @@ static int64_t t_slen(TWangStr *s) { return s == 0 ? 0 : (int64_t)s->len; }
 #endif
 
 static int t_ctz32(unsigned v) {
-#if defined(_MSC_VER) && !defined(__clang__)
-    unsigned long index = 0;
-    _BitScanForward(&index, v);
-    return (int)index;
-#else
+#if !defined(_MSC_VER) && (defined(__GNUC__) || defined(__clang__))
     return __builtin_ctz(v);
+#else
+    int n = 0;
+    if (v == 0) {
+        return 0;
+    }
+    while ((v & 1u) == 0) {
+        v >>= 1;
+        ++n;
+    }
+    return n;
 #endif
 }
 
