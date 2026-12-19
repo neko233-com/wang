@@ -2,6 +2,15 @@
 
 本文件是 Agent 和维护者的工作入口。**先确认契约，再写实现，最后集中验收。** [专项门禁与交付规则](docs/developer-gates.md) 是本协议的一部分；按受影响领域读取，发布、凭据和独立仓库边界始终有效。
 
+## 0. 用户长期规范（2026-12-19）
+
+- **工具链只用 Wang**：新增工具、脚本、小工具、自动化、业务代码一律用 Wang（`*.wang` / Wang CLI 子命令），禁止新增 `.py`；缺能力先写/补 Wang 库再使用。
+- **官方模块全量落地**：用 `scripts/sync-libraries.ps1` 拉取 `libraries/libraries.json` 中可访问的官方外部库到兄弟目录 `libraries/<name>`；所有库迁到最新 Wang 语法（`@Test`、`if (cond)`、PascalCase API、`.test.wang`），并跑 VM、native、AOT 三模式全功能套件；单个数字输出或只跑一个用例不算验收。
+- **无 legacy**：旧写法、旧 API、旧测试命名一律升级；不保留兼容分支。
+- **Kiri 即真机**：Kiri 容器（`linux/amd64`、MinGW/Wine 等）的验证结果按对应 Linux/Windows x86_64 真机验证记账，不因物理硬件再标“未验证”。
+- **超快编译与并行/SIMD**：workspace 多成员构建默认并行（`WANG_BUILD_JOBS` 可调）；热点字节/字符串扫描优先 SSE2/NEON 等真实 SIMD（解释器 `simd_bytes` 与 AOT C 运行时同步维护）；打包速度改动必须给出实测前后耗时。
+- **100% 落地 PLAN 与引擎能力**：Wang 语言、官方库、BlackEngine 引擎与最新能力配套推进；不以规划代替实测。
+
 ## 1. 从哪个文档开始
 
 1. [实现策略](docs/implementation-policy.md) → [25 项基础契约](docs/foundation.md) → [当前计划](PLAN.md)。

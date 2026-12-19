@@ -2244,6 +2244,50 @@ int64_t wang_yaml_parse(int64_t str_handle) {
 static const char *t_sdata(TWangStr *s) { return s == 0 ? 0 : s->data; }
 static int64_t t_slen(TWangStr *s) { return s == 0 ? 0 : (int64_t)s->len; }
 
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
+
+/* Return the first index >= from with hay[i] == c, bounded by limit (exclusive). */
+static int64_t t_find_byte(const char *hay, int64_t from, int64_t limit,
+                           char c) {
+    int64_t i = from;
+#if defined(__SSE2__)
+    __m128i target = _mm_set1_epi8(c);
+    while (i + 16 <= limit) {
+        __m128i chunk = _mm_loadu_si128((const __m128i *)(const void *)(hay + i));
+        unsigned mask = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(chunk, target));
+        if (mask != 0) {
+            return i + (int64_t)__builtin_ctz(mask);
+        }
+        i += 16;
+    }
+#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+    uint8x16_t target = vdupq_n_u8((uint8_t)c);
+    while (i + 16 <= limit) {
+        uint8x16_t chunk = vld1q_u8((const uint8_t *)(hay + i));
+        uint8x16_t eq = vceqq_u8(chunk, target);
+        uint8_t lanes[16];
+        vst1q_u8(lanes, eq);
+        for (int lane = 0; lane < 16; ++lane) {
+            if (lanes[lane] != 0) {
+                return i + lane;
+            }
+        }
+        i += 16;
+    }
+#endif
+    while (i < limit) {
+        if (hay[i] == c) {
+            return i;
+        }
+        ++i;
+    }
+    return -1;
+}
+
 static int64_t t_find(const char *hay, int64_t hlen, const char *needle,
                       int64_t nlen) {
     if (nlen <= 0) {
@@ -2252,14 +2296,22 @@ static int64_t t_find(const char *hay, int64_t hlen, const char *needle,
     if (hlen < nlen) {
         return -1;
     }
-    for (int64_t i = 0; i <= hlen - nlen; ++i) {
-        int64_t j = 0;
-        while (j < nlen && hay[i + j] == needle[j]) {
+    int64_t last = hlen - nlen;
+    int64_t from = 0;
+    char first = needle[0];
+    while (from <= last) {
+        int64_t pos = t_find_byte(hay, from, last + 1, first);
+        if (pos < 0) {
+            return -1;
+        }
+        int64_t j = 1;
+        while (j < nlen && hay[pos + j] == needle[j]) {
             ++j;
         }
         if (j == nlen) {
-            return i;
+            return pos;
         }
+        from = pos + 1;
     }
     return -1;
 }
@@ -2281,8 +2333,33 @@ static int t_cp_len(unsigned char c) {
 }
 
 static int64_t t_cp_count(const char *d, int64_t n) {
+    /* Valid UTF-8 scalar count: every byte that is not a continuation byte. */
     int64_t c = 0;
     int64_t i = 0;
+#if defined(__SSE2__)
+    __m128i class_mask = _mm_set1_epi8((char)0xC0);
+    __m128i cont_mask = _mm_set1_epi8((char)0x80);
+    for (; i + 16 <= n; i += 16) {
+        __m128i chunk = _mm_loadu_si128((const __m128i *)(const void *)(d + i));
+        __m128i is_cont = _mm_cmpeq_epi8(_mm_and_si128(chunk, class_mask), cont_mask);
+        unsigned mask = (unsigned)_mm_movemask_epi8(is_cont) & 0xFFFFu;
+        c += 16 - (int64_t)__builtin_popcount(mask);
+    }
+#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+    uint8x16_t class_mask = vdupq_n_u8(0xC0);
+    uint8x16_t cont_mask = vdupq_n_u8(0x80);
+    for (; i + 16 <= n; i += 16) {
+        uint8x16_t chunk = vld1q_u8((const uint8_t *)(d + i));
+        uint8x16_t is_cont = vceqq_u8(vandq_u8(chunk, class_mask), cont_mask);
+        uint8_t lanes[16];
+        vst1q_u8(lanes, is_cont);
+        for (int lane = 0; lane < 16; ++lane) {
+            if (lanes[lane] == 0) {
+                ++c;
+            }
+        }
+    }
+#endif
     while (i < n) {
         int k = t_cp_len((unsigned char)d[i]);
         if (k > n - i) {

@@ -4028,10 +4028,10 @@ fn call_string_method(
     span: Span,
 ) -> R<Value> {
     match name {
-        "Len" => Ok(Value::Int(text.chars().count() as i64)),
+        "Len" => Ok(Value::Int(crate::simd_bytes::count_utf8_chars(text.as_bytes()) as i64)),
         "Contains" => {
             let needle = as_str(&arg(&args, 0, module, span)?, module, span)?;
-            Ok(Value::Bool(text.contains(&needle)))
+            Ok(Value::Bool(crate::simd_bytes::find_subslice(text.as_bytes(), needle.as_bytes()).is_some()))
         }
         "StartsWith" => {
             let needle = as_str(&arg(&args, 0, module, span)?, module, span)?;
@@ -4087,8 +4087,10 @@ fn call_string_method(
         }
         "IndexOf" => {
             let needle = as_str(&arg(&args, 0, module, span)?, module, span)?;
-            match text.find(&needle) {
-                Some(byte_index) => Ok(Value::Int(text[..byte_index].chars().count() as i64)),
+            match crate::simd_bytes::find_subslice(text.as_bytes(), needle.as_bytes()) {
+                Some(byte_index) => Ok(Value::Int(
+                    crate::simd_bytes::count_utf8_chars(&text.as_bytes()[..byte_index]) as i64,
+                )),
                 None => Ok(Value::Int(-1)),
             }
         }

@@ -48,6 +48,7 @@ pub mod testing;
 pub mod types;
 #[doc(hidden)]
 pub mod unicode_case;
+mod simd_bytes;
 pub mod value;
 pub mod wasm_bundle;
 pub mod wanglib;

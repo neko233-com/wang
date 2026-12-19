@@ -1,7 +1,7 @@
 #requires -Version 7.5
 [CmdletBinding()]
 param(
-    [string]$Wang = './target/debug/wang.exe',
+    [string]$Wang = $(if ($IsWindows) { './target/debug/wang.exe' } elseif (Test-Path './target/aarch64-apple-darwin/debug/wang') { './target/aarch64-apple-darwin/debug/wang' } else { './target/debug/wang' }),
     [ValidateSet('vm','native','aot')][string]$Mode = 'vm',
     [string]$Only,
     # An independent checkout directory can be shared by feature worktrees.

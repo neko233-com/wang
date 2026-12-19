@@ -37,3 +37,5 @@ pwsh -NoProfile -File scripts/verify-wang-mac.ps1 -ZigPath (Get-Command zig).Sou
 4. 查看本机报告目录下的 platform.log 和 status.txt。检查各 gate、退出码及 Cleaned 标记。清理前校验目录路径、所有者和 inode。仅清理本次目录、容器以及本次拉取且标识未变化的镜像；不执行全局清理。意外断网、终止等情况必须人工复核残留。
 
 Windows/Linux/macOS CI 同步加入[脚本冒烟](../scripts/script-smoke.ps1)，macOS 另跑全仓 VM。此处没有代替 macOS Intel、发布安装验证或六目标分发矩阵。
+- 性能与并行（2026-12-19）：解释器字符串 `Len/Contains/IndexOf` 接入 SSE2/NEON 字节扫描与 UTF-8 计数（`crates/wang-core/src/simd_bytes.rs`），AOT C 运行时 `t_find`/`t_cp_count` 同步 SSE2/NEON 实现；`tests/SimdStrings.test.wang` VM/native 各 2/2 通过。workspace 4 成员干净构建串行 3.25 s → `WANG_BUILD_JOBS=4` 并行 0.96 s（约 3.4×）；`WANG_BUILD_JOBS` 可调并发数。
+- 官方外部库：`scripts/sync-libraries.ps1` 拉取可访问的 4 个官方库（`wang-cache`、`wang-guava`、`wang-mysql`、`wang-redis`）并全部迁移到最新 Wang 语法与 PascalCase API、`.test.wang`；`scripts/verify-libraries.ps1` 三种模式各 4 passed / 0 failed；其余 23 个 `local_only` 条目远端为 404，暂缺。

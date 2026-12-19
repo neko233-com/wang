@@ -2149,13 +2149,15 @@ fn cmd_build(
         return cmd_build_one(path, target, out, mode, plugins, module_profile);
     };
     let outputs = workspace_output::plan(&workspace, out, target, mode)?;
-    run_workspace_members(&workspace, |member, _| {
-        let member_out = outputs.get(&member.root).map(PathBuf::as_path);
-        if let Some(dir) = member_out {
+    for member in &workspace.members {
+        if let Some(dir) = outputs.get(&member.root) {
             let rel = member.root.strip_prefix(&workspace.root).unwrap_or(&member.root);
             let rel = if rel.as_os_str().is_empty() { Path::new(".") } else { rel };
             println!("member output ({}): {}", rel.display(), dir.display());
         }
+    }
+    run_workspace_members_parallel(&workspace, |member, _| {
+        let member_out = outputs.get(&member.root).map(PathBuf::as_path);
         cmd_build_one(&member.root, target, member_out.or(out), mode, plugins, module_profile)
     })
 }
@@ -2359,6 +2361,66 @@ fn run_workspace_members(
         return Err(format!("workspace: {failed} member(s) failed"));
     }
     Ok(())
+}
+
+fn run_workspace_members_parallel(
+    workspace: &wang_core::project::Workspace,
+    op: impl Fn(&Project, &BTreeSet<PathBuf>) -> Result<(), String> + Sync,
+) -> Result<(), String> {
+    if workspace.members.is_empty() {
+        println!("workspace: no members found in {}", workspace.root.display());
+        return Ok(());
+    }
+    let jobs = std::env::var("WANG_BUILD_JOBS").ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+        .clamp(1, workspace.members.len());
+    if jobs == 1 || workspace.members.len() == 1 {
+        return run_workspace_members(workspace, op);
+    }
+    let roots: BTreeSet<PathBuf> = workspace.members.iter().map(|member| member.root.clone()).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<std::sync::Mutex<Option<Result<(), String>>>> =
+        (0..workspace.members.len()).map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..jobs {
+            let op = &op;
+            let roots = &roots;
+            let next = &next;
+            let results = &results;
+            let members = &workspace.members;
+            scope.spawn(move || loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if index >= members.len() {
+                    break;
+                }
+                let value = op(&members[index], roots);
+                if let Ok(mut slot) = results[index].lock() {
+                    *slot = Some(value);
+                }
+            });
+        }
+    });
+    let mut failed = 0usize;
+    for (index, member) in workspace.members.iter().enumerate() {
+        let rel = member.root.strip_prefix(&workspace.root).unwrap_or(member.root.as_path());
+        let outcome = results[index].lock().ok().and_then(|mut slot| slot.take())
+            .unwrap_or_else(|| Err("workspace member worker did not run".into()));
+        match outcome {
+            Ok(()) => println!("member {} ({}) ... ok", member.name(), rel.display()),
+            Err(error) => {
+                failed += 1;
+                eprintln!("member {} ({}) ... failed: {}", member.name(), rel.display(), error);
+            }
+        }
+    }
+    println!(
+        "workspace: {} member(s), {} ok, {} failed",
+        workspace.members.len(),
+        workspace.members.len() - failed,
+        failed
+    );
+    if failed > 0 { Err(format!("workspace: {failed} member(s) failed")) } else { Ok(()) }
 }
 
 fn visit_workspace_members<E>(
