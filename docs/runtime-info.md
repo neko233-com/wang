@@ -5,7 +5,7 @@
 | 函数 | 返回 | 说明 |
 |---|---|---|
 | `Runtime.Version()` | `string` | Wang 语言版本（当前 `1.0.0`）。 |
-| `Runtime.Platform()` | `json` | `os`、`arch`、`family`、`endian`、`pointer_bits`、`target`。 |
+| `Runtime.Platform()` | `json` | `os`、`arch`、`family`、`endian`、`pointer_bits`、`target`（编译目标三元组，如 `aarch64-apple-darwin`、`x86_64-pc-windows-msvc`）。 |
 | `Runtime.Cpu()` | `json` | `arch`、`logical_cores`、`brand`、`features`、`simd_baseline`。 |
 | `Runtime.Memory()` | `json` | `total_bytes`、`available_bytes`、`used_bytes`。 |
 | `Runtime.Gpus()` | `json` | GPU 数组；Linux 读取 DRM sysfs，macOS 读取 `system_profiler`，优先 `nvidia-smi`。 |

@@ -67,6 +67,31 @@ fn cpu_brand() -> String {
     format!("{} {}", std::env::consts::ARCH, std::env::consts::OS)
 }
 
+fn target_triple() -> &'static str {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    { return "aarch64-apple-darwin"; }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    { return "x86_64-apple-darwin"; }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    { return "x86_64-unknown-linux-gnu"; }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
+    { return "x86_64-unknown-linux-musl"; }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64", target_env = "gnu"))]
+    { return "aarch64-unknown-linux-gnu"; }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64", target_env = "musl"))]
+    { return "aarch64-unknown-linux-musl"; }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    { return "x86_64-pc-windows-msvc"; }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "gnu"))]
+    { return "x86_64-pc-windows-gnu"; }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64", target_env = "msvc"))]
+    { return "aarch64-pc-windows-msvc"; }
+    #[cfg(all(target_os = "windows", target_arch = "x86", target_env = "msvc"))]
+    { return "i686-pc-windows-msvc"; }
+    #[allow(unreachable_code)]
+    { "unknown" }
+}
+
 pub fn platform() -> JsonValue {
     json!({
         "os": std::env::consts::OS,
@@ -74,7 +99,7 @@ pub fn platform() -> JsonValue {
         "family": std::env::consts::FAMILY,
         "endian": if cfg!(target_endian = "little") { "little" } else { "big" },
         "pointer_bits": usize::BITS,
-        "target": option_env!("TARGET").unwrap_or(""),
+        "target": target_triple(),
     })
 }
 

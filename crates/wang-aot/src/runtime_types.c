@@ -7138,6 +7138,15 @@ static slot_t t_win_rt_platform(void) {
     t_win_rt_set(m, "family", t_sys_str("windows", 7));
     t_win_rt_set(m, "endian", t_sys_str("little", 6));
     t_win_rt_set(m, "pointer_bits", t_json_int((int64_t)(sizeof(void *) * 8)));
+#if defined(_M_ARM64)
+    t_win_rt_set(m, "target", t_sys_str("aarch64-pc-windows-msvc", 24));
+#elif defined(_M_X64)
+    t_win_rt_set(m, "target", t_sys_str("x86_64-pc-windows-msvc", 23));
+#elif defined(_M_IX86)
+    t_win_rt_set(m, "target", t_sys_str("i686-pc-windows-msvc", 21));
+#else
+    t_win_rt_set(m, "target", t_sys_str("unknown", 7));
+#endif
     return m;
 }
 

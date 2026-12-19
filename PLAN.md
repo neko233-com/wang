@@ -834,3 +834,6 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - `scripts/verify-middleware.ps1`：纳入 MySQL、Kafka，四个中间件 VM+native 共 `8 passed, 0 failed`；`wang-mysql`/`wang-kafka` 离线目录 VM/native/AOT 2/2 通过。
 - AOT Windows：`runtime_types.c` 在 MSVC freestanding 下不再引入 `emmintrin.h`/`intrin.h`（会拉入 CRT `malloc.h`），保留 GCC/Clang AVX2/SSE2 与 NEON，MSVC 走标量回退；`build-aot-runtime.ps1 -TypesOnly` 重新生成 `runtime-types-x64-windows.obj`（0.41 MB）。
 - BlackEngine：`PostSettings` 新增基于 `Recovery.CheckpointText/RestoreDraft` 的资产设置（`assets/post.json`）草稿恢复，基线绑定已保存文件 revision，900ms checkpoint 接入 Workspace；`wang check src/main.wang` 通过（178 modules / 3582 functions / 318 structs）。
+- `Runtime.Platform().target` 修复：VM 用编译目标三元组（macOS arm64 实测 `aarch64-apple-darwin`），AOT C Windows/POSIX 同步输出目标三元组，不再为空；`RuntimeInfo.test.wang` VM 2/2、native 2/2。
+- 最新构建官方库回归：VM 27/27、native 27/27 通过（jobs=20）；AOT 定向 4/4（wang-redis/wang-pg/wang-uuid/wang-http）通过，全量 AOT 并发作业卡住已停止待复测。
+- BlackEngine 2.4：`RecoveryStorage.wang` + `recovery_storage.ps1` 增加资产设置与手柄设置真实磁盘草稿的 checkpoint/stale/recover 覆盖，`wang check tests/RecoveryStorage.wang` 通过（65 modules）。

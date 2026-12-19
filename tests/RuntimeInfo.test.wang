@@ -5,6 +5,9 @@ fn runtime_version_and_platform_are_present() {
     Assert(Json.AsString(Json.Get(platform, "os")) != "");
     Assert(Json.AsString(Json.Get(platform, "arch")) != "");
     Assert(Json.AsI64(Json.Get(platform, "pointer_bits")) == 64);
+    let target = Json.AsString(Json.Get(platform, "target"));
+    Assert(target != "");
+    Assert(target.Contains(Json.AsString(Json.Get(platform, "arch"))) || target.Contains("unknown"));
 }
 
 @Test
