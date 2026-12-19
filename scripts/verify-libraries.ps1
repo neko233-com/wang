@@ -34,10 +34,11 @@ if ($PSBoundParameters.ContainsKey('Only')) {
     $entries = @($entries | Where-Object { $_.name -in $names })
 }
 if ($Jobs -le 0) {
-    $raw = if ($env:WANG_VERIFY_JOBS) { $env:WANG_VERIFY_JOBS } elseif ($env:WANG_BUILD_JOBS) { $env:WANG_BUILD_JOBS } else { [Environment]::ProcessorCount }
-    if (![int]::TryParse($raw, [ref]$Jobs) -or $Jobs -le 0) { $Jobs = [Environment]::ProcessorCount }
+    $default = [Math]::Min(192, [Math]::Max(1, [Environment]::ProcessorCount * 2))
+    $raw = if ($env:WANG_VERIFY_JOBS) { $env:WANG_VERIFY_JOBS } elseif ($env:WANG_BUILD_JOBS) { $env:WANG_BUILD_JOBS } else { [string]$default }
+    if (![int]::TryParse($raw, [ref]$Jobs) -or $Jobs -le 0) { $Jobs = $default }
 }
-$limit = [Math]::Max(1, [Math]::Min($Jobs, $entries.Count))
+$limit = [Math]::Max(1, [Math]::Min([Math]::Min($Jobs, 192), $entries.Count))
 $names = @($entries | ForEach-Object { $_.name })
 
 $results = $names | ForEach-Object -Parallel {

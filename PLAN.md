@@ -814,4 +814,15 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - `crates/wang-core/src/simd_bytes.rs`：x86_64 新增 AVX2 运行时派发（UTF-8 字符计数、字节搜索），保留 SSE2 回退；aarch64 NEON 计数改为 `vshrq_n_u8` + `vaddvq_u8` 水平归约，字节搜索未命中不再每 16 字节落栈，仅命中时定位 lane。`cargo test -p wang-core --lib simd_bytes` 2/2；`SimdStrings.test.wang` VM/native 各 2/2。
 - `scripts/verify-libraries.ps1`：按库并行执行，新增 `-Jobs`（0 时依次读 `WANG_VERIFY_JOBS`、`WANG_BUILD_JOBS`、CPU 数），按目录原序汇总，日志与失败详情按库归档。4 库 AOT 实测 4.65 s → 1.96 s（2.37×）。
 - 全量回归：`verify-libraries.ps1 -Mode vm|native|aot -Jobs 8` 输出 VM 27/27、native 27/27、AOT 27/27。
-- 未完成（下轮继续）：`scripts/*.py` 7 个迁 Wang；`PLAN.md` 其余未勾项；BlackEngine 引擎能力落地。
+- 未完成（下轮继续）：`scripts/*.py` 7 个迁 Wang（按 2026-12-19 新口径：涉及 Rust 构建工具的保留，纯 Wang 可表达的才迁）；`PLAN.md` 其余未勾项；BlackEngine 引擎能力落地。
+
+### 2026-12-19 · Runtime 主机信息 + SIMD 目标兼容 + Kiri 中间件实测 + 并行上限
+
+- 新增 `Runtime.*` 内置命名空间（VM + AOT）：`Runtime.Version()`、`Runtime.Platform()`、`Runtime.Cpu()`、`Runtime.Memory()`、`Runtime.Gpus()`、`Runtime.Disks()`、`Runtime.Info()`；测试 `tests/RuntimeInfo.test.wang` VM/native 各 2/2；文档 `docs/runtime-info.md`。
+- SIMD 打包兼容：VM AVX2 运行时检测并回退 SSE2/标量；AOT C 运行时同步加入 AVX2 运行时派发（GCC/Clang x86_64）与 MSVC SSE2 基线、NEON 优化及标量回退，不要求目标机支持 AVX2。
+- 修复 `crates/wang-core/tests/lex_contracts.rs` 的 `FloatLiteral` 编译错误（公开 `FloatLiteral::new`），78/78 通过。
+- 并行：`wang build --all` 与 `verify-libraries.ps1` 默认并发 = `min(192, CPU 核数 × 2)`，显式 `-Jobs`/`WANG_BUILD_JOBS`/`WANG_VERIFY_JOBS` 统一限制 1..192；本机 10 核默认 `jobs=20`。
+- Kiri 中间件资源限额实测：新增 `scripts/verify-middleware.ps1`，用 Kiri 启动 `redis:7-alpine`（64m/0.25 CPU/64 pids）与 `postgres:16-alpine`（128m/0.5 CPU/128 pids，trust、`shared_buffers=16MB`），运行 `wang-redis`（修复 UTF-8 多字节 RESP 长度）、`wang-pg` 真实服务集成测试；VM/native 4/4 通过，离线目录三模式仍 27/27。
+- 全量回归：`verify-libraries.ps1 -Mode vm|native|aot` 默认 20 并发，VM 27/27、native 27/27、AOT 27/27。
+- Python 策略更新：涉及 Rust 构建/校验胶水的 `scripts/*.py` 不再强制迁移；仅可用 `.wang` 且不依赖 Rust 构建链的工具才迁移。
+- 未完成：BlackEngine 新能力仍待落地；Kafka/MySQL 真实服务集成（目前仅编解码离线验证）待补。

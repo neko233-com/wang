@@ -2371,10 +2371,12 @@ fn run_workspace_members_parallel(
         println!("workspace: no members found in {}", workspace.root.display());
         return Ok(());
     }
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let jobs = std::env::var("WANG_BUILD_JOBS").ok()
         .and_then(|raw| raw.trim().parse::<usize>().ok())
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
-        .clamp(1, workspace.members.len());
+        .unwrap_or_else(|| cores.saturating_mul(2))
+        .clamp(1, 192)
+        .min(workspace.members.len());
     if jobs == 1 || workspace.members.len() == 1 {
         return run_workspace_members(workspace, op);
     }
