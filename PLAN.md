@@ -872,3 +872,4 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - 新官方库 `wang-tiled`（公开 `neko233-com/wang-tiled`）：Tiled JSON 地图解析（tilelayer 数据、objectgroup、1.9 class 字段、TileGid 越界保护）；VM/native 2/2，AOT smoke 通过。
 - `libraries/libraries.json` 登记 6 个新库（共 33 个外部库）；六新库独立仓库均打 `v0.1.0` tag；离线目录定向回归 VM/native/AOT 均 6/6。
 - 下一步优先级：P0 官方库全量 33 库三模式回归 + BlackEngine Workspace 接入 AssetIndex/ImportQueue 压测；P1 AES-GCM / ChaCha20-Poly1305 / Ed25519 与 wang-mongo TLS/SCRAM/update/aggregate；P2 更多游戏资源库（glTF/ASEprite/LZ4）与 Windows 最新 Wang 全链路回归。
+- 全量回归：官方库目录 33 库 VM 33/33、native 33/33、AOT 33/33（jobs=8）全部通过。
